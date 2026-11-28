@@ -14,9 +14,9 @@ import { buildSurface, stripComments } from './check-dts-parity.mjs';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const SURFACES = Object.freeze([
-  { current: 'annotated-text.d.ts', legacy: 'test/fixtures/legacy-declarations/annotated-text.d.ts' },
-  { current: 'annotated-text-coords.d.ts', legacy: 'test/fixtures/legacy-declarations/annotated-text-coords.d.ts' },
-  { current: 'annotated-text-authoring.d.ts', legacy: 'test/fixtures/legacy-declarations/annotated-text-authoring.d.ts' },
+  { current: 'annotated-text.d.ts', legacy: 'scripts/shape-baselines/annotated-text.d.ts' },
+  { current: 'annotated-text-coords.d.ts', legacy: 'scripts/shape-baselines/annotated-text-coords.d.ts' },
+  { current: 'annotated-text-authoring.d.ts', legacy: 'scripts/shape-baselines/annotated-text-authoring.d.ts' },
 ]);
 
 // Generated public declarations for these entries (plus the authored contract

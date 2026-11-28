@@ -24,6 +24,8 @@ import workbench from 'workbench';
 import type {
   AnyWorkbenchEntity,
   AuthorizationAdapter,
+  FetchAdapterRequest as RootFetchAdapterRequest,
+  FetchHandler as RootFetchHandler,
   Principal,
   QueryPage,
   RegisteredAction,
@@ -134,6 +136,21 @@ import type {
 
 const options: WorkbenchOptions = { db: 'memory:packed-consumer' };
 const app: WorkbenchApp = workbench(options);
+declare const rootPrincipal: Principal;
+const rootPrincipalOf = (request: RootFetchAdapterRequest): Principal => {
+  const method: string = request.method;
+  void method;
+  return rootPrincipal;
+};
+const rootFetch: RootFetchHandler = (_request: Request, server?: { requestIP?(request: Request): { address?: string } | null | undefined } | null) => {
+  void server;
+  return Promise.resolve(new Response());
+};
+// @ts-expect-error the default export requires WorkbenchOptions, not any object
+workbench({ db: 42 });
+// @ts-expect-error FetchHandler's server slot is typed, not any
+rootFetch(new Request('https://example.test'), 42);
+void [rootPrincipalOf, rootFetch];
 const schema: SqliteSchemaResult = defineSqliteSchema({ name: 'consumer', tables: [] });
 const position = wireToDisplayPosition({ offset: 1 });
 const range: AnnotatedTextRange = { annotationId: 'a', start: 0, end: 1 };

@@ -8,7 +8,7 @@ hand-written `.d.ts`.
 
 | Surface | Authored authority | Generated output |
 | --- | --- | --- |
-| `workbench` (`index.d.ts`) | `src/public/workbench-options.ts` + contract modules | `types/public/*.d.ts` re-exported by the hand-written `index.d.ts` |
+| `workbench` (`index.d.ts`) | `src/public/workbench-entry.ts` + contract modules + implementation modules | thin generated `index.d.ts` re-export into `types/public/workbench-entry.d.ts` |
 | `workbench/client` (`client.d.ts`) | `src/public/client.ts` + `src/public/client-*.ts` | `types/public/client*.d.ts`, copied to root `client.d.ts` |
 | `workbench/server` | `src/public/server.ts` + `src/public/server-contracts.ts` + `src/public/server-transport-contracts.ts` + implementation modules | `types/public/server.d.ts`, `types/src/**`, thin `src/server.d.ts` re-export |
 | `workbench/annotated-text*` | `src/public/annotated-text-entry.ts`, `annotated-text-coords-entry.ts`, `annotated-text-authoring-entry.ts` | thin generated `annotated-text*.d.ts` re-exports into `types/public/annotated-text-*-entry.d.ts` |
@@ -35,6 +35,7 @@ pnpm check:dts-fresh       # fail if generated output is stale
 pnpm check:dts-parity      # runtime exports + shape parity vs legacy baseline
 pnpm check:server-shape    # server declaration shape fidelity + no public any/unknown
 pnpm check:annotated-shape # annotated-text declaration shape fidelity + no public any
+pnpm check:root-shape      # root declaration shape fidelity + no public any
 pnpm check:packed-consumer # pack, extract, and typecheck a consumer
 pnpm typecheck             # authored src (server-side libs)
 pnpm typecheck:client      # authored client declarations (DOM libs)
@@ -46,16 +47,13 @@ a throwaway consumer, and compiles a representative import surface with
 relative imports that resolve to a `.ts` source instead of a shipped `.d.ts`,
 and shapes that silently degrade to `any`.
 
-`test/fixtures/legacy-declarations/` holds the pre-generation `index.d.ts`,
-`client.d.ts`, `server.d.ts`, and the three `annotated-text*.d.ts` files.
-`check:dts-parity` compares the current
-surfaces against the index/client baselines declaration by declaration,
-resolving named re-exports. Remove a fixture entry from `LEGACY_COMPARISONS`
-only when that surface is fully generated; never edit the fixtures to accept
-drift. `check:server-shape` compares a curated set of server declarations with
-`server.d.ts` and rejects any `any`/broad `unknown` in the generated public
-declarations; the packed-consumer gate backstops those assertions with strict
-type checks.
+`check:dts-parity` is now runtime-export parity only. Shape fidelity is owned
+by `check:root-shape`, `check:server-shape` and `check:annotated-shape`, which
+compare generated declarations against saved pre-generation surfaces in
+`scripts/shape-baselines/`, reject a public `any`, and are wired into
+`verify:concise` alongside the packed-consumer strict typecheck. The temporary
+`test/fixtures/legacy-declarations/` directory and `LEGACY_COMPARISONS` were
+retired after all B1 surfaces were generated and exact shape parity was proven.
 
 ## Running the gates in this worktree
 
@@ -81,19 +79,17 @@ other work is loading the machine. Re-run the focused file with the same force-e
 flag the runner uses (`node --test --test-force-exit test/local-outbox.test.mjs`)
 before treating it as a B1 regression.
 
-## Remaining B1 work
+## B1 close-out
 
-1. Finish the remaining hand-written `index.d.ts` surface (app/server/query
-   families, erasure values) and replace contract restatements with references
-   to implementation modules.
-2. Replace the legacy baseline comparison with the packed-consumer gate as the
-   only declaration gate, then update `verify:concise` (B13).
+All root, client, server, and annotated-text declarations are generated from
+authored TypeScript. No hand-written `.d.ts` declaration surface remains in the
+package. `check:dts-parity` guards runtime export names; the three shape gates
+and the packed-consumer gate guard types and shape fidelity.
 
-`workbench/server` keeps its runtime-export parity entry in `PAIRS`. Its
-baseline fixture is compared by `check:server-shape` rather than
-`LEGACY_COMPARISONS`: most generated names legitimately inherit richer
-implementation shapes, while the curated declarations and the no-any/no-unknown
-rules enforce the public contract that mattered in the hand-written declaration.
-The three `workbench/annotated-text*` fixtures are compared in full by
-`check:annotated-shape` (108 declarations, exact match) and stay in place as the
-baseline for the generated surfaces.
+The root gate compares 501 declarations exactly against the saved root surface
+and allowlists six deliberately strengthened names (`FetchAdapterRequest`,
+`FetchHandler`, `FetchHandlerOptions`, `BunServerHandlersOptions`,
+`BunWebSocketLike`, `WorkbenchApp`) whose legacy shapes contained public `any`.
+The server gate compares 24 curated declarations; the annotated-text gate
+compares 108 declarations exactly. Remaining work belongs to later lanes
+(e.g. replacing contract restatements with implementation references).

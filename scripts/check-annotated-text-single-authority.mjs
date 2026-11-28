@@ -50,7 +50,8 @@ const declarations = readdirSync(root, { withFileTypes: true })
   .filter((entry) => entry.isFile() && entry.name.endsWith('.d.ts'))
   .map((entry) => join(root, entry.name));
 const emitted = walk(buildRoot);
-const checkedFiles = [...sources, ...emitted, ...declarations];
+const generated = walk(join(root, 'types'));
+const checkedFiles = [...sources, ...emitted, ...declarations, ...generated];
 const byRel = new Map(checkedFiles.map((path) => [rel(path), readFileSync(path, 'utf8')]));
 
 function tokens(source) {
@@ -112,12 +113,13 @@ const emittedV10Owners = [];
 const declarationV10Owners = [];
 for (const [path, source] of byRel) {
   if (path.startsWith('build/') && V10_EXPORT.test(source)) emittedV10Owners.push(path);
-  if (path.endsWith('.d.ts') && /export\s+function\s+(?:parseRegionEditDescriptor|isRegionEditDescriptor)\b/.test(source)) declarationV10Owners.push(path);
+  if (path.endsWith('.d.ts') && (path === 'index.d.ts' || path.startsWith('types/public/'))
+    && /export\s+(?:declare\s+)?function\s+(?:parseRegionEditDescriptor|isRegionEditDescriptor)\b/.test(source)) declarationV10Owners.push(path);
 }
 if (emittedV10Owners.length !== 1 || emittedV10Owners[0] !== 'build/annotated-text-region-descriptor.mjs') {
   fail('emitted v10 descriptor grammar', emittedV10Owners.length ? emittedV10Owners : ['<missing>']);
 }
-if (declarationV10Owners.length !== 1 || declarationV10Owners[0] !== 'index.d.ts') {
+if (declarationV10Owners.length !== 1 || declarationV10Owners[0] !== 'types/public/annotated-text-entry.d.ts') {
   fail('declared v10 descriptor grammar', declarationV10Owners.length ? declarationV10Owners : ['<missing>']);
 }
 

@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 import { checkDeclarations } from '../scripts/generate-dts.mjs';
-import { checkDeclarationShapes } from '../scripts/check-dts-parity.mjs';
+import { checkRootShape } from '../scripts/check-root-shape.mjs';
+import { checkServerShape } from '../scripts/check-server-shape.mjs';
+import { checkAnnotatedShape } from '../scripts/check-annotated-shape.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -22,10 +24,16 @@ test('generate-dts --check is wired as a script that exits 0', () => {
   assert.match(output, /^generate-dts: ok/m);
 });
 
-test('published declarations shape-match the legacy baseline', () => {
-  const result = checkDeclarationShapes();
-  assert.deepEqual(result.failures, []);
-  assert.ok(result.results.length >= 2);
+test('generated root, server and annotated-text declarations keep their public shapes', () => {
+  for (const [name, check] of [
+    ['root', checkRootShape],
+    ['server', checkServerShape],
+    ['annotated-text', checkAnnotatedShape],
+  ]) {
+    const result = check();
+    assert.deepEqual(result.failures, [], `${name} shape gate`);
+    assert.ok(result.compared > 0, `${name} shape gate compared declarations`);
+  }
 });
 
 test('the client declaration is generated at the package root', () => {

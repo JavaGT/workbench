@@ -15,7 +15,7 @@ import { buildSurface, stripComments } from './check-dts-parity.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const current = 'src/server.d.ts';
-const legacy = 'test/fixtures/legacy-declarations/server.d.ts';
+const legacy = 'scripts/shape-baselines/server.d.ts';
 
 // Names whose full shape is expected to match the legacy baseline exactly.
 // Other generated names legitimately inherit richer implementation shapes.

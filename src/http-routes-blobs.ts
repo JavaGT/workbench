@@ -14,7 +14,6 @@ import { requireUser } from './route-gate.ts';
 import {
   createAuthorizationAdapter,
   type AuthorizationAdapter,
-  type AuthorizationDb,
   type ResourceEntityLike,
 } from './authorization-adapter.ts';
 import { mayReadField } from './field-admission.ts';
@@ -195,7 +194,7 @@ function getEntityBlobAdapter(app: FrameworkApp, entity: CrudEntity, fieldName: 
   let entry = blobReadAdapters.get(app);
   if (!entry) {
     entry = {
-      adapter: createAuthorizationAdapter({ db: app.db as unknown as AuthorizationDb }),
+      adapter: createAuthorizationAdapter({ db: app.db }),
       registered: new Set<string>(),
     };
     blobReadAdapters.set(app, entry);
@@ -208,7 +207,7 @@ function getEntityBlobAdapter(app: FrameworkApp, entity: CrudEntity, fieldName: 
         category: 'blob',
         name: resourceName,
         entity: entityLike,
-        db: app.db as unknown as AuthorizationDb,
+        db: app.db,
       });
       entry.registered.add(resourceName);
     }
@@ -313,7 +312,7 @@ export async function handleBlobReadRoute(
         ...input,
         resourceName,
         entity: entity as unknown as ResourceEntityLike,
-        db: app.db as unknown as AuthorizationDb,
+        db: app.db,
       });
       if (!scopeDecision.admitted || !storedRow) return scopeDecision;
       const collapsed = collapseForAdmission(input.principal);
@@ -351,7 +350,7 @@ export async function handleBlobReadRoute(
     field: resourceName,
     authorize: routeBlobAuthorize,
     entity: entity as unknown as ResourceEntityLike,
-    db: app.db as unknown as AuthorizationDb,
+    db: app.db,
     stat: () => {
       const blobId = resolveAdoptedBlobId();
       if (!blobId) return null;

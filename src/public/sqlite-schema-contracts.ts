@@ -1,10 +1,4 @@
 // Authored public SQLite schema declaration vocabulary.
-//
-// `SqliteSchemaResult` is the value `defineSqliteSchema(...)` returns and the
-// shape accepted by `workbench({ schema })`. It lived in `src/server.d.ts` with
-// no authored source; this module restates it as authored TypeScript so the
-// option contract can be generated without importing a hand-written `.d.ts`.
-// A later B1 slice replaces this restatement with the implementation type.
 
 import type { WorkbenchDatabase } from './core-contracts.ts';
 
@@ -113,26 +107,3 @@ export interface TableDeclaration {
 }
 
 export interface NamespacedMigration extends Migration {}
-
-export interface SqliteSchemaResult {
-  readonly name: string;
-  readonly tableNames: readonly string[];
-  /** Immutable declarations used to verify schema-owned entity tables at startup. */
-  readonly tables: readonly Readonly<TableDeclaration>[];
-  /** Tables supplied outside this schema's lifecycle, used for startup census validation. */
-  readonly externalTables: readonly { readonly name: string; readonly columns: readonly string[] }[];
-  /** Triggers supplied outside this schema's lifecycle, used for startup census validation. */
-  readonly externalTriggers: readonly { readonly name: string }[];
-  /** Indexes supplied outside this schema's lifecycle, used for startup census validation. */
-  readonly externalIndexes: readonly { readonly name: string; readonly table?: string }[];
-  readonly virtualTables: readonly Readonly<VirtualTableDeclaration>[];
-  readonly triggers: readonly Readonly<TriggerDeclaration>[];
-  readonly migrations: readonly NamespacedMigration[];
-  /** Executed by `prepare`: CREATE TABLE / CREATE INDEX (IF NOT EXISTS). */
-  readonly ddl: readonly string[];
-  /** Plugin-owned virtual tables — compiled but NOT executed by `prepare`. */
-  readonly virtualTableDdl: readonly string[];
-  /** Declared triggers — compiled but NEVER created/dropped by `prepare`. */
-  readonly triggerDdl: readonly string[];
-  prepare(db: WorkbenchDatabase, options?: { skipMigrations?: boolean; skipIndexes?: boolean; now?: () => string }): void;
-}

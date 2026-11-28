@@ -156,7 +156,7 @@ export interface ActionAdmitInput {
   readonly resourceId?: string | null;
 }
 
-export type AuthorizationDb = { prepare(sql: string): { run(...params: unknown[]): { changes: number | bigint }; get(...params: unknown[]): unknown; all(...params: unknown[]): unknown[] } };
+export type AuthorizationDb = Pick<import('./public/core-contracts.ts').WorkbenchDatabase, 'prepare'>;
 
 export interface ResourceEntityLike {
   readonly name: string;
@@ -221,8 +221,8 @@ export interface ResourceRegistration {
   readonly allowRowScopeFallback?: boolean;
 }
 
-export type MayRowFn = (entity: EntityRecord, verb: string, row: unknown, principal: unknown) => Promise<boolean>;
-export type MayVerbFn = (entity: EntityRecord, verb: string, row: unknown, principal: unknown) => Promise<boolean>;
+export type MayRowFn = (entity: EntityRecord, verb: string, row: unknown, principal: Principal) => Promise<boolean>;
+export type MayVerbFn = (entity: EntityRecord, verb: string, row: unknown, principal: Principal) => Promise<boolean>;
 
 export interface AuthorizationAdapterOptions {
   trace?: boolean;
@@ -288,7 +288,7 @@ export function createAuthorizationAdapter(options: AuthorizationAdapterOptions 
       return { allowed: true, capabilities: required ? [required] : [] };
     }
     if (options.mayVerb) {
-      const allowed = await moduleMayRow(entity, verb, row, principal, options.mayVerb);
+      const allowed = await moduleMayRow(entity, verb, row, principal, async (targetEntity, targetVerb, targetRow) => options.mayVerb?.(targetEntity, targetVerb, targetRow, principal) ?? false);
       if (!allowed) return { allowed: false, capabilities: [] };
       const required = VERB_CAPABILITY[verb];
       return { allowed: true, capabilities: required ? [required] : [] };

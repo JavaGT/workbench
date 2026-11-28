@@ -288,7 +288,7 @@ export function createAuthorizationAdapter(options                              
       return { allowed: true, capabilities: required ? [required] : [] };
     }
     if (options.mayVerb) {
-      const allowed = await moduleMayRow(entity, verb, row, principal, options.mayVerb);
+      const allowed = await moduleMayRow(entity, verb, row, principal, async (targetEntity, targetVerb, targetRow) => options.mayVerb?.(targetEntity, targetVerb, targetRow, principal) ?? false);
       if (!allowed) return { allowed: false, capabilities: [] };
       const required = VERB_CAPABILITY[verb];
       return { allowed: true, capabilities: required ? [required] : [] };

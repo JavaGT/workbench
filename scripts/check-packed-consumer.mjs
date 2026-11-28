@@ -30,6 +30,7 @@ import type {
   Principal,
   QueryPage,
   RegisteredAction,
+  SnapshotValue,
   WorkbenchApp,
   WorkbenchClock,
   WorkbenchDatabase,
@@ -165,7 +166,18 @@ const schema: SqliteSchemaResult = defineSqliteSchema({ name: 'consumer', tables
 createAuthorizationAdapter({ db });
 workbench({ db, schema });
 const OptionalDocument = entity('OptionalDocument', { note: text({ optional: true }) });
-snapshot.select(OptionalDocument.field.note);
+const optionalSelection = snapshot.select(OptionalDocument.field.note);
+const optionalSnapshot = snapshot(OptionalDocument, { output: snapshot.object({ note: optionalSelection }) });
+type OptionalSnapshotValue = SnapshotValue<typeof optionalSnapshot>;
+declare const optionalSnapshotValue: OptionalSnapshotValue;
+const optionalNote: string | null | undefined = optionalSnapshotValue.note;
+void optionalNote;
+// @ts-expect-error authorization db input is typed, not any
+createAuthorizationAdapter({ db: 42 });
+// @ts-expect-error schema input is typed, not any
+workbench({ db, schema: 42 });
+// @ts-expect-error snapshot.select accepts declared field handles only
+snapshot.select(42);
 const position = wireToDisplayPosition({ offset: 1 });
 const range: AnnotatedTextRange = { annotationId: 'a', start: 0, end: 1 };
 

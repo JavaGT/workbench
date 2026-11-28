@@ -15,7 +15,6 @@ import {
   createAuthorizationAdapter,
 
 
-
 } from './authorization-adapter.mjs';
 import { mayReadField } from './field-admission.mjs';
 import { BlobTooLargeError } from './fs-blobs.mjs';
@@ -195,7 +194,7 @@ function getEntityBlobAdapter(app              , entity            , fieldName  
   let entry = blobReadAdapters.get(app);
   if (!entry) {
     entry = {
-      adapter: createAuthorizationAdapter({ db: app.db                               }),
+      adapter: createAuthorizationAdapter({ db: app.db }),
       registered: new Set        (),
     };
     blobReadAdapters.set(app, entry);
@@ -208,7 +207,7 @@ function getEntityBlobAdapter(app              , entity            , fieldName  
         category: 'blob',
         name: resourceName,
         entity: entityLike,
-        db: app.db                              ,
+        db: app.db,
       });
       entry.registered.add(resourceName);
     }
@@ -313,7 +312,7 @@ export async function handleBlobReadRoute(
         ...input,
         resourceName,
         entity: entity                                 ,
-        db: app.db                              ,
+        db: app.db,
       });
       if (!scopeDecision.admitted || !storedRow) return scopeDecision;
       const collapsed = collapseForAdmission(input.principal);
@@ -351,7 +350,7 @@ export async function handleBlobReadRoute(
     field: resourceName,
     authorize: routeBlobAuthorize,
     entity: entity                                 ,
-    db: app.db                              ,
+    db: app.db,
     stat: () => {
       const blobId = resolveAdoptedBlobId();
       if (!blobId) return null;

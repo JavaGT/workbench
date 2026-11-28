@@ -49,15 +49,7 @@ export interface ActionAdmitInput {
     readonly operation?: AdmissionOperation;
     readonly resourceId?: string | null;
 }
-export type AuthorizationDb = {
-    prepare(sql: string): {
-        run(...params: unknown[]): {
-            changes: number | bigint;
-        };
-        get(...params: unknown[]): unknown;
-        all(...params: unknown[]): unknown[];
-    };
-};
+export type AuthorizationDb = Pick<import('../public/core-contracts.js').WorkbenchDatabase, 'prepare'>;
 export interface ResourceEntityLike {
     readonly name: string;
     readonly fields?: Readonly<Record<string, unknown>>;
@@ -106,8 +98,8 @@ export interface ResourceRegistration {
     readonly db?: AuthorizationDb;
     readonly allowRowScopeFallback?: boolean;
 }
-export type MayRowFn = (entity: EntityRecord, verb: string, row: unknown, principal: unknown) => Promise<boolean>;
-export type MayVerbFn = (entity: EntityRecord, verb: string, row: unknown, principal: unknown) => Promise<boolean>;
+export type MayRowFn = (entity: EntityRecord, verb: string, row: unknown, principal: Principal) => Promise<boolean>;
+export type MayVerbFn = (entity: EntityRecord, verb: string, row: unknown, principal: Principal) => Promise<boolean>;
 export interface AuthorizationAdapterOptions {
     trace?: boolean;
     db?: AuthorizationDb;

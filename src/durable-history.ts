@@ -99,7 +99,7 @@ interface ReceiptRowLike {
   [key: string]: unknown;
 }
 
-interface HistoryRuntime {
+export interface HistoryRuntime {
   actions: (args?: Record<string, unknown>) => Promise<readonly HistoryAction[]>;
   events: (args?: Record<string, unknown>) => Promise<readonly LogEvent[]>;
   cursor: (args?: Record<string, unknown>) => Promise<Readonly<{ undo: number; redo: number; revision: string }>>;

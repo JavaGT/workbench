@@ -39,12 +39,14 @@ interface BunRequestLike {
   signal?: AbortSignal | null;
 }
 
-interface BunServerLike {
+// Reachable from the generated `workbench/server` declaration graph.
+export interface BunServerLike {
   upgrade(request: unknown, options?: { data?: unknown }): boolean;
   requestIP?(request: unknown): { address?: string } | null | undefined;
 }
 
-interface BunWebSocketLike {
+// Reachable from the generated `workbench/server` declaration graph.
+export interface BunWebSocketLike {
   send(data: string): number;
   close(code?: number, reason?: string): void;
   terminate(): void;

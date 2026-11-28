@@ -77,6 +77,8 @@ function validateTriggerKey(value         , context        )                    
 
 
 
+// Exported so declaration emit can name the `schedule.after` result through
+// the public server declaration graph.
 
 
 

@@ -10,8 +10,15 @@ hand-written `.d.ts`.
 | --- | --- | --- |
 | `workbench` (`index.d.ts`) | `src/public/workbench-options.ts` + contract modules | `types/public/*.d.ts` re-exported by the hand-written `index.d.ts` |
 | `workbench/client` (`client.d.ts`) | `src/public/client.ts` + `src/public/client-*.ts` | `types/public/client*.d.ts`, copied to root `client.d.ts` |
-| `workbench/server` | still hand-written `src/server.d.ts` | next slice |
+| `workbench/server` | `src/public/server.ts` + `src/public/server-contracts.ts` + implementation modules | `types/public/server.d.ts`, `types/src/**`, thin `src/server.d.ts` re-export |
 | `workbench/annotated-text*` | still hand-written `annotated-text*.d.ts` | next slice |
+
+The server entry reaches implementation modules, so their declarations are
+emitted under `types/src/**` and shipped. `src/server.d.ts` is generated as a
+single `export * from '../types/public/server.js'`; the runtime export still
+comes from `src/server.ts` → `build/server.mjs`. A small set of call signatures
+that must keep accepting the root `WorkbenchDatabase` shape lives in
+`src/public/server-contracts.ts` as declaration-only shims.
 
 Contract vocabulary moved out of the old hand-written declarations lives beside
 the entry authorities (`core-contracts.ts`, `entity-contracts.ts`,
@@ -69,14 +76,16 @@ before treating it as a B1 regression.
 
 ## Remaining B1 work
 
-1. `src/server.d.ts` is still a hand-written declaration inside `src/` that
-   imports `../index.d.ts`. Generate it from `src/server.ts` and the
-   implementation modules.
-2. Generate `annotated-text.d.ts`, `annotated-text-coords.d.ts` and
+1. Generate `annotated-text.d.ts`, `annotated-text-coords.d.ts` and
    `annotated-text-authoring.d.ts` from authored sources; `annotated-text.d.ts`
    currently re-exports from `index`.
-3. Finish the remaining hand-written `index.d.ts` surface (app/server/query
+2. Finish the remaining hand-written `index.d.ts` surface (app/server/query
    families, erasure values) and replace contract restatements with references
    to implementation modules.
-4. Replace the legacy baseline comparison with the packed-consumer gate as the
+3. Replace the legacy baseline comparison with the packed-consumer gate as the
    only declaration gate, then update `verify:concise` (B13).
+
+`workbench/server` keeps its runtime-export parity entry in `PAIRS`; the
+generated shapes now come from implementation modules, so it is deliberately
+not added to `LEGACY_COMPARISONS` until those shapes are aligned (the baseline
+fixtures stay untouched).

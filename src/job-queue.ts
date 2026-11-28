@@ -170,7 +170,7 @@ type SubmitResult =
   | { accepted: true; deadLettered: true; attempts: number }
   | { accepted: false };
 
-type CancelJobResult = JobRow | { terminal: true } | { forbidden: true } | null;
+export type CancelJobResult = JobRow | { terminal: true } | { forbidden: true } | null;
 
 function sha256hex(s: string) {
   return createHash('sha256').update(s).digest('hex');

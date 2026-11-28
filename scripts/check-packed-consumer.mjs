@@ -44,13 +44,31 @@ import type {
   WsEnvelope,
 } from 'workbench/client';
 import {
+  createBunServerHandlers,
   createFetchHandler,
+  createHistoryReader,
+  createJobQueue,
+  createLiveDelivery,
   createSearchPluginRegistry,
+  createVectorPlugin,
   defineSqliteSchema,
+  emailSeam,
+  readCommittedCursor,
+  sessionCookie,
 } from 'workbench/server';
 import type {
+  EmailSeam,
+  FetchHandler,
+  HistoryReader,
+  JobQueue,
+  LiveDelivery,
+  OperationalConsumerAdmin,
+  PendingBlobStager,
   SearchPlugin,
   SqliteSchemaResult,
+  SqliteStorageDescription,
+  UserPrincipal,
+  VectorPlugin,
 } from 'workbench/server';
 import { annotatedText } from 'workbench/annotated-text';
 import type { AnnotatedTextOptions } from 'workbench/annotated-text';
@@ -77,6 +95,14 @@ void [
   materializeAnnotatedTextSnapshot,
   createFetchHandler,
   createSearchPluginRegistry,
+  createBunServerHandlers,
+  createHistoryReader,
+  createJobQueue,
+  createLiveDelivery,
+  createVectorPlugin,
+  emailSeam,
+  readCommittedCursor,
+  sessionCookie,
   annotatedText,
   hashClientNonce,
 ];
@@ -92,6 +118,17 @@ export type PackedConsumerSurface = [
   WsEnvelope,
   SearchPlugin,
   AnnotatedTextOptions,
+  // workbench/server: generated public entry plus implementation graph.
+  UserPrincipal,
+  LiveDelivery,
+  FetchHandler,
+  SqliteStorageDescription,
+  JobQueue,
+  EmailSeam,
+  VectorPlugin,
+  HistoryReader,
+  OperationalConsumerAdmin,
+  PendingBlobStager,
 ];
 `;
 

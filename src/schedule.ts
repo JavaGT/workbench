@@ -77,7 +77,9 @@ interface ScheduleAtDescriptor extends ScheduleDescriptorBase {
   kind: 'schedule.at';
 }
 
-interface ScheduleAfterDescriptor extends ScheduleDescriptorBase {
+// Exported so declaration emit can name the `schedule.after` result through
+// the public server declaration graph.
+export interface ScheduleAfterDescriptor extends ScheduleDescriptorBase {
   kind: 'schedule.after';
   delay: number;
 }

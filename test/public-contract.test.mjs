@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -120,7 +120,7 @@ const DECLARATION_ENTRYPOINTS = Object.freeze([
  * `export type { ... }`, `export interface` and `export type X = ...` are
  * deliberately excluded — they have no runtime binding.
  */
-function parseRuntimeValueDeclarations(source) {
+function parseRuntimeValueDeclarations(source, file = 'src/server.d.ts', seen = new Set()) {
   const values = new Set();
   for (const match of source.matchAll(/^\s*export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:class|function|const|let|var|enum|namespace)\s+([A-Za-z0-9_$]+)/gm)) {
     values.add(match[1]);
@@ -133,6 +133,17 @@ function parseRuntimeValueDeclarations(source) {
       const name = piece.trim().replace(/^type\s+/, '').split(/\s+as\s+/).pop()?.trim();
       if (name) values.add(name);
     }
+  }
+  // Generated root declarations are thin re-export surfaces; follow their
+  // relative `export *` specifiers so the runtime parity check still covers
+  // every shipped value binding.
+  for (const match of source.matchAll(/^\s*export\s+\*\s+from\s*['"]([^'"]+)['"]/gm)) {
+    const specifier = match[1];
+    if (!specifier.startsWith('.')) throw new Error(`${file}: unsupported export * from ${specifier}`);
+    const target = resolve(dirname(join(root, file)), specifier.replace(/\.js$/, '.d.ts'));
+    if (seen.has(target)) continue;
+    seen.add(target);
+    for (const name of parseRuntimeValueDeclarations(readFileSync(target, 'utf8'), relative(root, target), seen)) values.add(name);
   }
   return values;
 }

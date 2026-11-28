@@ -63,9 +63,9 @@ A fresh clone with a clean install does not need the override.
 ## Known flake
 
 `scripts/run-tests.mjs` occasionally reports a `local-outbox` poll timeout while
-other work is loading the machine. Re-run the focused file
-(`node --test test/local-outbox.test.mjs`) before treating it as a B1
-regression.
+other work is loading the machine. Re-run the focused file with the same force-exit
+flag the runner uses (`node --test --test-force-exit test/local-outbox.test.mjs`)
+before treating it as a B1 regression.
 
 ## Remaining B1 work
 

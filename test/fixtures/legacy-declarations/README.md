@@ -1,7 +1,7 @@
 # Legacy declaration baseline
 
-These files are byte copies of the hand-written `index.d.ts` and `client.d.ts`
-at the start of the B1 declaration-generation slice.
+These files are byte copies of the hand-written `index.d.ts`, `client.d.ts`,
+and `server.d.ts` at the start of the B1 declaration-generation slice.
 
 `scripts/check-dts-parity.mjs` resolves both the current published declarations
 and this baseline (including their relative re-exports) and compares every

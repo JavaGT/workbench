@@ -23,10 +23,12 @@ const CONSUMER_SOURCE = `// Representative import surface for the four public en
 import workbench from 'workbench';
 import type {
   AnyWorkbenchEntity,
+  AuthorizationAdapter,
   Principal,
   QueryPage,
   RegisteredAction,
   WorkbenchApp,
+  WorkbenchClock,
   WorkbenchDatabase,
   WorkbenchOptions,
 } from 'workbench';
@@ -51,22 +53,37 @@ import {
   createLiveDelivery,
   createSearchPluginRegistry,
   createVectorPlugin,
+  assertNoFrameworkTableSql,
+  createBlobStore,
+  declaredBlobField,
   defineSqliteSchema,
   emailSeam,
+  noopTransport,
+  parseCookies,
   readCommittedCursor,
   sessionCookie,
 } from 'workbench/server';
 import type {
+  BunServerHandlers,
+  BunServerHandlersOptions,
+  EmailMessage,
   EmailSeam,
+  EmailTransport,
+  FetchAdapterRequest,
   FetchHandler,
+  FetchHandlerOptions,
   HistoryReader,
   JobQueue,
   LiveDelivery,
   OperationalConsumerAdmin,
+  PendingBlobClaim,
+  PendingBlobKey,
   PendingBlobStager,
+  ReceiptMetadata,
   SearchPlugin,
   SqliteSchemaResult,
   SqliteStorageDescription,
+  StagedPendingBlob,
   UserPrincipal,
   VectorPlugin,
 } from 'workbench/server';
@@ -106,6 +123,94 @@ void [
   annotatedText,
   hashClientNonce,
 ];
+
+// Typed assertions: these fail if a public server declaration degrades to
+// any/unknown or drops a runtime-supported input. @ts-expect-error lines
+// fail when an invalid call compiles (the signature widened to any).
+declare const db: WorkbenchDatabase;
+declare const principal: Principal;
+declare const adapter: AuthorizationAdapter;
+declare const clock: WorkbenchClock;
+declare const rateLimiter: ReturnType<typeof import('workbench').createKeyedRateLimiter>;
+declare const request: Request;
+declare const claim: PendingBlobClaim;
+declare const stagedBlob: StagedPendingBlob;
+declare const history: HistoryReader;
+
+const cookies: Record<string, string> = parseCookies();
+const fetchOptions: FetchHandlerOptions = {
+  principalOf: (incoming: FetchAdapterRequest): Principal => {
+    const url: string = incoming.url;
+    void url;
+    return principal;
+  },
+  db,
+  rateLimiter,
+  cors: { origins: ['https://example.test'] },
+  authorization: adapter,
+  trustedProxies: false,
+  server: { requestIP: () => null },
+};
+const fetchHandler: FetchHandler = createFetchHandler(app, fetchOptions);
+const fetchResponse: Promise<Response> = fetchHandler(request, { requestIP: () => null });
+
+const bunOptions: BunServerHandlersOptions = {
+  principalOf: async (incoming: FetchAdapterRequest): Promise<Principal> => {
+    const raw: FetchAdapterRequest = incoming.raw;
+    void raw;
+    return principal;
+  },
+  fetchOptions,
+  authorization: adapter,
+};
+const bunHandlers: BunServerHandlers = createBunServerHandlers(app, bunOptions);
+const bunResponse: Promise<Response | undefined> = bunHandlers.fetch(request, { upgrade: () => true });
+
+const emailTransport: EmailTransport = async (msg: EmailMessage) => { void msg.to; };
+const email: EmailSeam = emailSeam({ transport: emailTransport });
+const noop: EmailTransport = noopTransport;
+const claimKey: PendingBlobKey = claim.pendingKey;
+const stagedKey: PendingBlobKey = stagedBlob.pendingKey;
+
+const queue: JobQueue = createJobQueue({ db, sharedSecret: 'secret', clock });
+const blobStore = createBlobStore({ db, lowDiskHeadroomBytes: 1024, maxBytes: 4096 });
+const live: LiveDelivery = createLiveDelivery({ db, entities: new Map(), mayVerb: () => true, authorization: adapter });
+const receiptRef = history.readReceipt({ scope: 's', actionId: 'a', principal }).then((receipt) => {
+  if (!receipt) return;
+  const ref: { scope: string; seq: number } = receipt.eventRefs[0];
+  void ref;
+});
+const historyEvents = history.readCommittedHistory({ scope: 's', principal }).then((result) => {
+  const first: Record<string, unknown> | undefined = result.events[0];
+  void first;
+});
+
+void [cookies, fetchResponse, bunResponse, email, noop, claimKey, stagedKey, queue, blobStore, live, receiptRef, historyEvents];
+
+// @ts-expect-error createFetchHandler requires a WorkbenchApp, not any object
+createFetchHandler({ notAnApp: true });
+// @ts-expect-error principalOf sees a FetchAdapterRequest, not any
+createFetchHandler(app, { principalOf: (incoming) => incoming.notAField });
+// @ts-expect-error cors origins are strings
+createFetchHandler(app, { cors: { origins: [42] } });
+// @ts-expect-error the Web Fetch server argument is typed
+fetchHandler(request, 42);
+// @ts-expect-error defineSqliteSchema requires name and tables
+defineSqliteSchema({});
+// @ts-expect-error table declarations are typed, not unknown fields
+defineSqliteSchema({ name: 'x', tables: [{ name: 1 }] });
+// @ts-expect-error declaredBlobField takes a DeclaredBlobField
+declaredBlobField({ nope: true });
+// @ts-expect-error assertNoFrameworkTableSql takes a string
+assertNoFrameworkTableSql(42);
+// @ts-expect-error pending blob keys are branded, not raw strings
+const badClaim: PendingBlobClaim = { pendingKey: 'raw', claimToken: 'raw' };
+// @ts-expect-error createBlobStore bytes is a ByteStore, not any
+createBlobStore({ db, bytes: 42 });
+// @ts-expect-error JobQueue.enqueue principal is a Principal, not unknown
+queue.enqueue({ kind: 'x', principal: 42 });
+// @ts-expect-error createLiveDelivery authorization is an AuthorizationAdapter, not any
+createLiveDelivery({ db, entities: new Map(), mayVerb: () => true, authorization: 'nope' });
 
 export type PackedConsumerSurface = [
   AnyWorkbenchEntity,

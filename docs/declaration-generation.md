@@ -10,7 +10,7 @@ hand-written `.d.ts`.
 | --- | --- | --- |
 | `workbench` (`index.d.ts`) | `src/public/workbench-options.ts` + contract modules | `types/public/*.d.ts` re-exported by the hand-written `index.d.ts` |
 | `workbench/client` (`client.d.ts`) | `src/public/client.ts` + `src/public/client-*.ts` | `types/public/client*.d.ts`, copied to root `client.d.ts` |
-| `workbench/server` | `src/public/server.ts` + `src/public/server-contracts.ts` + implementation modules | `types/public/server.d.ts`, `types/src/**`, thin `src/server.d.ts` re-export |
+| `workbench/server` | `src/public/server.ts` + `src/public/server-contracts.ts` + `src/public/server-transport-contracts.ts` + implementation modules | `types/public/server.d.ts`, `types/src/**`, thin `src/server.d.ts` re-export |
 | `workbench/annotated-text*` | still hand-written `annotated-text*.d.ts` | next slice |
 
 The server entry reaches implementation modules, so their declarations are
@@ -33,6 +33,7 @@ reference to the implementation module it mirrors.
 pnpm generate:dts          # regenerate types/ and root client.d.ts
 pnpm check:dts-fresh       # fail if generated output is stale
 pnpm check:dts-parity      # runtime exports + shape parity vs legacy baseline
+pnpm check:server-shape    # server declaration shape fidelity + no public any/unknown
 pnpm check:packed-consumer # pack, extract, and typecheck a consumer
 pnpm typecheck             # authored src (server-side libs)
 pnpm typecheck:client      # authored client declarations (DOM libs)
@@ -44,11 +45,15 @@ a throwaway consumer, and compiles a representative import surface with
 relative imports that resolve to a `.ts` source instead of a shipped `.d.ts`,
 and shapes that silently degrade to `any`.
 
-`test/fixtures/legacy-declarations/` holds the pre-generation `index.d.ts` and
-`client.d.ts`. `check:dts-parity` compares the current surfaces against those
-baselines declaration by declaration, resolving named re-exports. Remove a
-fixture entry from `LEGACY_COMPARISONS` only when that surface is fully
-generated; never edit the fixtures to accept drift.
+`test/fixtures/legacy-declarations/` holds the pre-generation `index.d.ts`,
+`client.d.ts`, and `server.d.ts`. `check:dts-parity` compares the current
+surfaces against the index/client baselines declaration by declaration,
+resolving named re-exports. Remove a fixture entry from `LEGACY_COMPARISONS`
+only when that surface is fully generated; never edit the fixtures to accept
+drift. `check:server-shape` compares a curated set of server declarations with
+`server.d.ts` and rejects any `any`/broad `unknown` in the generated public
+declarations; the packed-consumer gate backstops those assertions with strict
+type checks.
 
 ## Running the gates in this worktree
 
@@ -85,7 +90,8 @@ before treating it as a B1 regression.
 3. Replace the legacy baseline comparison with the packed-consumer gate as the
    only declaration gate, then update `verify:concise` (B13).
 
-`workbench/server` keeps its runtime-export parity entry in `PAIRS`; the
-generated shapes now come from implementation modules, so it is deliberately
-not added to `LEGACY_COMPARISONS` until those shapes are aligned (the baseline
-fixtures stay untouched).
+`workbench/server` keeps its runtime-export parity entry in `PAIRS`. Its
+baseline fixture is compared by `check:server-shape` rather than
+`LEGACY_COMPARISONS`: most generated names legitimately inherit richer
+implementation shapes, while the curated declarations and the no-any/no-unknown
+rules enforce the public contract that mattered in the hand-written declaration.

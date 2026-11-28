@@ -1,4 +1,4 @@
-import type { OperationalConsumerName, OperationalRetryReason, Principal, WorkbenchDatabase, WorkbenchStatement } from './core-contracts.js';
+import type { DeclaredBlobField, OperationalConsumerName, OperationalRetryReason, Principal, WorkbenchDatabase, WorkbenchStatement } from './core-contracts.js';
 export type LiveDeliveryCursor = number | Readonly<{
     anchor: number;
     aggregate: number;
@@ -122,17 +122,31 @@ export interface LiveDelivery {
     subscribe(input: LiveDeliverySubscription): Promise<LiveDeliveryActivation>;
     wake(scope: string): void;
 }
-export interface FetchAdapterRequest {
-    readonly method: string;
-    readonly url: string;
-    readonly headers: Record<string, string | string[] | undefined>;
-    readonly rawHeaders: readonly string[];
-    readonly socket: {
-        readonly remoteAddress?: string;
-    };
-    readonly aborted: boolean;
-    readonly destroyed: boolean;
+interface WorkbenchApp {
+    db?: WorkbenchDatabase;
 }
+interface BoundWorkbenchEntity<T> {
+    readonly name: string;
+    readonly __entity?: T;
+}
+interface AuthorizationAdapter {
+    admit(input: never): Promise<{
+        readonly admitted: boolean;
+    }>;
+    registerResource?(input: never): void;
+}
+interface Clock {
+    add(options: {
+        name: string;
+        intervalMs: number;
+        fn: () => void;
+        delayMs?: number;
+    }): {
+        remove(): void;
+    };
+}
+export declare function parseCookies(header?: string | null): Record<string, string>;
+export declare function assertNoFrameworkTableSql(sql: string): void;
 export interface UserPrincipal extends Principal {
     readonly type: 'user';
     readonly id: string;
@@ -174,6 +188,10 @@ export interface EmailSeam {
     }, msg: EmailMessage): void;
     transport: EmailTransport;
 }
+export declare function emailSeam(options?: {
+    transport?: EmailTransport;
+}): EmailSeam;
+export declare const noopTransport: EmailTransport;
 export type OperationalFailure = Readonly<{
     consumer: OperationalConsumerName;
     scopeId: string;
@@ -207,6 +225,19 @@ export type PendingBlobClaim = Readonly<{
         readonly __brand: 'PendingBlobClaimToken';
     };
 }>;
+export type StagedPendingBlob = Readonly<{
+    claim: PendingBlobClaim;
+    pendingKey: PendingBlobKey;
+    byteLength: number;
+    contentDigest: string;
+}>;
+export interface PendingBlobStager {
+    stage(request: import('../src/pending-blob.js').StagePendingBlobRequest): Promise<StagedPendingBlob>;
+}
+export declare function pendingBlobStager(workbench: WorkbenchApp, authenticatedPrincipal: Principal): PendingBlobStager;
+export declare function stagedBlobReader(workbench: WorkbenchApp, authenticatedPrincipal: Principal, claim: PendingBlobClaim): import('../src/pending-blob.js').StagedBlobRead;
+export declare function readClaimedBlob(workbench: WorkbenchApp, blobId: import('./core-contracts.js').ClaimedBlobRef['blobId']): Buffer;
+export declare function declaredBlobField(field: DeclaredBlobField): DeclaredBlobField;
 export interface SearchCensusEntry {
     readonly kind: 'framework' | 'entity' | 'schema' | 'plugin' | 'sqlite-artifact';
     readonly owner: string;
@@ -240,6 +271,33 @@ export type ScopeVisibleCheck = (context: Readonly<{
         id: string;
     }>;
 }>) => boolean;
+export interface ReceiptMetadata {
+    scope: string;
+    actionId: string;
+    committedAt: string;
+    eventRefs: readonly {
+        scope: string;
+        seq: number;
+    }[];
+    actionType: string | null;
+    operation: string;
+}
+export interface HistoryReader {
+    readCommittedHistory(options: ReadCommittedHistoryOptions): Promise<ReadCommittedHistoryResult>;
+    readReceipt(options: {
+        scope: string;
+        actionId: string;
+        principal: Principal;
+    }): Promise<ReceiptMetadata | null>;
+}
+export declare function createHistoryReader(options: {
+    db: WorkbenchDatabase;
+    entities: ReadonlyMap<string, LiveDeliveryEntity> | ((name: string) => LiveDeliveryEntity | undefined);
+    mayVerb?: (entity: LiveDeliveryEntity, verb: string, row: Record<string, unknown>, principal: Principal) => boolean | Promise<boolean>;
+    privateHistoryScopes?: ReadonlySet<string> | null;
+    projectRecipient?: ProjectRecipient;
+    scopeVisible?: ScopeVisibleCheck;
+}): HistoryReader;
 export interface InvitationApi {
     createInvitation(params: {
         targetEntity: string;
@@ -260,9 +318,7 @@ export interface InvitationApi {
 }
 export declare function createInvitationApi(options: {
     db?: WorkbenchDatabase;
-    Invitation: {
-        name: string;
-    };
+    Invitation: BoundWorkbenchEntity<Invitation>;
 }): InvitationApi;
 export interface JobRow {
     id: string;
@@ -299,7 +355,7 @@ export type JobQueue = Omit<ReturnType<typeof import('../src/job-queue.js').crea
         payload?: unknown;
         id?: string;
         scope?: string;
-        principal?: unknown;
+        principal?: Principal;
     }): JobRow;
 };
 export declare function createJobQueue(options: {
@@ -312,6 +368,7 @@ export declare function createJobQueue(options: {
     backoffMs?: number;
     pollIntervalMs?: number;
     now?: () => number;
+    clock?: Clock;
 }): JobQueue;
 export type BlobStore = Omit<import('../src/blob-store.js').BlobStore, 'switchReplacement'> & {
     switchReplacement(dbOrTxn: {
@@ -323,12 +380,13 @@ export type BlobStore = Omit<import('../src/blob-store.js').BlobStore, 'switchRe
 };
 export declare function createBlobStore(options: {
     root?: string;
+    stagingRoot?: string;
     db: WorkbenchDatabase;
-    bytes: import('../src/fs-blobs.js').ByteStore;
+    bytes?: import('../src/fs-blobs.js').ByteStore;
+    lowDiskHeadroomBytes?: number;
+    maxBytes?: number;
 }): BlobStore;
-export declare function operationalConsumerAdmin(workbench: {
-    db?: unknown;
-}): OperationalConsumerAdmin;
+export declare function operationalConsumerAdmin(workbench: WorkbenchApp): OperationalConsumerAdmin;
 export declare function createPostCommitEffectRunner(options: {
     db: WorkbenchDatabase;
     leaseMs?: number;
@@ -382,6 +440,25 @@ export interface SqliteStorageDescription {
     readonly tables: readonly SqliteStorageTableDescription[];
 }
 export type SqliteSchemaResult = import('../src/sqlite-schema.js').SqliteSchemaDescription;
+export declare function defineSqliteSchema(spec: {
+    name: string;
+    externalTables?: readonly {
+        name: string;
+        columns: readonly string[];
+    }[];
+    externalTriggers?: readonly {
+        name: string;
+    }[];
+    externalIndexes?: readonly (string | {
+        name: string;
+        table?: string;
+    })[];
+    virtualTables?: readonly import('./sqlite-schema-contracts.js').VirtualTableDeclaration[];
+    tables: readonly import('./sqlite-schema-contracts.js').TableDeclaration[];
+    migrations?: readonly import('./sqlite-schema-contracts.js').NamespacedMigration[];
+    triggers?: readonly import('./sqlite-schema-contracts.js').TriggerDeclaration[];
+    adoptTables?: import('../src/sqlite-schema.js').AdoptTablesInput | null;
+}): SqliteSchemaResult;
 export declare function describeSqliteStorage(db: WorkbenchDatabase, tableNames: readonly string[]): SqliteStorageDescription;
 export declare function describeEntityStorage(entity: {
     name: string;
@@ -396,10 +473,11 @@ export declare function createLiveDelivery(options: {
     db: WorkbenchDatabase;
     entities: ReadonlyMap<string, LiveDeliveryEntity> | ((name: string) => LiveDeliveryEntity | undefined);
     mayVerb: (entity: LiveDeliveryEntity, verb: 'subscribe', row: Record<string, unknown>, principal: Principal) => boolean | Promise<boolean>;
-    authorization?: unknown;
+    authorization?: AuthorizationAdapter;
     snapshots?: readonly LiveDeliverySnapshot[];
     log?: {
         error?: (channel: string, message: string, context?: Record<string, unknown>) => void;
     } | null;
     maxCatchupEvents?: number;
 }): LiveDelivery;
+export {};

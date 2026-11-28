@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import * as annotatedTextRuntime from '../build/annotated-text-public.mjs';
 import {
   annotatedText as rootAnnotatedText,
@@ -28,7 +29,7 @@ import {
 
 // The value names an `export { ... }` block declares in the subpath .d.ts.
 // `export type { ... }` blocks are type-only and must not appear at runtime.
-function declaredValueExports(declarationSource) {
+function declaredValueExports(declarationSource, file, seen = new Set()) {
   const names = new Set();
   const blockPattern = /export\s+(type\s+)?\{([\s\S]*?)\}/g;
   let block;
@@ -40,6 +41,17 @@ function declaredValueExports(declarationSource) {
       const alias = /\bas\s+([A-Za-z_$][\w$]*)$/.exec(entry);
       names.add(alias ? alias[1] : entry);
     }
+  }
+  for (const match of declarationSource.matchAll(/^\s*export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function|const|let|var|class|enum)\s+([A-Za-z_$][\w$]*)/gm)) {
+    names.add(match[1]);
+  }
+  // Generated root declarations are thin re-export surfaces: follow their
+  // relative stars so the runtime parity check still sees every value binding.
+  for (const match of declarationSource.matchAll(/^\s*export\s+\*\s+from\s*['"]([^'"]+)['"]/gm)) {
+    const target = resolve(dirname(file), match[1].replace(/\.js$/, '.d.ts'));
+    if (seen.has(target)) continue;
+    seen.add(target);
+    for (const name of declaredValueExports(readFileSync(target, 'utf8'), target, seen)) names.add(name);
   }
   return [...names].sort();
 }
@@ -56,8 +68,9 @@ registerAnnotatedTextStructuralExtension(extension, Object.freeze({
 }));
 
 test('annotated-text subpath .d.ts value exports match the runtime package entry', () => {
-  const declaration = readFileSync(new URL('../annotated-text.d.ts', import.meta.url), 'utf8');
-  assert.deepEqual(declaredValueExports(declaration), Object.keys(annotatedTextRuntime).sort());
+  const declarationFile = new URL('../annotated-text.d.ts', import.meta.url).pathname;
+  const declaration = readFileSync(declarationFile, 'utf8');
+  assert.deepEqual(declaredValueExports(declaration, declarationFile), Object.keys(annotatedTextRuntime).sort());
 });
 
 test('annotated-text package entry shares declarations and registry authority with root', () => {

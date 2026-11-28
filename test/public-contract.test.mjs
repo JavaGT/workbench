@@ -150,7 +150,7 @@ function parseRuntimeValueDeclarations(source, file = 'src/server.d.ts', seen = 
 
 for (const { dts, runtime } of DECLARATION_ENTRYPOINTS) {
   test(`${dts} declares every runtime export and nothing absent at runtime`, async () => {
-    const declared = parseRuntimeValueDeclarations(readFileSync(join(root, dts), 'utf8'));
+    const declared = parseRuntimeValueDeclarations(readFileSync(join(root, dts), 'utf8'), dts);
     const runtimeExports = new Set(Object.keys(await import(new URL(runtime, import.meta.url).href)));
 
     const undeclared = [...runtimeExports].filter((name) => !declared.has(name)).sort();

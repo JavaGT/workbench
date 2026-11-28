@@ -87,11 +87,50 @@ import type {
   UserPrincipal,
   VectorPlugin,
 } from 'workbench/server';
-import { annotatedText } from 'workbench/annotated-text';
-import type { AnnotatedTextOptions } from 'workbench/annotated-text';
-import { wireToDisplayPosition } from 'workbench/annotated-text-coords';
-import type { AnnotatedTextRange } from 'workbench/annotated-text-coords';
-import { hashClientNonce } from 'workbench/annotated-text-authoring';
+import {
+  annotatedText,
+  annotatedTextAction,
+  measurement,
+  readAnnotatedTextForRecipient,
+} from 'workbench/annotated-text';
+import type {
+  AnnotatedTextActionRequest,
+  AnnotatedTextAuthoringBinding,
+  AnnotatedTextCanonicalDocument,
+  AnnotatedTextFieldHandle,
+  AnnotatedTextOperationCommand,
+  AnnotatedTextOptions,
+  AnnotatedTextOrphan,
+} from 'workbench/annotated-text';
+import {
+  changedRange,
+  classifyDisplayOffset,
+  displayToWirePosition,
+  scalarEnd,
+  scalarStart,
+  selectionCrossesDisplayRedaction,
+  wireToDisplayPosition,
+} from 'workbench/annotated-text-coords';
+import type {
+  AnnotatedTextChangedRange,
+  AnnotatedTextCoordinatedPosition,
+  AnnotatedTextRange,
+  AnnotatedTextRedactionMarker,
+} from 'workbench/annotated-text-coords';
+import {
+  hashClientNonce,
+  issueAuthoringBinding,
+  projectEndpointToOffset,
+  restoreTextFamilySerialized,
+  textFamilyBasis,
+} from 'workbench/annotated-text-authoring';
+import type {
+  AuthoringDatabase,
+  AuthoringFrontier,
+  ContinuousTextFamily,
+  IssueAuthoringBindingOptions,
+  IssuedAuthoringBinding,
+} from 'workbench/annotated-text-authoring';
 
 const options: WorkbenchOptions = { db: 'memory:packed-consumer' };
 const app: WorkbenchApp = workbench(options);
@@ -212,6 +251,82 @@ queue.enqueue({ kind: 'x', principal: 42 });
 // @ts-expect-error createLiveDelivery authorization is an AuthorizationAdapter, not any
 createLiveDelivery({ db, entities: new Map(), mayVerb: () => true, authorization: 'nope' });
 
+// Typed assertions for the three annotated-text entrypoints. A degraded
+// any/unknown either breaks the positive assignments below or makes an
+// expect-error directive unused (TS2578).
+declare const atEntity: AnyWorkbenchEntity;
+declare const atField: AnnotatedTextFieldHandle;
+declare const atApp: WorkbenchApp;
+declare const authoringDb: AuthoringDatabase;
+
+const atOptions: AnnotatedTextOptions = { project: 'p', owner: 'o' };
+const atHandle = annotatedText(atOptions);
+const atMeasurement = measurement('m', { extension: 'x', queries: ['q'] });
+const atBinding: AnnotatedTextAuthoringBinding = { version: 1, stream: 's', lease: 'l', mutationId: 'm' };
+const atCommand: AnnotatedTextOperationCommand = {
+  id: 'c',
+  authoring: atBinding,
+  kind: 'text.insert',
+  at: { positionToken: 'p', offset: 0, affinity: 'left' },
+  text: 'x',
+};
+const atRequest: AnnotatedTextActionRequest = annotatedTextAction(atEntity, atField, atCommand);
+const atCanonical: AnnotatedTextCanonicalDocument = {
+  kind: 'workbench.annotatedText.canonical',
+  version: 1,
+  text: 'x',
+  annotations: [],
+  ranges: [],
+  orphans: [],
+  measurements: [],
+  capabilityHints: [],
+};
+const atOrphan: AnnotatedTextOrphan = { id: 'o', family: 'note', fields: {}, savedQuote: 'x', savedRange: [0, 1] };
+const atRecipient = readAnnotatedTextForRecipient({
+  app: atApp,
+  entity: atEntity,
+  field: atField,
+  documentId: 'd',
+  expectedOwningScope: { entity: atEntity, id: 'd' },
+  principal,
+});
+
+const atPosition: AnnotatedTextCoordinatedPosition = { offset: 1, affinity: 'left' };
+const atRedactions: readonly AnnotatedTextRedactionMarker[] = [{ start: 0, end: 0, placeholder: 'X' }];
+const atDisplay: AnnotatedTextCoordinatedPosition = wireToDisplayPosition(atPosition, atRedactions);
+const atWire: AnnotatedTextCoordinatedPosition = displayToWirePosition(atDisplay, atRedactions);
+const atChanged: AnnotatedTextChangedRange = changedRange('a', 'b');
+const atRange: AnnotatedTextRange = { annotationId: 'a', start: 0, end: 1 };
+const atKind = classifyDisplayOffset(1, atRedactions).kind;
+const atScalars: number = scalarStart('ab', 1) + scalarEnd('ab', 0);
+const atCrosses: boolean = selectionCrossesDisplayRedaction(0, 1, atRedactions);
+
+const atBindingOptions: IssueAuthoringBindingOptions = {
+  db: authoringDb,
+  entity: { name: 'E' },
+  row: { id: 'r' },
+  fieldName: 'body',
+};
+const issued: Promise<IssuedAuthoringBinding> = issueAuthoringBinding(atBindingOptions);
+const atFamily: ContinuousTextFamily = restoreTextFamilySerialized({});
+const atFrontier: AuthoringFrontier = textFamilyBasis(atFamily).frontier;
+const atOffset: number = projectEndpointToOffset(atFamily, { point: ['point', ['root'], 'left'], basisFrontier: [] });
+
+void [atHandle, atMeasurement, atRequest, atCanonical, atOrphan, atRecipient, atWire, atChanged, atRange, atKind, atScalars, atCrosses, issued, atFrontier, atOffset];
+
+// @ts-expect-error annotatedText requires project and owner
+annotatedText({});
+// @ts-expect-error canonical document kind is a closed literal
+const badCanonical: AnnotatedTextCanonicalDocument = { ...atCanonical, kind: 'nope' };
+// @ts-expect-error affinity is a closed union
+const badAffinity: AnnotatedTextCoordinatedPosition = { offset: 0, affinity: 'middle' };
+// @ts-expect-error redaction markers require a placeholder
+wireToDisplayPosition(atPosition, [{ start: 0, end: 0 }]);
+// @ts-expect-error authoring binding requires fieldName
+issueAuthoringBinding({ db: authoringDb, entity: { name: 'E' }, row: { id: 'r' } });
+// @ts-expect-error authoring frontier is a tuple array, not an arbitrary string
+const badFrontier: AuthoringFrontier = 'nope';
+
 export type PackedConsumerSurface = [
   AnyWorkbenchEntity,
   Principal,
@@ -234,6 +349,12 @@ export type PackedConsumerSurface = [
   HistoryReader,
   OperationalConsumerAdmin,
   PendingBlobStager,
+  // annotated-text entrypoints: generated declarations retain historic shapes.
+  AnnotatedTextCanonicalDocument,
+  AnnotatedTextActionRequest,
+  AnnotatedTextOrphan,
+  AnnotatedTextRange,
+  IssuedAuthoringBinding,
 ];
 `;
 

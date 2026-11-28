@@ -15,6 +15,8 @@ Follow links for depth; never load the archived history logs whole.
 | Where a module fits | `docs/architecture-map.md` | compile / commit / deliver / coat |
 
 `src/**/*.ts` is authored. `build/**/*.mjs` is emitted by `pnpm build` — never hand-edit it.
+`src/public/**/*.ts` is the authored public-contract authority; `pnpm generate:dts` emits
+`types/**/*.d.ts`, which the root `index.d.ts`/`client.d.ts` re-export. Never hand-edit `types/`.
 The hand-maintained browser surface is `public/**/*.mjs`.
 
 ## Core invariants (do not break)
@@ -52,7 +54,9 @@ Run from the lane worktree:
 | `pnpm test:bun` | Bun driver / WebSocket parity tests |
 | `pnpm check:dep-graph` | dependency direction: browser purity, SQL ownership, import-cycle ratchet |
 | `pnpm check:file-sizes` | 500-line ceiling and legacy-file ratchet |
-| `pnpm check:dts-parity` | runtime exports match published `.d.ts` surfaces |
+| `pnpm generate:dts` | after changing `src/public/**/*.ts` (regenerates `types/`) |
+| `pnpm check:dts-fresh` | generated `types/` matches its authored source |
+| `pnpm check:dts-parity` | runtime exports match published `.d.ts`; generated declarations shape-match the legacy baseline |
 
 While iterating: `node --test test/<file>.test.mjs`. Green gates and the exact commit SHA are
 the evidence — not a claim that it works.

@@ -48,7 +48,7 @@ import type { SchemaMaintenanceStep } from './schema-maintenance.ts';
 import type { DerivedResource } from './derived-resource.ts';
 import type { SqliteSchemaDescription } from './sqlite-schema.ts';
 import type { Migration } from './migrations.ts';
-import type { WorkbenchOptions as PublicWorkbenchOptions } from '../index.d.ts';
+import type { WorkbenchOptions as PublicWorkbenchOptions } from './public/workbench-options.ts';
 import { validateMigrations } from './migrations.ts';
 import { createBlobStore } from './blob-store.ts';
 import { memoryBlobs } from './memory-blobs.ts';

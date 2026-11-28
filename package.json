@@ -12,6 +12,7 @@
 		"public/",
 		"index.d.ts",
 		"client.d.ts",
+		"types/",
 		"annotated-text.d.ts",
 		"annotated-text-coords.d.ts",
 		"annotated-text-authoring.d.ts",
@@ -78,7 +79,9 @@
 		"test:deletion:annotated-text-composition": "node scripts/deletion-test-annotated-text-composition.mjs",
 		"benchmark:annotated-text-composite-resync": "node benchmark/annotated-text-composite-resync.mjs",
 		"benchmark:annotated-text-composite-resync:acceptance": "node benchmark/annotated-text-composite-resync-runner.mjs",
-		"verify:concise": "pnpm lint && pnpm typecheck && pnpm typecheck:browser && pnpm check:annotated-text-single-authority && pnpm check:architecture-map && pnpm check:dep-graph && pnpm check:file-sizes && pnpm check:dts-parity && pnpm test"
+		"verify:concise": "pnpm lint && pnpm typecheck && pnpm typecheck:browser && pnpm check:annotated-text-single-authority && pnpm check:architecture-map && pnpm check:dep-graph && pnpm check:file-sizes && pnpm check:dts-fresh && pnpm check:dts-parity && pnpm test",
+		"generate:dts": "node scripts/generate-dts.mjs",
+		"check:dts-fresh": "node scripts/generate-dts.mjs --check"
 	},
 	"devDependencies": {
 		"@playwright/test": "^1.62.1",

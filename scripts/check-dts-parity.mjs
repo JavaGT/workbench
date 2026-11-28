@@ -1,8 +1,17 @@
-// Runtime/declaration export parity for the six published package surfaces.
-// Every value exported at runtime must have a matching declaration; a missing
-// declaration is a public API hole that TypeScript users hit at compile time.
-// Extra declarations are allowed (types have no runtime counterpart), and only
-// this direction is checked.
+// Declaration parity for the published package surfaces.
+//
+// Two independent checks:
+//
+// 1. Runtime → declaration export names. Every value exported at runtime must
+//    have a matching declaration; a missing declaration is a public API hole.
+//
+// 2. Shape parity against the pre-generation baseline. `index.d.ts` and
+//    `client.d.ts` used to be hand-written; `types/public/**` are now generated
+//    from authored TypeScript. Until the remaining hand-written declarations are
+//    migrated, this compares the current surface (resolving named re-exports)
+//    against the saved baseline declaration-by-declaration. Any member or
+//    signature drift is reported with the declaration name, so drift stays
+//    visible instead of silently changing the public contract.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, normalize, resolve } from 'node:path';
@@ -17,6 +26,13 @@ export const PAIRS = Object.freeze([
   { runtime: 'public/workbench-annotated-text-coords.mjs', dts: 'annotated-text-coords.d.ts' },
   { runtime: 'build/annotated-text-public.mjs', dts: 'annotated-text.d.ts' },
   { runtime: 'build/annotated-text-authoring-public.mjs', dts: 'annotated-text-authoring.d.ts' },
+]);
+
+// Temporary comparison to the hand-written declarations this slice replaces.
+// Remove each entry when its surface is fully generated (B1's second slice).
+export const LEGACY_COMPARISONS = Object.freeze([
+  { current: 'index.d.ts', legacy: 'test/fixtures/legacy-declarations/index.d.ts' },
+  { current: 'client.d.ts', legacy: 'test/fixtures/legacy-declarations/client.d.ts' },
 ]);
 
 // Blank comments while preserving string literals (a URL like 'https://…'
@@ -131,14 +147,175 @@ export async function checkDtsParity({ base = root, pairs = PAIRS, loadRuntime }
   return { failures, results };
 }
 
+// Normalize a declaration to a formatting-independent shape token stream.
+// Inline `import('./x.js').Name` references are reduced to `Name`; a named
+// import of the same symbol describes the same shape.
+function normalizeShape(source) {
+  let text = stripComments(source);
+  text = text.replaceAll(/import\s*\(\s*(['"])[^'"]+\1\s*\)\s*\.\s*([A-Za-z_$][\w$]*)/g, '$2');
+  text = text.replaceAll(/^\s*export\s+/gm, '');
+  text = text.replaceAll(/^\s*declare\s+/gm, '');
+  text = text.replaceAll(/\s+/g, ' ');
+  text = text.replaceAll(/\s*([{}()[\]<>;,.:?=])\s*/g, '$1');
+  text = text.replaceAll(/\s*\|+\s*/g, '|');
+  text = text.replaceAll(/\s*&+\s*/g, '&');
+  // Formatting-only differences between hand-written and emitted declarations:
+  // a trailing member separator, a leading union bar, and trailing type-argument
+  // commas describe the same shape.
+  text = text.replaceAll(/=\|/g, '=');
+  text = text.replaceAll(/;([}>\])])/g, '$1');
+  text = text.replaceAll(/,(>|\)|\]|})/g, '$1');
+  return text.trim();
+}
+
+function resolveRelativeModule(fromDir, specifier, base = root) {
+  if (!specifier.startsWith('.')) return null;
+  const withoutExtension = specifier.replace(/\.js$/, '').replace(/\.ts$/, '');
+  for (const candidate of [`${withoutExtension}.d.ts`, `${withoutExtension}.ts`, `${withoutExtension}/index.d.ts`]) {
+    const target = normalize(join(fromDir, candidate));
+    if (existsSync(join(base, target))) return target;
+  }
+  return null;
+}
+
+// Extract every declaration block and named re-export from a declaration file.
+function parseDeclarations(file, base = root) {
+  const source = readFileSync(join(base, file), 'utf8');
+  const lines = source.split('\n');
+  const code = stripComments(source).split('\n');
+  const starts = [];
+  const declarationPattern = /^\s*(?:export\s+)?(?:declare\s+)?(?:abstract\s+)?(?:interface|type|class|function|const|let|var|enum|namespace)\s+([A-Za-z_$][\w$]*)/;
+  for (let index = 0; index < code.length; index += 1) {
+    const match = code[index].match(declarationPattern);
+    if (match) starts.push({ index, name: match[1] });
+    if (/^\s*export\s+default\b/.test(code[index])) starts.push({ index, name: 'default' });
+  }
+  const blocks = new Map();
+  for (let position = 0; position < starts.length; position += 1) {
+    const { index, name } = starts[position];
+    const end = position + 1 < starts.length ? starts[position + 1].index : lines.length;
+    const text = normalizeShape(lines.slice(index, end).join('\n'));
+    if (text) blocks.set(name, `${blocks.get(name) ?? ''}${blocks.has(name) ? '\n' : ''}${text}`);
+  }
+
+  const reexports = [];
+  for (let index = 0; index < code.length; index += 1) {
+    const match = code[index].match(/^\s*export\s+(?:type\s+)?\{/);
+    if (!match) continue;
+    let end = index;
+    while (end < code.length && !code[end].includes('}')) end += 1;
+    const head = lines.slice(index, end + 1).join('\n');
+    const specifier = head.match(/from\s*['"]([^'"]+)['"]/)?.[1];
+    if (!specifier) { index = end; continue; }
+    const names = head.replace(/^\s*export\s+(?:type\s+)?\{/, '').replace(/\}[\s\S]*$/, '');
+    reexports.push({
+      specifier,
+      names: names.split(',').map((token) => token.trim()).filter(Boolean).map((token) => {
+        const [imported, exported] = token.split(/\s+as\s+/);
+        return { imported: imported.trim(), exported: (exported ?? imported).trim() };
+      }),
+    });
+    index = end;
+  }
+
+  const stars = [];
+  for (const line of code) {
+    const match = line.match(/^\s*export\s+\*\s+from\s*['"]([^'"]+)['"]/);
+    if (match) stars.push(match[1]);
+  }
+  return { file, blocks, reexports, stars };
+}
+
+// Build name → normalized shape for a declaration file, resolving relative
+// named re-exports and star exports.
+function buildSurface(file, cache = new Map(), seen = new Set(), origin = dirname(file), base = root) {
+  if (cache.has(file)) return cache.get(file);
+  if (seen.has(file)) return new Map();
+  seen.add(file);
+  const parsed = parseDeclarations(file, base);
+  const surface = new Map(parsed.blocks);
+  for (const { specifier, names } of parsed.reexports) {
+    const target = resolveRelativeModule(origin, specifier, base);
+    if (!target) continue;
+    const targetSurface = buildSurface(target, cache, seen, dirname(target), base);
+    for (const { imported, exported } of names) {
+      if (targetSurface.has(imported)) surface.set(exported, targetSurface.get(imported));
+    }
+  }
+  for (const specifier of parsed.stars) {
+    const target = resolveRelativeModule(origin, specifier, base);
+    if (!target) continue;
+    for (const [name, shape] of buildSurface(target, cache, seen, dirname(target), base)) {
+      if (!surface.has(name)) surface.set(name, shape);
+    }
+  }
+  cache.set(file, surface);
+  return surface;
+}
+
+function firstDifference(left, right) {
+  const a = left.split(/([{};,])/);
+  const b = right.split(/([{};,])/);
+  const limit = Math.min(a.length, b.length);
+  for (let index = 0; index < limit; index += 1) {
+    if (a[index] !== b[index]) {
+      return `expected ${JSON.stringify(a.slice(Math.max(0, index - 3), index + 4).join(''))} but found ${JSON.stringify(b.slice(Math.max(0, index - 3), index + 4).join(''))}`;
+    }
+  }
+  return `expected ${JSON.stringify(left.slice(0, 160))} but found ${JSON.stringify(right.slice(0, 160))}`;
+}
+
+export function checkDeclarationShapes({ comparisons = LEGACY_COMPARISONS, base = root } = {}) {
+  const failures = [];
+  const results = [];
+  for (const { current, legacy } of comparisons) {
+    if (!existsSync(join(base, current))) {
+      failures.push(`${current}: current declaration is missing`);
+      continue;
+    }
+    if (!existsSync(join(base, legacy))) {
+      failures.push(`${legacy}: legacy baseline declaration is missing`);
+      continue;
+    }
+    const currentSurface = buildSurface(current, new Map(), new Set(), dirname(current), base);
+    // The legacy baseline lived at the package root; resolve its relative
+    // imports from there rather than from the fixture directory.
+    const legacySurface = buildSurface(legacy, new Map(), new Set(), '.', base);
+    let compared = 0;
+    for (const name of [...legacySurface.keys()].sort()) {
+      if (!currentSurface.has(name)) {
+        failures.push(`${current}: export '${name}' disappeared relative to ${legacy}`);
+        continue;
+      }
+      compared += 1;
+      const expected = legacySurface.get(name);
+      const actual = currentSurface.get(name);
+      if (expected !== actual) {
+        failures.push(`${current}: shape drift in '${name}' — ${firstDifference(expected, actual)}`);
+      }
+    }
+    for (const name of [...currentSurface.keys()].sort()) {
+      if (!legacySurface.has(name)) failures.push(`${current}: new export '${name}' is not in ${legacy}`);
+    }
+    results.push({ current, legacy, compared });
+  }
+  return { failures, results };
+}
+
 const invokedAsMain = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 if (invokedAsMain) {
-  const result = await checkDtsParity();
-  if (result.failures.length > 0) {
-    console.error(`dts-parity: FAIL (${result.failures.length} violation(s))`);
-    for (const failure of result.failures) console.error(`  ${failure}`);
+  const runtime = await checkDtsParity();
+  const shapes = checkDeclarationShapes();
+  const failures = [...runtime.failures, ...shapes.failures];
+  if (failures.length > 0) {
+    console.error(`dts-parity: FAIL (${failures.length} violation(s))`);
+    for (const failure of failures) console.error(`  ${failure}`);
     process.exit(1);
   }
-  const checked = result.results.reduce((sum, entry) => sum + entry.runtimeExports, 0);
-  console.log(`dts-parity: ok (${result.results.length} surfaces, ${checked} runtime exports, 0 missing declarations)`);
+  const checked = runtime.results.reduce((sum, entry) => sum + entry.runtimeExports, 0);
+  const compared = shapes.results.reduce((sum, entry) => sum + entry.compared, 0);
+  console.log(
+    `dts-parity: ok (${runtime.results.length} surfaces, ${checked} runtime exports, 0 missing; `
+    + `${compared} declarations shape-matched against the legacy baseline)`,
+  );
 }

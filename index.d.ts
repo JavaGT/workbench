@@ -6,6 +6,101 @@
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { SearchPlugin, SearchPluginRegistry } from './src/server.js';
 
+export type {
+  AnyWorkbenchEntity,
+  BlobLifecycleOptions,
+  ClaimedBlobRef,
+  CommittedEvent,
+  DeclaredBlobField,
+  DeclaredClaimedBlob,
+  DeclaredClaimedBlobs,
+  DurableHistoryDescriptor,
+  ErasureActionTargetV1,
+  ErasureCensusRuleV1,
+  ErasureDirectivePreparationV1,
+  ErasureDirectiveV1,
+  ErasureEventTargetV1,
+  ErasurePreparationContext,
+  ErasurePreparationReads,
+  ErasurePreparationWrites,
+  FailureCategory,
+  FailureOutcome,
+  HistoryAccess,
+  HistoryAction,
+  HistoryActionBatchRequest,
+  HistoryActionRequest,
+  HistoryOperation,
+  HistoryTranslationRequest,
+  OperationalCommittedMetadata,
+  OperationalConsumer,
+  OperationalConsumerName,
+  OperationalDeclarationVersion,
+  OperationalDelivery,
+  OperationalEffectResult,
+  OperationalEventSpec,
+  OperationalIdempotencyKey,
+  OperationalRetry,
+  OperationalRetryReason,
+  OrdinaryRegisteredProjection,
+  OwnedResources,
+  PostCommitEffectDeclaration,
+  Principal,
+  PrincipalStatus,
+  PrincipalType,
+  PrivateFactRegisteredProjection,
+  ProtectedArtefactStore,
+  RegisteredAction,
+  RegisteredActionCommit,
+  RegisteredProjection,
+  WorkbenchDatabase,
+  WorkbenchFailure,
+  WorkbenchStatement,
+} from './types/public/core-contracts.js';
+export type {
+  AnnotatedTextAdmission,
+  AnnotatedTextAdmissionDeclaration,
+  AnnotatedTextAdmissionResult,
+  AnnotatedTextAnnotationImage,
+  AnnotatedTextAnnotationWording,
+  AnnotatedTextMutationChange,
+  AnnotatedTextOperationHandle,
+  AnnotatedTextOperationRegion,
+  AnnotatedTextRegionBuildInput,
+  AnnotatedTextRegionEditDescriptor,
+  AnnotatedTextRegionEditTransition,
+  AnnotatedTextRegionRelativeRange,
+} from './types/public/annotated-text-contracts.js';
+export type {
+  WorkbenchOptions,
+} from './types/public/workbench-options.js';
+
+import type {
+  AnyWorkbenchEntity,
+  CommittedEvent,
+  DurableHistoryDescriptor,
+  ErasureDirectivePreparationV1,
+  ErasureDirectiveV1,
+  FailureCategory,
+  FailureOutcome,
+  OperationalConsumer,
+  OperationalEventSpec,
+  PostCommitEffectDeclaration,
+  Principal,
+  PrincipalStatus,
+  PrincipalType,
+  RegisteredAction,
+  RegisteredProjection,
+  WorkbenchDatabase,
+  WorkbenchFailure,
+} from './types/public/core-contracts.js';
+import type {
+  AnnotatedTextOperationHandle,
+  AnnotatedTextRegionEditDescriptor,
+} from './types/public/annotated-text-contracts.js';
+import type {
+  WorkbenchOptions,
+} from './types/public/workbench-options.js';
+
 export type CensusObjectKind = 'table' | 'index' | 'trigger' | 'virtual-table';
 export type CensusOwnerKind = 'framework' | 'entity' | 'schema' | 'plugin' | 'sqlite-artifact';
 
@@ -24,62 +119,11 @@ export interface MigrationLedgerState {
   readonly maxVersion: number;
 }
 
-export interface WorkbenchStatement {
-  run(...params: unknown[]): { changes: number | bigint };
-  get(...params: unknown[]): unknown;
-  all(...params: unknown[]): unknown[];
-}
-
-export interface WorkbenchDatabase {
-  prepare(sql: string): WorkbenchStatement;
-  exec(sql: string): void;
-  txn?<T>(fn: () => Promise<T>): Promise<T>;
-  begin?(): void;
-  commit?(): void;
-  rollback?(): void;
-  upsert?(options: {
-    table: string;
-    keyColumns: string[];
-    columns?: string[];
-    values: Record<string, unknown>;
-  }): void;
-}
-
 export type ProjectPurgeDisposition =
   | { readonly kind: 'project-purge-root'; readonly projectKey: string }
   | { readonly kind: 'project-purge-dependent'; readonly parent: string; readonly foreignKey: string }
   | { readonly kind: 'retained'; readonly reason: string }
   | { readonly kind: 'schema-only' };
-export interface OwnedResources {
-  purgeProject(projectId: string): Readonly<Record<string, Readonly<Record<string, number>>>>;
-}
-
-export type PrincipalType = 'user' | 'link' | 'system' | 'apiKey' | 'anonymous';
-
-// The closed principal-status union (S5/A1). Defaults to `'active'`; the
-// non-active statuses express disabled/expired/revoked without minting a new
-// principal type per state. Admission is two-valued: only `'active'` principals
-// are admitted; the A2 seam collapses any non-active principal to `anonymous`
-// before calling into row/field gates, so the admission surface never exposes
-// which non-active status applied. `statusOf()` is the audit/diagnostic reader.
-export type PrincipalStatus = 'active' | 'disabled' | 'expired' | 'revoked';
-
-export interface Principal {
-  readonly type: PrincipalType;
-  readonly id: string | null;
-  readonly attributes: Readonly<Record<string, unknown>>;
-  readonly status: PrincipalStatus;
-}
-
-export type FailureCategory =
-  | 'invalid-input'
-  | 'denied'
-  | 'unknown-action'
-  | 'not-found'
-  | 'not-acceptable'
-  | 'conflict'
-  | 'internal';
-
 export const FAILURE_CATEGORIES: readonly [
   'invalid-input',
   'denied',
@@ -89,17 +133,6 @@ export const FAILURE_CATEGORIES: readonly [
   'conflict',
   'internal',
 ];
-
-export interface WorkbenchFailure {
-  readonly category: FailureCategory;
-  readonly message: string;
-  readonly details?: Readonly<Record<string, unknown>>;
-}
-
-export interface FailureOutcome {
-  readonly ok: false;
-  readonly failure: WorkbenchFailure;
-}
 
 export interface ForbiddenError extends Error {
   readonly status: 403;
@@ -694,85 +727,6 @@ export interface AnnotatedTextOptions {
   carets?: Readonly<{ field: string; cell: string }>;
 }
 
-/** Exact UTF-16 wording of one projected active membership range. `text` is
- *  the visible slice covered by the range, in membership-ordinal order.
- *  Offsets are a snapshot and do not participate in change detection. */
-export interface AnnotatedTextAnnotationWording {
-  readonly ordinal: number;
-  readonly start: number;
-  readonly end: number;
-  readonly text: string;
-}
-
-/** One stored annotation image as commit-time admission sees it. `before` is
- *  null for a create; `after` is null for a removal. */
-export interface AnnotatedTextAnnotationImage {
-  readonly id: string;
-  readonly family: string;
-  readonly fields: Record<string, unknown>;
-  readonly protectedTargetIds: readonly string[];
-  readonly memberships: readonly Readonly<Record<string, unknown>>[];
-  readonly prerequisites: readonly Readonly<{ entity: string; id: string }>[];
-  readonly empty?: 'delete' | 'orphan';
-  readonly cardinality?: 'many' | 'one';
-  readonly orphan?: Readonly<{ savedQuote: string; lastRange: readonly [number, number] | null }> | null;
-  /** Present only when the registration opts in with `includeWording: true`.
-   *  Stored orphan state stays in `orphan`, never folded into this wording. */
-  readonly wording?: readonly AnnotatedTextAnnotationWording[];
-}
-
-/** One annotation whose stored image changed in the committing transaction.
- *  The old and new images carry the declared annotation fields (for Scope's
- *  `speakers` family, the `speaker` profile id) and range memberships. */
-export interface AnnotatedTextMutationChange {
-  readonly entity: string;
-  readonly field: string;
-  readonly documentId: string;
-  /** Owning document scope (`Project:<id>` for a project-owned document). */
-  readonly scope: string;
-  readonly actionId: string;
-  readonly actionType: string;
-  readonly principal: Principal | null | undefined;
-  readonly family: string;
-  readonly annotationId: string;
-  readonly before: AnnotatedTextAnnotationImage | null;
-  readonly after: AnnotatedTextAnnotationImage | null;
-}
-
-/** What an admission callback may return. `false` keeps the original refusal
- *  shorthand; a `WorkbenchFailure` (or a `{ ok: false, failure }` outcome) is a
- *  typed refusal whose category and message reach the caller instead of being
- *  sanitized into a generic internal failure. `void`/`undefined`/`true` admit. */
-export type AnnotatedTextAdmissionResult =
-  | boolean
-  | void
-  | WorkbenchFailure
-  | FailureOutcome;
-
-/** Return false, a typed failure, or reject to refuse the whole commit. A thrown
- *  `WorkbenchFailure` (or an error carrying one) is recognized and propagated
- *  unchanged; a plain `Error` keeps the legacy sanitized-internal path. The
- *  callback runs inside the committing SQLite transaction after projection and
- *  before the receipt, so a refusal leaves no log row, annotation row, or
- *  `_ActionReceipt`. */
-export type AnnotatedTextAdmission = (
-  change: AnnotatedTextMutationChange,
-) => AnnotatedTextAdmissionResult | Promise<AnnotatedTextAdmissionResult>;
-
-/** Register a commit-time guard for every annotated-text mutation. `families`
- *  limits which annotation families are loaded; absent loads every declared
- *  family. The same hook covers generated operations, declared annotation
- *  actions, composed registered actions, undo/redo, and document create/remove
- *  (initial annotation capture and retirement). */
-export interface AnnotatedTextAdmissionDeclaration {
-  readonly families?: readonly string[];
-  /** Off by default: keep the before/after images structural-only. Opt in to
-   *  also capture each annotation's projected active-range wording, so interior
-   *  text edits that leave structural memberships unchanged still reach `admit`. */
-  readonly includeWording?: boolean;
-  readonly admit: AnnotatedTextAdmission;
-}
-
 export type AnnotatedTextAnnotationEntityActionHandle<
   Descriptor extends AnnotatedTextAnnotationEntityActionDescriptor = AnnotatedTextAnnotationEntityActionDescriptor,
 > = Readonly<{
@@ -976,73 +930,9 @@ export type AnnotatedTextOperationCommand =
   | AnnotatedTextApplyAnnotationCommand
   | AnnotatedTextRemoveAnnotationCommand;
 
-/** One post-edit range, measured in UTF-16 offsets relative to the region start. */
-export interface AnnotatedTextRegionRelativeRange {
-  readonly start: number;
-  readonly end: number;
-}
-
-export type AnnotatedTextRegionEditTransition =
-  | {
-      readonly kind: 'range.set';
-      readonly annotationId: string;
-      readonly ranges: readonly AnnotatedTextRegionRelativeRange[];
-    }
-  | {
-      readonly kind: 'remove';
-      readonly annotationId: string;
-    }
-  | {
-      readonly kind: 'create';
-      readonly annotation: {
-        readonly id: string;
-        readonly family: string;
-        readonly fields: Readonly<Record<string, unknown>>;
-        readonly protectedTargetIds: readonly string[];
-      };
-      readonly ranges: readonly AnnotatedTextRegionRelativeRange[];
-    };
-
-/** Closed v10 public `region.edit` descriptor. Sole parser: `parseRegionEditDescriptor`. */
-export interface AnnotatedTextRegionEditDescriptor {
-  readonly version: 10;
-  readonly kind: 'region.edit';
-  readonly id: string;
-  readonly basis: {
-    readonly version: 1;
-    readonly id: string;
-    readonly frontier: unknown;
-  };
-  readonly from: number;
-  readonly to: number;
-  readonly coveredTextDigest: string;
-  readonly affectedClosureDigest: string;
-  readonly expectedCoveredAnnotationIds: readonly string[];
-  readonly replacement: string;
-  readonly transitions: readonly AnnotatedTextRegionEditTransition[];
-}
 export function parseRegionEditDescriptor(raw: unknown): AnnotatedTextRegionEditDescriptor;
 export function isRegionEditDescriptor(value: unknown): value is AnnotatedTextRegionEditDescriptor;
 
-export interface AnnotatedTextRegionBuildInput {
-  readonly id: string;
-  readonly from: number;
-  readonly to: number;
-  readonly replacement: string;
-  readonly transitions: readonly unknown[];
-  /** Optional immutable wording check used by server-side review commits. */
-  readonly expectedText?: string;
-}
-export interface AnnotatedTextOperationRegion {
-  (descriptor: unknown): AnnotatedTextRegionEditDescriptor;
-  readonly build: (db: WorkbenchDatabase, input: AnnotatedTextRegionBuildInput) => AnnotatedTextRegionEditDescriptor;
-}
-export interface AnnotatedTextOperationHandle {
-  readonly __brand: 'annotatedTextOperation';
-  readonly entity: string;
-  readonly field: string;
-  readonly region: AnnotatedTextOperationRegion;
-}
 export function annotatedTextOperation(entity: AnyWorkbenchEntity, field: AnnotatedTextFieldHandle): AnnotatedTextOperationHandle;
 
 /** The `edit` half of a v9 operation payload (command minus id/authoring). */
@@ -1400,12 +1290,6 @@ export interface AtomicOperationContext {
   readonly scope: string;
   readonly actionId: string;
 }
-/** Opaque compiled-entity handle for runtime-loose slots; any entity fits. */
-export interface AnyWorkbenchEntity {
-  readonly name: string;
-  readonly [member: string]: unknown;
-}
-
 export interface AtomicOperationRegistration {
   /** Any compiled entity handle; the atomic pipeline reads it opaquely. */
   readonly entity: AnyWorkbenchEntity;
@@ -1426,14 +1310,6 @@ export function executeAtomicOperation(row: Readonly<Record<string, unknown>>, o
 export function executeAtomicOperations(row: Readonly<Record<string, unknown>>, operations: readonly AtomicOperation[]): AtomicExecution;
 export function atomicOperation(registration: AtomicOperationRegistration, handler: AtomicOperationHandler): AtomicOperationHandler;
 
-export interface CommittedEvent<Data = unknown> {
-  readonly type: string;
-  readonly scope: string;
-  readonly seq: number;
-  readonly actionId: string;
-  readonly committedAt: string;
-  readonly data: Data;
-}
 export interface DispatchRequest<Payload = Record<string, unknown>> {
   actionId: string;
   type: string;
@@ -2107,262 +1983,11 @@ export interface ApplicationDelivery {
   readonly test: ApplicationDeliveryTestSurface | null;
 }
 
-export interface WorkbenchOptions {
-  db?: string | WorkbenchDatabase;
-  /** Declares physical SQLite tables. Named entity main tables are never generated. */
-  schema?: import('./src/server.js').SqliteSchemaResult;
-  entities?: readonly AnyWorkbenchEntity[];
-  actions?: readonly RegisteredAction<any, RegisteredProjection>[];
-  port?: number;
-  env?: string;
-  requireEnv?: readonly string[];
-  session?: { durationMs?: number };
-  viewsDir?: string;
-  /** Map a coarse recovery scope to the entity row that owns its authorization. */
-  resolveScope?: (
-    scope: string,
-  ) => { entity: string; id: string | number } | null | Promise<{ entity: string; id: string | number } | null>;
-  /** Build a coarse snapshot after its resolved anchor row has been authorized. */
-  scopeSnapshot?: (
-    scope: string,
-    principal: Principal,
-    anchor: { entity: string; id: string; row: Record<string, unknown> },
-  ) => unknown | Promise<unknown>;
-  history?: DurableHistoryDescriptor;
-  migrations?: readonly Readonly<{
-    /** Per-namespace migration ledger identity (S2/A4 namespaced ledger, #90). */
-    namespace: string;
-    /** Human-readable migration name, unique per namespace. */
-    name: string;
-    /** Positive version; identity is the (namespace, version) pair. */
-    version: number;
-    /** Cross-namespace dependencies, e.g. `"workbench@5"`. */
-    dependencies?: readonly string[];
-    /** Pinned immutable fingerprint; when absent the runner derives one from `up`. */
-    checksum?: string;
-    /** The package/app version that supplied this migration. */
-    suppliedBy?: string;
-    up(db: WorkbenchDatabase): void;
-  }>[];
-  jobs?: Readonly<Record<string, unknown>>;
-  blobs?: Readonly<Record<string, unknown>>;
-  log?: Readonly<Record<string, unknown>>;
-  /** Pending-blob sweep cadence in milliseconds; must be finite and > 0. */
-  blobReapIntervalMs?: number;
-  /**
-   * Back-compat alias for `blobRetention.abandonedUploadTtlMs` (S6/A5): the
-   * SAME knob as that policy — an explicit scalar folds into the policy, a
-   * conflicting explicit pair is refused, and the two can never diverge.
-   */
-  blobReapTtlMs?: number;
-  /** Durable-log retention in days; finite and >= 0, with 0 disabling retention. */
-  logRetentionDays?: number;
-  /** Durable-log sweep cadence in milliseconds; must be finite and > 0. */
-  logRetentionIntervalMs?: number;
-  /**
-   * Age cutoff (days) for receipt `resultData` compaction: a receipt past the
-   * cutoff keeps its commit acknowledgement but loses the stored result payload.
-   * Finite and >= 0, with 0 (the default) never compacting.
-   */
-  resultDataRetentionDays?: number;
-  /**
-   * Minimum serialized size (UTF-8 bytes) at which durable-log event payloads
-   * and receipt result payloads are stored as gzip envelopes: heavy payloads
-   * (transcript-style operations) compress ~20x, and reads decode transparently
-   * across mixed plain/envelope histories. Finite and >= 0, with 0 (the
-   * default) writing every payload exactly as before.
-   */
-  payloadCompressionMinBytes?: number;
-  /** Named blob retention policies (S6/A5): a partial override is filled from the central defaults. */
-  blobRetention?: Readonly<Partial<{
-    /** Abandoned-upload TTL (ms): a staged, never-claimed upload is reaped after this. */
-    abandonedUploadTtlMs: number;
-    /** Replaced-generation retention (ms): the readable window after the owning reference switched before reap. */
-    replacedGenerationRetentionMs: number;
-    /** Deleted-file cleanup (ms): how long a deleted generation's live bytes wait before the cleanup sweep removes them (0 = immediate). */
-    deletedFileCleanupMs: number;
-    /** Privacy-erasure (ms): the erasure-class deletion wait before live bytes are removed (0 = immediate). */
-    privacyErasureMs: number;
-    /** Backup-retention (ms): how long retained backups hold generation copies before the bin expiry sweep trims them. */
-    backupRetentionMs: number;
-  }>>;
-  /** Low-disk upload guard (S6/A5 #5): refuse new uploads below this many free bytes (0 disables). */
-  blobLowDiskHeadroomBytes?: number;
-  /**
-   * S1/A6 recycle bin (S6/A5 #4): the adapter-owned root whose `backups/` and
-   * `recycle/` directories the recycle manager owns. When set, the app
-   * assembles a recycle seam over the SAME blob seams as backup/recovery, so
-   * replaced/dangling and deleted generations route through the recycling bin
-   * BEFORE live bytes are removed.
-   */
-  blobRecycle?: Readonly<{ root: string }>;
-  operationalConsumers?: readonly OperationalConsumer<unknown, any>[];
-  blobLifecycle?: BlobLifecycleOptions;
-  /** Commit-time guard for every annotated-text mutation (generated
-   *  operations, declared annotation actions, composition, undo/redo/replay,
-   *  and document create/remove). Runs inside the committing transaction. */
-  annotatedTextAdmission?: AnnotatedTextAdmissionDeclaration;
-}
-
 export type PendingBlobKey = string & { readonly __brand: 'PendingBlobKey' };
 export type PendingBlobClaim = Readonly<{ pendingKey: PendingBlobKey; claimToken: string & { readonly __brand: 'PendingBlobClaimToken' } }>;
-export type ClaimedBlobRef = Readonly<{ blobId: string & { readonly __brand: 'ClaimedBlobId' } }>;
-export type DeclaredClaimedBlob = Readonly<{ blobId: ClaimedBlobRef['blobId']; resourceId: string; sha256: string; md5: string; byteLength: number; mediaType: string | null }>;
-export type DeclaredClaimedBlobs = Readonly<Record<string, DeclaredClaimedBlob>>;
-export type DeclaredBlobField = Readonly<{
-  actionName: string;
-  field: string;
-  resourceField: string;
-  purgeActionName?: string;
-  /** The resource generation that owns these bytes (S6 #4); required. */
-  owningResource: string;
-  /** What erasure does with the bytes when the owning generation is removed; required. */
-  erasureCategory: 'deletable' | 'retained' | 'derived';
-  /** Explicit ownership model; defaults to exclusive. Hash equality never implies sharing (#7). */
-  ownership?: 'exclusive' | 'shared';
-  /** Lifecycle stage the reference must reach before the bytes are reapable; defaults to finalize. */
-  lifecycle?: 'pending' | 'adopt' | 'finalize';
-  /** Package-written paths beneath the owning event's data; handlers must leave each leaf absent. */
-  canonicalEventMetadata?: Readonly<{ byteLength?: readonly string[]; mediaType?: readonly string[] }>;
-}>;
-export type BlobLifecycleOptions = Readonly<{ fields: readonly DeclaredBlobField[]; pendingTtlMs: number; adoptedRecoveryTtlMs: number }>;
-
-export type OperationalConsumerName = string & { readonly __brand: 'OperationalConsumerName' };
-export type OperationalDeclarationVersion = string & { readonly __brand: 'OperationalDeclarationVersion' };
-export type OperationalIdempotencyKey = string & { readonly __brand: 'OperationalIdempotencyKey' };
-export type OperationalCommittedMetadata = Readonly<{
-  committedEventId: string;
-  actionId: string;
-  scopeId: string;
-  eventType: string;
-  committedAt: string;
-}>;
-export type OperationalEventSpec<TFields extends object, TPayload> = Readonly<{
-  eventType: string;
-  fields: readonly (keyof TFields)[];
-  project(fields: Readonly<TFields>, metadata: OperationalCommittedMetadata): TPayload;
-}>;
 export function defineOperationalEvent<TFields extends object, TPayload>(spec: OperationalEventSpec<TFields, TPayload>): OperationalEventSpec<TFields, TPayload>;
-export type OperationalDelivery<TPayload> = Readonly<{
-  metadata: OperationalCommittedMetadata;
-  payload: TPayload;
-  idempotencyKey: OperationalIdempotencyKey;
-}>;
-export type OperationalRetryReason = 'canonical-unavailable' | 'invalid-event' | 'invariant-violation' | 'consumer-error' | 'retry';
-export type OperationalRetry = Readonly<{ kind: 'retry'; afterMs: number; code?: OperationalRetryReason }> | Readonly<{ kind: 'terminal'; code: string; detail: string }>;
-export type OperationalEffectResult = Readonly<{ kind: 'ack' }> | OperationalRetry;
-export type OperationalConsumer<TPayload, TFields extends object = object> = Readonly<{
-  name: OperationalConsumerName;
-  declarationVersion: OperationalDeclarationVersion;
-  projectionId: string;
-  effectId: string;
-  event: OperationalEventSpec<TFields, TPayload>;
-  idempotencyKey(delivery: Readonly<Omit<OperationalDelivery<TPayload>, 'idempotencyKey'>>): OperationalIdempotencyKey;
-  handle(delivery: OperationalDelivery<TPayload>): Promise<OperationalEffectResult>;
-}>;
 export function operationalConsumer<TPayload, TFields extends object>(consumer: OperationalConsumer<TPayload, TFields>): OperationalConsumer<TPayload, TFields>;
 
-export interface OrdinaryRegisteredProjection {
-  readonly eventTypes: readonly string[];
-  readonly privateFact?: never;
-  apply(event: CommittedEvent, db: WorkbenchDatabase, context?: Readonly<{ claimedBlobs?: DeclaredClaimedBlobs }>): void;
-}
-export interface PrivateFactRegisteredProjection<PrivateFact = { readonly before: unknown; readonly after: unknown }> {
-  readonly eventTypes: readonly string[];
-  readonly privateFact: true;
-  apply(event: CommittedEvent, db: WorkbenchDatabase, context: Readonly<{ privateFact: PrivateFact; claimedBlobs?: DeclaredClaimedBlobs }>): void;
-}
-export type RegisteredProjection = OrdinaryRegisteredProjection | PrivateFactRegisteredProjection;
-
-export interface ErasureEventTargetV1 {
-  readonly scope: string;
-  readonly seq: number;
-  readonly actionId: string;
-  readonly eventType: string;
-  readonly committedAt: string;
-  readonly eventDataDigest: string;
-}
-export interface ErasureActionTargetV1 {
-  readonly scope: string;
-  readonly actionId: string;
-  readonly historyOrder: number;
-  readonly committedAt: string;
-  readonly receiptDigest: string;
-  readonly events: readonly ErasureEventTargetV1[];
-}
-export interface ErasureCensusRuleV1 {
-  readonly kind: 'action' | 'event';
-  readonly type: string;
-  readonly disposition: 'target' | 'retain';
-  readonly identityPointers: readonly string[];
-}
-export interface ErasureDirectiveV1 {
-  readonly kind: 'workbench.erasure';
-  readonly version: 1;
-  readonly owningScope: string;
-  readonly subject: string;
-  readonly actions: readonly ErasureActionTargetV1[];
-  readonly census: { readonly version: 1; readonly rules: readonly ErasureCensusRuleV1[] };
-}
-export interface ErasureDirectivePreparationV1 {
-  readonly kind: 'workbench.erasure.preparation';
-  readonly version: 1;
-  readonly owningScope: string;
-  readonly subject: string;
-  readonly census: ErasureDirectiveV1['census'];
-}
-export interface ErasurePreparationWrites {
-  insert(table: string, values: Readonly<Record<string, unknown>>): number | bigint;
-  update(table: string, values: Readonly<Record<string, unknown>>, where: Readonly<Record<string, unknown>>): number | bigint;
-  delete(table: string, where: Readonly<Record<string, unknown>>): number | bigint;
-}
-export interface ErasurePreparationReads {
-  /** Read matching rows using an AND of bound equality filters. */
-  find(table: string, where: Readonly<Record<string, unknown>>): readonly Readonly<Record<string, unknown>>[];
-}
-export interface ErasurePreparationContext<Payload = Record<string, unknown>> {
-  readonly action: Readonly<{
-    readonly id: string;
-    readonly type: string;
-    readonly scope: string;
-    readonly operation: 'erasure';
-    /** Canonical origin transaction commit timestamp, captured once for this dispatch. */
-    readonly committedAt: string;
-    readonly payload: Payload;
-    readonly principal: Pick<Principal, 'type' | 'id'>;
-  }>;
-  readonly subject: Readonly<{ readonly owningScope: string; readonly id: string }>;
-}
-export interface ProtectedArtefactStore {
-  /** Insert a row into a declared application-owned protected table, atomically with this action's commit. */
-  write(table: string, values: Readonly<Record<string, unknown>>): number | bigint;
-  /** Permanently delete rows from a declared protected table by equality predicate, atomically with this action's commit. */
-  erase(table: string, where: Readonly<Record<string, unknown>>): number | bigint;
-}
-export interface RegisteredActionCommit {
-  readonly events: readonly Readonly<{ type: string; scope: string; data: unknown }>[];
-  /** One descriptor for the action's declared annotated-text operation. */
-  readonly annotatedText?: readonly unknown[];
-  /** Application-side before/after fact committed with the document operation. */
-  readonly applicationTransition?: Readonly<{ before: unknown; after: unknown }>;
-  readonly directive?: ErasureDirectiveV1 | ErasureDirectivePreparationV1;
-  /**
-   * The non-sensitive action identity stored as the receipt's canonical
-   * `actionData` instead of the request payload. REQUIRED for an action that
-   * declares `protectedArtefacts`: the request payload may carry protected
-   * payloads and must never become canonical history.
-   */
-  readonly canonicalPayload?: unknown;
-  readonly privateFact?: { readonly before: unknown; readonly after: unknown };
-  readonly effects?: readonly PostCommitEffectDeclaration[];
-}
-export interface PostCommitEffectDeclaration {
-  readonly file: string;
-  readonly operation: string;
-  readonly key?: string;
-  readonly verification: string;
-  readonly payload?: unknown;
-}
 export function postCommitEffect(input: PostCommitEffectDeclaration): Readonly<PostCommitEffectDeclaration>;
 export interface AuthorizedRowRequirement {
   readonly entity: string | AnyWorkbenchEntity;
@@ -2398,77 +2023,6 @@ export function erasureDirective(input: ErasureDirectiveV1): Readonly<ErasureDir
 export function erasureDirectivePreparation(
   input: Pick<ErasureDirectiveV1, 'owningScope' | 'subject' | 'census'>,
 ): Readonly<ErasureDirectivePreparationV1>;
-
-export interface RegisteredAction<
-  Payload = Record<string, unknown>,
-  Projection extends RegisteredProjection = OrdinaryRegisteredProjection,
-> {
-  readonly type: string;
-  authorize(context: {
-    type: string;
-    payload: Payload;
-    principal: Principal;
-    db: WorkbenchDatabase;
-  }): boolean | Promise<boolean>;
-  handler(context: {
-    readonly actionId: string;
-    payload: Payload;
-    principal: Principal;
-    db: WorkbenchDatabase;
-    now: string;
-    /** Exact caller-selected owning scope for this dispatch. */
-    readonly scope: string;
-    /** Package-attested staged-blob identity and metadata; transaction-bound and never serialized. */
-    readonly claimedBlobs?: DeclaredClaimedBlobs;
-    /**
-     * Transaction-bound write/erase authority over exactly the application-owned
-     * tables declared in `protectedArtefacts`. Present only when that declaration
-     * exists; the capability closes when the handler returns and its writes roll
-     * back with the action on any failure.
-     */
-     readonly protectedArtefact?: ProtectedArtefactStore;
-     /** Host-executed project purge authority; present only for opted-in actions and only in a transaction. */
-     readonly ownedResources?: OwnedResources;
-    /** Present only for a Workbench-owned inverse/redo dispatch; never serialized. */
-    readonly history?: Readonly<{
-      readonly operation: 'undo' | 'redo';
-      readonly input: unknown;
-    }>;
-  }): readonly Readonly<{ type: string; scope: string; data: unknown }>[] | RegisteredActionCommit | Promise<readonly Readonly<{ type: string; scope: string; data: unknown }>[] | RegisteredActionCommit>;
-  readonly projections?: readonly Projection[];
-  readonly history?: { readonly cursor?: 'eligible' | 'excluded' };
-  /** At most one declared annotated-text operation, composed atomically with this action. */
-  readonly operations?: readonly AnnotatedTextOperationHandle[];
-  /**
-   * Declared application-owned protected-artefact store. The handler receives a
-   * transaction-bound `protectedArtefact` capability restricted to exactly these
-   * tables; writes and erasures join the action's own commit and roll back with
-   * it. Protected payloads never appear in events, receipts, snapshots, live
-   * delivery, undo history, or exports — return a `canonicalPayload` containing
-   * only the IDs/provenance needed to reference each artefact (required). Erase
-   * permanently hard-deletes the declared rows. Requires single dispatch.
-   */
-  readonly protectedArtefacts?: Readonly<{ tables: readonly string[] }>;
-  /** Opt into the transaction-bound host execution of registered plugin purge plans. */
-  readonly ownedResources?: true;
-  /** Privileged durable-pipeline erasure directive; requires history.cursor excluded. */
-  readonly erasure?: true | Readonly<{
-    /** Exact application-owned tables the preparation callback may mutate. */
-    tables: readonly string[];
-    /** Exact application-owned tables the preparation callback may query. */
-    readTables?: readonly string[];
-    /** Runs once inside the origin transaction, after exact manifest validation and before erasure. */
-    prepare(context: Readonly<{
-      /** Transaction-bound, write-only access to application-owned tables. */
-      writes: ErasurePreparationWrites;
-      /** Transaction-bound equality reads over explicitly declared application tables. */
-      reads: ErasurePreparationReads;
-      manifest: Readonly<ErasureDirectiveV1>;
-      /** Canonical, non-persisted identity of the originating erasure action and declared subject. */
-      context: Readonly<ErasurePreparationContext<Payload>>;
-    }>): void | Promise<void>;
-  }>;
-}
 
 /** Serializes all application writes and drains them during shutdown. */
 export interface WriteQueue {
@@ -2617,63 +2171,6 @@ export interface WorkbenchApp extends RouteBuilder {
 }
 
 export function router(options?: { mergeParams?: boolean }): RouteBuilder;
-
-export type HistoryOperation = 'read' | 'undo' | 'redo';
-
-export interface HistoryAction {
-  readonly scope: string;
-  readonly order: number;
-  readonly actionId: string;
-  readonly type: string | null;
-  readonly payload: unknown;
-  readonly principal: string | null;
-  readonly session: string | null;
-  readonly operation: 'action' | 'undo' | 'redo';
-  readonly committedAt: string;
-  readonly events: readonly CommittedEvent[];
-}
-
-export interface HistoryAccess {
-  readonly operation: HistoryOperation;
-  readonly scope: string;
-  readonly principal: Principal;
-  readonly session?: string;
-  readonly action?: HistoryAction;
-}
-
-export interface HistoryActionRequest<Payload = Record<string, unknown>, Input = unknown> {
-  readonly type: string;
-  readonly payload?: Payload;
-  readonly scope?: string;
-  /** Opaque transaction-bound handler input. Workbench never serializes this value. */
-  readonly input?: Input;
-}
-
-export interface HistoryActionBatchRequest {
-  readonly actions: readonly HistoryActionRequest[];
-}
-
-export type HistoryTranslationRequest = HistoryActionRequest | HistoryActionBatchRequest;
-
-export interface DurableHistoryDescriptor {
-  readonly authorize: (access: HistoryAccess) => boolean | Promise<boolean>;
-  readonly actions: Readonly<Record<string, Readonly<{
-    readonly inverse: (context: {
-    readonly action: HistoryAction;
-    /** Canonical erasure-aware material, supplied only to server-side translation. */
-    readonly fact: Readonly<{ readonly before: unknown; readonly after: unknown }>;
-    readonly principal: Principal;
-    readonly session: string;
-  }) => HistoryTranslationRequest | Promise<HistoryTranslationRequest>;
-    readonly redo: (context: {
-    readonly action: HistoryAction;
-    /** Canonical erasure-aware material, supplied only to server-side translation. */
-    readonly fact: Readonly<{ readonly before: unknown; readonly after: unknown }>;
-    readonly principal: Principal;
-    readonly session: string;
-  }) => HistoryTranslationRequest | Promise<HistoryTranslationRequest>;
-  }>>>;
-}
 
 export function durableHistory(options: DurableHistoryDescriptor): DurableHistoryDescriptor;
 

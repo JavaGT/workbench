@@ -30,6 +30,9 @@ function walk(dir, out = []) {
       name.endsWith('.ts')
       && !name.endsWith('.d.ts')
       && !name.endsWith('.d.mts')
+      // `src/public/` holds declaration-authority modules only; their TypeScript
+      // is published through `scripts/generate-dts.mjs`, never as runtime code.
+      && relative(srcRoot, path).split('\\').join('/').split('/')[0] !== 'public'
     ) out.push(path);
   }
   return out;

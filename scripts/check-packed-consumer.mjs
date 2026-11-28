@@ -172,6 +172,9 @@ type OptionalSnapshotValue = SnapshotValue<typeof optionalSnapshot>;
 declare const optionalSnapshotValue: OptionalSnapshotValue;
 const optionalNote: string | null | undefined = optionalSnapshotValue.note;
 void optionalNote;
+// @ts-expect-error optional note is not a required string
+const requiredNote: string = optionalSnapshotValue.note;
+void requiredNote;
 // @ts-expect-error authorization db input is typed, not any
 createAuthorizationAdapter({ db: 42 });
 // @ts-expect-error schema input is typed, not any

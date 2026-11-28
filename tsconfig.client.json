@@ -1,0 +1,16 @@
+{
+  "//": "Authored client declaration authority. DOM globals are required by the browser SDK's public shape, and unused generic parameters are legal in a declaration source.",
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "verbatimModuleSyntax": true,
+    "types": ["node"]
+  },
+  "include": ["src/public/client*.ts"]
+}

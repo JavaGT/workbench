@@ -14,6 +14,7 @@ test('generated public declarations are fresh', () => {
   const result = checkDeclarations();
   assert.deepEqual(result.failures, []);
   assert.ok(result.files >= 4, 'expected the option contract and its contract modules');
+  assert.ok(result.roots >= 1, 'expected the generated root client declaration');
 });
 
 test('generate-dts --check is wired as a script that exits 0', () => {
@@ -25,6 +26,15 @@ test('published declarations shape-match the legacy baseline', () => {
   const result = checkDeclarationShapes();
   assert.deepEqual(result.failures, []);
   assert.ok(result.results.length >= 2);
+});
+
+test('the client declaration is generated at the package root', () => {
+  const client = readFileSync(join(root, 'client.d.ts'), 'utf8');
+  assert.match(client, /from '\.\/types\/public\/client-live-channel\.js'/);
+  assert.match(client, /LiveChannel/);
+  assert.match(client, /QueryFamilyRequest/);
+  const generated = readFileSync(join(root, 'types', 'public', 'client.d.ts'), 'utf8');
+  assert.match(generated, /from '\.\/client-live-channel\.js'/);
 });
 
 test('the option contract is authored in src and imported by app.ts', () => {

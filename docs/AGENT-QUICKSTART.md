@@ -16,7 +16,8 @@ Follow links for depth; never load the archived history logs whole.
 
 `src/**/*.ts` is authored. `build/**/*.mjs` is emitted by `pnpm build` — never hand-edit it.
 `src/public/**/*.ts` is the authored public-contract authority; `pnpm generate:dts` emits
-`types/**/*.d.ts`, which the root `index.d.ts`/`client.d.ts` re-export. Never hand-edit `types/`.
+`types/**/*.d.ts` and the root generated `client.d.ts`. Never hand-edit either; see
+[`docs/declaration-generation.md`](./declaration-generation.md).
 The hand-maintained browser surface is `public/**/*.mjs`.
 
 ## Core invariants (do not break)
@@ -50,7 +51,9 @@ Run from the lane worktree:
 | Command | When |
 | --- | --- |
 | `pnpm build` | after any `src/**/*.ts` change (regenerates `build/`) |
-| `pnpm verify:concise` | full gate at wave-close / release: lint, typecheck, browser typecheck, all `check:*`, full test suite |
+| `pnpm verify:concise` | full gate at wave-close / release: lint, typecheck, client-typecheck, browser typecheck, all `check:*`, full test suite |
+| `pnpm typecheck:client` | authored client declaration authority (DOM libs) |
+| `pnpm check:packed-consumer` | packed package typechecks for a consumer with `skipLibCheck: false` |
 | `pnpm test:bun` | Bun driver / WebSocket parity tests |
 | `pnpm check:dep-graph` | dependency direction: browser purity, SQL ownership, import-cycle ratchet |
 | `pnpm check:file-sizes` | 500-line ceiling and legacy-file ratchet |

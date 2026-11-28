@@ -101,6 +101,129 @@ import type {
   WorkbenchOptions,
 } from './types/public/workbench-options.js';
 
+export type {
+  AnnotatedTextActionContext,
+  AnnotatedTextActionContribution,
+  AnnotatedTextActionCurrent,
+  AnnotatedTextActionDescriptor,
+  AnnotatedTextActionHandles,
+  AnnotatedTextAnnotationActionValues,
+  AnnotatedTextAnnotationDescriptor,
+  AnnotatedTextAnnotationEntityActionDescriptor,
+  AnnotatedTextAnnotationEntityActionHandle,
+  AnnotatedTextAnnotationEntityRemoveActionDescriptor,
+  AnnotatedTextAnnotationEntityRemoveActionHandle,
+  AnnotatedTextAnnotationEntityRemoveContext,
+  AnnotatedTextAnnotationHandle,
+  AnnotatedTextAnnotationHandles,
+  AnnotatedTextCapabilityHandle,
+  AnnotatedTextCompiledActionHandle,
+  AnnotatedTextDeclaredActionDescriptor,
+  AnnotatedTextDomainActionHandle,
+  AnnotatedTextFieldHandle,
+  AnnotatedTextFieldValue,
+  AnnotatedTextInputValues,
+  AnnotatedTextMeasurementHandle,
+  AnnotatedTextProtectingAnnotationDescriptor,
+} from './types/public/annotated-text-field-contracts.js';
+export type {
+  ActionHandle,
+  ApplicationHttpCrudVerb,
+  BoundWorkbenchEntity,
+  Capability,
+  EntityFields,
+  EntityIndexDeclaration,
+  EntityIndexFields,
+  EntityRouteBuilder,
+  EntityTarget,
+  EventHandle,
+  FieldDescriptor,
+  FieldHandle,
+  FieldMode,
+  Gate,
+  Handler,
+  HandlerReq,
+  HandlerRes,
+  HydratedRows,
+  QueryBuilder,
+  QueryPredicate,
+  RouteBuilder,
+  WorkbenchEntity,
+} from './types/public/entity-contracts.js';
+export {
+  OPERATORS_BY_FIELD_TYPE,
+  QUERY_OPERATORS,
+} from './types/public/query-contracts.js';
+export type {
+  QueryContract,
+  QueryCursor,
+  QueryDynamicFilter,
+  QueryDynamicSort,
+  QueryFamilyAndNode,
+  QueryFamilyDynamicTermNode,
+  QueryFamilyFilterExpression,
+  QueryFamilyNotNode,
+  QueryFamilyOrNode,
+  QueryFamilyRequest,
+  QueryFamilySort,
+  QueryFieldType,
+  QueryFilter,
+  QueryFilterAndNode,
+  QueryFilterExpression,
+  QueryFilterNotNode,
+  QueryFilterOrNode,
+  QueryFilterTermNode,
+  QueryInvalidationKind,
+  QueryInvalidationSignal,
+  QueryOperator,
+  QueryPage,
+  QueryPageDecision,
+  QuerySort,
+} from './types/public/query-contracts.js';
+import type {
+  AnnotatedTextActionContext,
+  AnnotatedTextActionDescriptor,
+  AnnotatedTextAnnotationActionValues,
+  AnnotatedTextAnnotationDescriptor,
+  AnnotatedTextAnnotationEntityActionDescriptor,
+  AnnotatedTextAnnotationEntityActionHandle,
+  AnnotatedTextAnnotationEntityRemoveActionDescriptor,
+  AnnotatedTextAnnotationEntityRemoveContext,
+  AnnotatedTextDeclaredActionDescriptor,
+  AnnotatedTextDomainActionHandle,
+  AnnotatedTextFieldHandle,
+  AnnotatedTextProtectingAnnotationDescriptor,
+} from './types/public/annotated-text-field-contracts.js';
+import type {
+  ActionHandle,
+  ApplicationHttpCrudVerb,
+  BoundWorkbenchEntity,
+  Capability,
+  EntityFields,
+  EntityIndexDeclaration,
+  EntityRouteBuilder,
+  EntityTarget,
+  EventHandle,
+  FieldDescriptor,
+  FieldMode,
+  Gate,
+  Handler,
+  QueryPredicate,
+  RouteBuilder,
+  WorkbenchEntity,
+} from './types/public/entity-contracts.js';
+import type {
+  QueryContract,
+  QueryCursor,
+  QueryFamilyRequest,
+  QueryFilter,
+  QueryFilterExpression,
+  QueryInvalidationSignal,
+  QueryPage,
+  QueryPageDecision,
+  QuerySort,
+} from './types/public/query-contracts.js';
+
 export type CensusObjectKind = 'table' | 'index' | 'trigger' | 'virtual-table';
 export type CensusOwnerKind = 'framework' | 'entity' | 'schema' | 'plugin' | 'sqlite-artifact';
 
@@ -459,93 +582,8 @@ export interface KeyedRateLimiter { check(key: string): KeyedRateLimitResult; }
 export interface KeyedRateLimitOptions { windowMs: number; max: number; now?: () => number; }
 export function createKeyedRateLimiter(options?: KeyedRateLimitOptions): KeyedRateLimiter;
 
-export interface HandlerReq {
-  body: Record<string, unknown>;
-  params: Record<string, string>;
-  query: Record<string, string>;
-  principal: Principal;
-  raw: IncomingMessage;
-  headers: IncomingMessage['headers'];
-  method: string;
-  url: string;
-  [key: string]: unknown;
-}
-
-export interface HandlerRes {
-  status(code: number): this;
-  json(value: unknown): this;
-  send(value?: unknown): this;
-  sendStatus(code: number): this;
-  render(name: string, data?: Record<string, unknown>): this;
-  stream(
-    response: Response | ReadableStream<Uint8Array>,
-    options?: { buffering?: boolean },
-  ): Promise<this>;
-  raw: ServerResponse;
-}
-
-export type Handler = (
-  req: HandlerReq,
-  res: HandlerRes,
-  next?: (error?: unknown) => void,
-) => void | Promise<void>;
-
-export type Gate = (principal: Principal) => boolean;
 export function requireUser(): Gate;
 export function allowAnonymous(): Gate;
-
-export interface EntityTarget {
-  readonly name: string;
-}
-
-export interface RouteBuilder {
-  get(path: string, ...handlers: Array<Gate | Handler>): this;
-  post(path: string, ...handlers: Array<Gate | Handler>): this;
-  patch(path: string, ...handlers: Array<Gate | Handler>): this;
-  delete(path: string, ...handlers: Array<Gate | Handler>): this;
-  mount(path: string, target: EntityTarget | RouteBuilder | Handler): this;
-  use(path: string, target: EntityTarget | RouteBuilder | Handler): this;
-}
-
-export interface EntityRouteBuilder extends RouteBuilder {
-  resource(): this;
-}
-
-/** How a declared field treats absence: required columns always project; optional ones may be missing/null. */
-export type FieldMode = 'required' | 'optional';
-
-export interface FieldDescriptor<Value = unknown, Mode extends FieldMode = 'required'> {
-  readonly kind: string;
-  readonly type?: string;
-  readonly target?: string | WorkbenchEntity;
-  readonly access?: (context: unknown) => unknown;
-  can(check: (context: unknown) => unknown): FieldDescriptor<Value, Mode>;
-  readonly __value?: Value;
-  readonly __mode?: Mode;
-  readonly [property: string]: unknown;
-}
-
-declare const queryPredicateBrand: unique symbol;
-export interface QueryPredicate {
-  readonly [queryPredicateBrand]: true;
-}
-
-export interface FieldHandle<Value = unknown, Key extends PropertyKey = string, Mode extends FieldMode = 'required'> {
-  readonly fieldName: Key;
-  /** Type-level only (never set at runtime): carries the projected value/absence mode for declaration-derived shapes. */
-  readonly __value?: Value;
-  readonly __mode?: Mode;
-  is(value: Value): QueryPredicate;
-  in(values: readonly Value[]): QueryPredicate;
-  isNull(): QueryPredicate;
-  gte(value: Value): QueryPredicate;
-  lte(value: Value): QueryPredicate;
-  matches(query: string): QueryPredicate;
-}
-
-export type EntityFields<Row extends object> = Readonly<{
-  [Key in keyof Row]-?: FieldHandle<Row[Key], Key, undefined extends Row[Key] ? 'optional' : 'required'>;
-}> & Readonly<{ id: FieldHandle<string, 'id'> }>;
 
 export type FieldOptions<Value = unknown> = Readonly<{
   optional?: boolean;
@@ -576,31 +614,6 @@ export interface TextFieldFactory {
 }
 
 export const text: TextFieldFactory;
-export interface AnnotatedTextAnnotationDescriptor<
-  Name extends string = string,
-  Actions extends Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>> = Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>,
-> {
-  readonly kind: 'annotation';
-  readonly annotationName: Name;
-  readonly appliesTo: 'text-range';
-  readonly cardinality: 'many' | 'one';
-  readonly fields: Readonly<Record<string, FieldDescriptor<unknown, FieldMode>>>;
-  readonly actions: Actions;
-  readonly empty: 'delete' | 'orphan';
-}
-export interface AnnotatedTextProtectingAnnotationDescriptor<
-  Name extends string = string,
-  Actions extends Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>> = Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>,
-> {
-  readonly kind: 'protectingAnnotation';
-  readonly annotationName: Name;
-  readonly fields: Readonly<Record<string, FieldDescriptor<unknown, FieldMode>>>;
-  readonly protects: string | null;
-  readonly placeholder: string;
-  readonly access: ((context: { readonly is: Record<string, () => Promise<boolean>>; readonly entity: unknown; readonly annotation: unknown }) => unknown) | null;
-  readonly actions: Actions;
-  readonly empty: 'delete' | 'orphan';
-}
 export interface AnnotatedTextMeasurementDescriptor {
   readonly kind: 'measurement';
   readonly measurementName: string;
@@ -608,63 +621,6 @@ export interface AnnotatedTextMeasurementDescriptor {
   readonly formatVersion: number;
   readonly queries: readonly string[];
 }
-export interface AnnotatedTextActionContribution {
-  readonly fields: Readonly<Record<string, unknown>>;
-}
-export interface AnnotatedTextActionCurrent {
-  readonly id: string;
-  readonly family: string;
-  readonly fields: Readonly<Record<string, unknown>>;
-  readonly ranges: readonly Readonly<{ start: number | null; end: number | null }>[];
-}
-export interface AnnotatedTextActionContext<Input extends Readonly<Record<string, FieldDescriptor>>> {
-  readonly input: AnnotatedTextInputValues<Input>;
-  readonly annotationId: string;
-  readonly document: Readonly<Record<string, unknown>>;
-  readonly selection: Readonly<{ from: number; to: number }>;
-  readonly principal: Principal;
-  readonly current: AnnotatedTextActionCurrent | null;
-}
-export interface AnnotatedTextActionDescriptor<Input extends Readonly<Record<string, FieldDescriptor>> = Readonly<Record<string, FieldDescriptor>>> {
-  readonly kind: 'annotationAction';
-  readonly input: Input;
-  readonly authorize: ((context: Readonly<AnnotatedTextActionContext<Input>>) => boolean) | null;
-  readonly change: (context: Readonly<AnnotatedTextActionContext<Input>>) => AnnotatedTextActionContribution;
-}
-export interface AnnotatedTextAnnotationEntityActionDescriptor<
-  Input extends Readonly<Record<string, string>> = Readonly<Record<string, string>>,
-> {
-  readonly kind: 'annotationEntityAction';
-  readonly relation: string;
-  readonly project: string;
-  readonly author: string;
-  readonly capability: Capability<'write'>;
-  readonly input: Input;
-}
-/** Server-side context handed to an `annotationEntityRemoveAction` invariant. The db handle is the caller's driver handle; it stays server-side and is never serialized. */
-export interface AnnotatedTextAnnotationEntityRemoveContext {
-  readonly db: unknown;
-  readonly relatedRow: Readonly<Record<string, unknown>>;
-  readonly annotationId: string;
-  readonly relatedId: string;
-  readonly principal: Principal | null;
-}
-export interface AnnotatedTextAnnotationEntityRemoveActionDescriptor {
-  readonly kind: 'annotationEntityRemoveAction';
-  readonly relation: string;
-  readonly project: string;
-  readonly author: string;
-  /** The related entity's compare-and-set column (a text field; its stored cell is the compared version token). */
-  readonly stale: string;
-  /** Optional; when declared it must be the imported `write` capability handle. */
-  readonly capability?: Capability<'write'>;
-  /** Synchronous server-side policy checked atomically inside the removal transaction. Rejects by throwing; never serialized into compiled handles. */
-  readonly invariant?: (context: Readonly<AnnotatedTextAnnotationEntityRemoveContext>) => void;
-}
-export type AnnotatedTextDeclaredActionDescriptor =
-  | AnnotatedTextActionDescriptor
-  | AnnotatedTextAnnotationEntityActionDescriptor
-  | AnnotatedTextAnnotationEntityRemoveActionDescriptor;
 export function annotation<
   Name extends string,
   Actions extends Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>> = Readonly<Record<string, never>>,
@@ -692,8 +648,6 @@ export function measurement(name: string, options?: {
   formatVersion?: number;
   queries?: readonly string[];
 }): AnnotatedTextMeasurementDescriptor;
-export type AnnotatedTextFieldValue<Descriptor> = Descriptor extends FieldDescriptor<infer Value> ? Value : unknown;
-export type AnnotatedTextInputValues<Input extends Readonly<Record<string, FieldDescriptor>>> = { readonly [Name in keyof Input]: AnnotatedTextFieldValue<Input[Name]> };
 export function annotationAction<Input extends Readonly<Record<string, FieldDescriptor>>>(options: {
   readonly input?: Input;
   readonly authorize?: ((context: Readonly<AnnotatedTextActionContext<Input>>) => boolean) | null;
@@ -727,90 +681,6 @@ export interface AnnotatedTextOptions {
   carets?: Readonly<{ field: string; cell: string }>;
 }
 
-export type AnnotatedTextAnnotationEntityActionHandle<
-  Descriptor extends AnnotatedTextAnnotationEntityActionDescriptor = AnnotatedTextAnnotationEntityActionDescriptor,
-> = Readonly<{
-  readonly kind: 'annotationEntityAction';
-  readonly family: string;
-  readonly actionName: string;
-  readonly entityName: string;
-  readonly fieldName: string;
-  readonly relation: string;
-  readonly project: string;
-  readonly author: string;
-  readonly capability: Capability<'write'>;
-  readonly input: Descriptor['input'];
-}>;
-export type AnnotatedTextAnnotationEntityRemoveActionHandle<
-  Descriptor extends AnnotatedTextAnnotationEntityRemoveActionDescriptor = AnnotatedTextAnnotationEntityRemoveActionDescriptor,
-> = Readonly<{
-  readonly kind: 'annotationEntityRemoveAction';
-  readonly family: string;
-  readonly actionName: string;
-  readonly entityName: string;
-  readonly fieldName: string;
-  readonly relation: string;
-  readonly project: string;
-  readonly author: string;
-  readonly stale: Descriptor['stale'];
-  readonly capability?: Capability<'write'>;
-}>;
-export type AnnotatedTextDomainActionHandle<
-  Descriptor extends AnnotatedTextActionDescriptor = AnnotatedTextActionDescriptor,
-> = Readonly<{
-  readonly kind: 'annotationAction';
-  readonly family: string;
-  readonly actionName: string;
-  readonly entityName: string;
-  readonly fieldName: string;
-  readonly inputNames: readonly (keyof Descriptor['input'] & string)[];
-}>;
-export type AnnotatedTextCompiledActionHandle<
-  Descriptor extends AnnotatedTextDeclaredActionDescriptor = AnnotatedTextDeclaredActionDescriptor,
-> = Descriptor extends AnnotatedTextAnnotationEntityActionDescriptor
-  ? AnnotatedTextAnnotationEntityActionHandle<Descriptor>
-  : Descriptor extends AnnotatedTextAnnotationEntityRemoveActionDescriptor
-    ? AnnotatedTextAnnotationEntityRemoveActionHandle<Descriptor>
-    : Descriptor extends AnnotatedTextActionDescriptor ? AnnotatedTextDomainActionHandle<Descriptor> : never;
-export type AnnotatedTextActionHandles<
-  Actions extends Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>,
-> = {
-  readonly [ActionName in keyof Actions]: AnnotatedTextCompiledActionHandle<Actions[ActionName]>;
-};
-export interface AnnotatedTextAnnotationHandle<
-  Actions extends Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>> = Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>,
-> {
-  readonly family: string;
-  readonly annotationName: string;
-  readonly appliesTo: 'text-range';
-  readonly cardinality: 'many' | 'one';
-  readonly actions: AnnotatedTextActionHandles<Actions>;
-  readonly empty: 'delete' | 'orphan';
-}
-export interface AnnotatedTextMeasurementHandle {
-  readonly family: string;
-  readonly measurementName: string;
-  readonly [queryName: string]: string | (() => never);
-}
-export interface AnnotatedTextCapabilityHandle {
-  readonly name: string;
-}
-export type AnnotatedTextAnnotationHandles<
-  Annotations extends readonly (AnnotatedTextAnnotationDescriptor | AnnotatedTextProtectingAnnotationDescriptor)[],
-> = {
-  readonly [Annotation in Annotations[number] as Annotation['annotationName']]:
-    Annotation extends { readonly actions: infer Actions extends Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>> }
-      ? AnnotatedTextAnnotationHandle<Actions>
-      : AnnotatedTextAnnotationHandle;
-};
-export interface AnnotatedTextFieldHandle<
-  Annotations extends readonly (AnnotatedTextAnnotationDescriptor | AnnotatedTextProtectingAnnotationDescriptor)[] = readonly (AnnotatedTextAnnotationDescriptor | AnnotatedTextProtectingAnnotationDescriptor)[],
-> {
-  readonly fieldName: string;
-  readonly annotations: AnnotatedTextAnnotationHandles<Annotations> & Readonly<Record<string, AnnotatedTextAnnotationHandle>>;
-  readonly measurements: Readonly<Record<string, AnnotatedTextMeasurementHandle>>;
-  readonly capabilities: Readonly<Record<string, AnnotatedTextCapabilityHandle>> | null;
-}
 export function annotatedText<
   Annotations extends readonly (AnnotatedTextAnnotationDescriptor | AnnotatedTextProtectingAnnotationDescriptor)[] = readonly (AnnotatedTextAnnotationDescriptor | AnnotatedTextProtectingAnnotationDescriptor)[],
 >(options: AnnotatedTextOptions & { readonly annotations?: Annotations }): FieldDescriptor<AnnotatedTextFieldHandle<Annotations>>;
@@ -960,13 +830,6 @@ export function annotatedTextAction(
   field: AnnotatedTextFieldHandle,
   command: AnnotatedTextOperationCommand,
 ): AnnotatedTextActionRequest<AnnotatedTextOperationPayload>;
-export type AnnotatedTextAnnotationActionValues<
-  Action extends AnnotatedTextAnnotationEntityActionHandle | AnnotatedTextDomainActionHandle,
-> = Action extends AnnotatedTextAnnotationEntityActionHandle
-  ? { readonly [Name in keyof Action['input']]: unknown }
-  : Action extends AnnotatedTextDomainActionHandle<infer Descriptor>
-    ? AnnotatedTextInputValues<Descriptor['input']>
-    : never;
 export function annotatedTextAnnotationAction<
   Action extends AnnotatedTextAnnotationEntityActionHandle | AnnotatedTextDomainActionHandle,
 >(
@@ -1214,11 +1077,6 @@ export const raster: { crdt(options?: Readonly<Record<string, unknown>>): FieldD
 export const polyline: { crdt(options?: Readonly<Record<string, unknown>>): FieldDescriptor<unknown> };
 export function vector<const Options extends FieldOptions<number[]>>(dimensions: number, options?: Options): FieldDescriptor<DeclaredValue<Options, number[]>, DeclaredMode<Options>>;
 
-declare class CapabilityToken<Name extends string> {
-  readonly capability: Name;
-  #brand: Name;
-}
-export type Capability<Name extends string = string> = CapabilityToken<Name>;
 export const read: Capability<'read'>;
 export const write: Capability<'write'>;
 export const subscribe: Capability<'subscribe'>;
@@ -1254,16 +1112,6 @@ export function inherit(
   options: { via: string },
 ): InheritDirective;
 
-export interface ActionHandle<Payload = Record<string, unknown>> {
-  readonly brand: 'action';
-  readonly type: string;
-  readonly __payload?: Payload;
-}
-export interface EventHandle<State = unknown, Payload = Record<string, unknown>> {
-  readonly brand: 'event';
-  readonly type: string;
-  readonly reduce: (state: State, payload: Payload) => State;
-}
 export function action<Payload = Record<string, unknown>>(type: string): ActionHandle<Payload>;
 export function event<State = unknown, Payload = Record<string, unknown>>(
   type: string | Readonly<Record<string, unknown>>,
@@ -1336,75 +1184,6 @@ export interface BatchAction<Payload = Record<string, unknown>> {
 
 export type BatchActionFactory<Action extends BatchAction = BatchAction> =
   () => readonly Action[];
-
-export type ApplicationHttpCrudVerb = 'create' | 'update' | 'remove';
-
-export interface WorkbenchEntity<Row extends object = Record<string, unknown>> {
-  readonly name: string;
-  readonly fields: Readonly<Record<string, FieldDescriptor<unknown, FieldMode>>>;
-  readonly indexes: readonly EntityIndexDeclaration<Row>[];
-  readonly field: EntityFields<Row>;
-  readonly verbs: Readonly<Record<string, ActionHandle | EventHandle>>;
-  readonly routes?: (routes: EntityRouteBuilder, entity: BoundWorkbenchEntity<Row>) => unknown | Promise<unknown>;
-  readonly applicationHttpActions?: readonly ApplicationHttpCrudVerb[];
-  readonly [member: string]: unknown;
-}
-
-export type EntityIndexFields<Row extends object> = readonly [keyof Row & string, keyof Row & string, ...(keyof Row & string)[]];
-export interface EntityIndexDeclaration<Row extends object> {
-  readonly fields: EntityIndexFields<Row>;
-  readonly unique: boolean;
-}
-
-type SelectedKeys<Row extends object, Fields extends readonly FieldHandle<any, any>[]> =
-  Extract<Fields[number] extends FieldHandle<any, infer Key> ? Key : never, keyof Row>;
-
-export interface QueryBuilder<Row extends object> extends PromiseLike<Row[]> {
-  sort(field: FieldHandle, direction?: 'asc' | 'desc'): this;
-  limit(count: number): this;
-  select<Fields extends readonly FieldHandle<any, any>[]>(
-    ...fields: Fields
-  ): QueryBuilder<Pick<Row, SelectedKeys<Row, Fields>>>;
-}
-
-export interface HydratedRows<Row extends object> extends Array<Row> {
-  select<Fields extends readonly FieldHandle<any, any>[]>(
-    ...fields: Fields
-  ): Array<Pick<Row, SelectedKeys<Row, Fields>>>;
-}
-
-export interface BoundWorkbenchEntity<Row extends object = Record<string, unknown>>
-  extends WorkbenchEntity<Row> {
-  create(payload: Partial<Row> & Record<string, unknown>): Row;
-  insert(payload: Partial<Row> & Record<string, unknown>): Row;
-  delete(id: string): void;
-  /**
-   * Unscoped/internal-friendly read primitive: reads the raw hydrated row with
-   * NO tenant/row-level authorization and NO field-level projection. Trusted
-   * framework/internal code only — application handlers should use
-   * {@link findByIdFor} instead.
-   */
-  findById(id: string, principal?: Principal): Row | null;
-  /** Unscoped/internal-friendly read primitive; see {@link findById}. Application handlers should use {@link findAllFor}. */
-  findOne(where: QueryPredicate): Row | null;
-  /** Unscoped/internal-friendly read primitive: every row, no authorization or field projection. Application handlers should use {@link findAllFor}. */
-  findAll(): HydratedRows<Row>;
-  /** Unscoped/internal-friendly read primitive; see {@link findAll}. Application handlers should use {@link findAllFor}. */
-  findAll(where: QueryPredicate): QueryBuilder<Row>;
-  getOrFail(id: string, principal?: Principal): Row;
-  /**
-   * Fail-closed, principal-scoped read: enforces the compiled read scope and
-   * row grant and projects only readable fields. Returns null when the row is
-   * missing or the principal may not read it. Throws if principal is omitted.
-   */
-  findByIdFor(id: string, principal: Principal): Promise<Row | null>;
-  /**
-   * Fail-closed, principal-scoped read: filters out unauthorized rows and
-   * projects only readable fields. Returns [] when none are readable. Throws
-   * if principal is omitted.
-   */
-  findAllFor(principal: Principal, where?: QueryPredicate): Promise<Row[]>;
-}
 
 // S3 — live data tier vocabulary. `history` | `live` are entity tiers;
 // `derived` and `operational` are resource categories (declared via their own
@@ -2234,20 +2013,6 @@ export function logRetentionReport(db: WorkbenchDatabase, retentionDays: number,
 
 // ── unified query-scoped reads & registered query families (#225, #289) ──────
 
-export const QUERY_OPERATORS: readonly ['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'contains', 'isEmpty', 'isNotEmpty'];
-export type QueryOperator = (typeof QUERY_OPERATORS)[number];
-
-export const OPERATORS_BY_FIELD_TYPE: Readonly<{
-  readonly text: readonly ['eq', 'in', 'contains', 'isEmpty', 'isNotEmpty'];
-  readonly number: readonly ['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'isEmpty', 'isNotEmpty'];
-  readonly date: readonly ['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'isEmpty', 'isNotEmpty'];
-  readonly epoch: readonly ['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'isEmpty', 'isNotEmpty'];
-  readonly boolean: readonly ['eq', 'isEmpty', 'isNotEmpty'];
-  readonly ref: readonly ['eq', 'in', 'isEmpty', 'isNotEmpty'];
-  readonly option: readonly ['eq', 'in', 'isEmpty', 'isNotEmpty'];
-}>;
-export type QueryFieldType = keyof typeof OPERATORS_BY_FIELD_TYPE;
-
 export const QUERY_PAGE_SIZE_MIN: 1;
 export const QUERY_PAGE_SIZE_MAX: 100;
 export const QUERY_PAGE_SIZE_CEILING: 500;
@@ -2287,62 +2052,8 @@ export interface QueryEntity {
   readonly scopeAst?: unknown;
 }
 
-export interface QueryFilter {
-  readonly field: string;
-  readonly op: QueryOperator;
-  readonly value?: unknown;
-}
-
-export interface QueryFilterTermNode {
-  readonly kind: 'term';
-  readonly field: string;
-  readonly op?: QueryOperator;
-  readonly value?: unknown;
-}
-
-export interface QueryFilterAndNode {
-  readonly kind: 'and';
-  readonly children: readonly QueryFilterExpression[];
-}
-
-export interface QueryFilterOrNode {
-  readonly kind: 'or';
-  readonly children: readonly QueryFilterExpression[];
-}
-
-export interface QueryFilterNotNode {
-  readonly kind: 'not';
-  readonly child: QueryFilterExpression;
-}
-
-export type QueryFilterExpression =
-  | QueryFilterTermNode
-  | QueryFilterAndNode
-  | QueryFilterOrNode
-  | QueryFilterNotNode;
-
-export interface QuerySort {
-  readonly field: string;
-  readonly direction: 'asc' | 'desc';
-}
-
-export interface QueryContract {
-  readonly entity: string;
-  readonly filters?: readonly QueryFilter[];
-  readonly where?: QueryFilterExpression | null;
-  readonly expression?: QueryFilterExpression | null;
-  readonly sort: QuerySort;
-  readonly pageSize: number;
-}
-
 export interface CompileQueryContractOptions {
   readonly maxPageSize?: number;
-}
-
-export interface QueryCursor {
-  readonly queryIdentity: string;
-  readonly sortValue: unknown;
-  readonly id: string;
 }
 
 export interface CompiledQuery {
@@ -2363,26 +2074,6 @@ export interface ExecuteQueryPageOptions {
   readonly includeCount?: boolean;
   readonly includeTotal?: boolean;
   readonly hydrate?: boolean;
-}
-
-export interface QueryPage<Row extends Record<string, unknown> = Record<string, unknown>> {
-  readonly rows: readonly Row[];
-  readonly revision: number;
-  readonly hasMore: boolean;
-  readonly nextCursor: QueryCursor | null;
-  readonly queryIdentity: string;
-  readonly offset?: number;
-  readonly count?: number;
-  readonly filteredTotal?: number;
-  readonly total?: number;
-}
-
-export type QueryPageDecision = 'accept' | 'reject-stale';
-export type QueryInvalidationKind = 'unchanged' | 'changed' | 'resync' | 'denied';
-
-export interface QueryInvalidationSignal {
-  readonly kind: QueryInvalidationKind;
-  readonly revision: number;
 }
 
 export interface QueryDependency {
@@ -2479,68 +2170,6 @@ export interface CompiledQueryFamily {
   readonly typeField: string;
   readonly valueColumns: Readonly<Record<DynamicValueType, string>>;
   readonly maxPageSize: number;
-}
-
-export interface QueryDynamicFilter {
-  readonly fieldId: string;
-  readonly op: QueryOperator;
-  readonly value?: unknown;
-}
-
-export interface QueryDynamicSort {
-  readonly dynamicFieldId: string;
-  readonly direction: 'asc' | 'desc';
-}
-
-export type QueryFamilySort = QuerySort | QueryDynamicSort;
-
-export interface QueryFamilyDynamicTermNode {
-  readonly kind: 'dynamic';
-  readonly fieldId: string;
-  readonly op?: QueryOperator;
-  readonly value?: unknown;
-}
-
-export interface QueryFamilyAndNode {
-  readonly kind: 'and';
-  readonly children: readonly QueryFamilyFilterExpression[];
-}
-
-export interface QueryFamilyOrNode {
-  readonly kind: 'or';
-  readonly children: readonly QueryFamilyFilterExpression[];
-}
-
-export interface QueryFamilyNotNode {
-  readonly kind: 'not';
-  readonly child: QueryFamilyFilterExpression;
-}
-
-export type QueryFamilyFilterExpression =
-  | QueryFilterTermNode
-  | QueryFamilyDynamicTermNode
-  | QueryFamilyAndNode
-  | QueryFamilyOrNode
-  | QueryFamilyNotNode;
-
-export interface QueryFamilyRequest {
-  readonly fieldId?: string;
-  readonly op?: QueryOperator;
-  readonly value?: unknown;
-  readonly filters?: readonly QueryFilter[];
-  readonly dynamicFilters?: readonly QueryDynamicFilter[];
-  readonly where?: QueryFamilyFilterExpression | null;
-  readonly expression?: QueryFamilyFilterExpression | null;
-  readonly sort?: QueryFamilySort;
-  readonly sortByDynamicField?:
-    | QueryDynamicSort
-    | { readonly fieldId: string; readonly direction?: 'asc' | 'desc' };
-  readonly pageSize: number;
-  readonly cursor?: QueryCursor | null;
-  readonly offset?: number;
-  readonly includeCount?: boolean;
-  readonly includeTotal?: boolean;
-  readonly hydrate?: boolean;
 }
 
 export interface ExecuteQueryFamilyOptions {

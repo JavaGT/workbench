@@ -3,7 +3,9 @@
     "target": "ES2024",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "lib": ["ES2024"],
+    "lib": [
+      "ES2024"
+    ],
     "strict": true,
     "noEmit": true,
     "allowJs": false,
@@ -15,14 +17,28 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-    "types": ["node"],
+    "types": [
+      "node"
+    ],
     "paths": {
-      "workbench": ["./index.d.ts"],
-      "workbench/client": ["./client.d.ts"],
-      "workbench/server": ["./src/server.d.ts"],
-      "workbench/annotated-text": ["./annotated-text.d.ts"],
-      "workbench/annotated-text-coords": ["./annotated-text-coords.d.ts"],
-      "workbench/annotated-text-authoring": ["./annotated-text-authoring.d.ts"]
+      "workbench": [
+        "./index.d.ts"
+      ],
+      "workbench/client": [
+        "./client.d.ts"
+      ],
+      "workbench/server": [
+        "./src/server.d.ts"
+      ],
+      "workbench/annotated-text": [
+        "./annotated-text.d.ts"
+      ],
+      "workbench/annotated-text-coords": [
+        "./annotated-text-coords.d.ts"
+      ],
+      "workbench/annotated-text-authoring": [
+        "./annotated-text-authoring.d.ts"
+      ]
     }
   },
   "include": [
@@ -35,5 +51,11 @@
     "src/**/*.ts",
     "type-test/**/*.ts"
   ],
-  "exclude": ["node_modules", "coverage", "public", "projects"]
+  "exclude": [
+    "node_modules",
+    "coverage",
+    "public",
+    "projects",
+    "src/public/client*.ts"
+  ]
 }

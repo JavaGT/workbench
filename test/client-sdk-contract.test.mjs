@@ -25,6 +25,7 @@ import { decideReplay, normalizeSeqSpan } from '../build/replay-decision.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dtsPath = join(root, 'client.d.ts');
+const generatedPath = (name) => readFileSync(join(root, 'types/public', name), 'utf8');
 
 /**
  * Parse declared VALUE and TYPE exports from the ambient client.d.ts.
@@ -106,7 +107,7 @@ test('client.d.ts does not transitively reference Node types', () => {
 // (the annotated-text session) always return the live-delivery settlement.
 // Both directions are pinned so the declaration cannot drift either way.
 test('ScopeDispatchResult.settlement optionality matches its runtime producers', async () => {
-  const dts = readFileSync(dtsPath, 'utf8');
+  const dts = generatedPath('client-scope-store.d.ts');
   const scopeResult = dts.slice(
     dts.indexOf('export type ScopeDispatchResult'),
     dts.indexOf('export interface ScopeLiveStoreConfig'),
@@ -338,7 +339,7 @@ test('client decideReplay/normalizeSeqSpan behave identically to build/replay-de
 // runtime counterpart.
 
 test('reactive runtime members match their client.d.ts declarations', () => {
-  const dts = readFileSync(dtsPath, 'utf8');
+  const dts = `${generatedPath('client-live-channel.d.ts')}\n${generatedPath('client-live-store.d.ts')}`;
   const between = (start, end) => {
     const from = dts.indexOf(start);
     const to = dts.indexOf(end);
@@ -346,7 +347,7 @@ test('reactive runtime members match their client.d.ts declarations', () => {
     return dts.slice(from, to);
   };
 
-  const listDecl = between('export class LiveList', 'export interface LiveListConfig');
+  const listDecl = between('export declare class LiveList', 'export interface LiveListConfig');
   for (const member of ['status', 'onChange', 'onStatusChange']) {
     assert.match(listDecl, new RegExp(`\\b${member}\\b`), `LiveList.${member} missing from client.d.ts`);
   }
@@ -356,7 +357,7 @@ test('reactive runtime members match their client.d.ts declarations', () => {
   assert.equal(Object.getOwnPropertyDescriptor(client.LiveList.prototype, 'status')?.get?.constructor, Function,
     'LiveList.status must be a getter');
 
-  const storeDecl = between('export interface LiveStore<', 'export function createLiveStore');
+  const storeDecl = between('export interface LiveStore<', 'export declare function createLiveStore');
   for (const member of ['onChange', 'onStatusChange']) {
     assert.match(storeDecl, new RegExp(`\\b${member}\\b`), `LiveStore.${member} missing from client.d.ts`);
   }
@@ -384,7 +385,7 @@ test('reactive runtime members match their client.d.ts declarations', () => {
   store.close();
 
   for (const name of ['bindAction', 'bindField', 'bindList', 'bindConnection']) {
-    assert.match(dts, new RegExp(`export function ${name}\\b`), `${name} missing from client.d.ts`);
+    assert.match(dts, new RegExp(`export (?:declare )?function ${name}\\b`), `${name} missing from client.d.ts`);
     assert.equal(typeof client[name], 'function', `${name} missing at runtime`);
   }
 });
@@ -397,8 +398,8 @@ test('reactive runtime members match their client.d.ts declarations', () => {
 // in the declaration.
 
 test('LiveChannel.status getter and ConnectionStatus vocabulary match', () => {
-  const dts = readFileSync(dtsPath, 'utf8');
-  const channelDecl = dts.slice(dts.indexOf('export class LiveChannel'), dts.indexOf('export interface LiveChannelOptions'));
+  const dts = generatedPath('client-live-channel.d.ts');
+  const channelDecl = dts.slice(dts.indexOf('export declare class LiveChannel'), dts.indexOf('export interface LiveChannelOptions'));
   assert.match(channelDecl, /readonly status:\s*ConnectionStatus/, 'LiveChannel.status missing from client.d.ts');
   const connectionStatus = dts.slice(dts.indexOf('export type ConnectionStatus'), dts.indexOf('export type OnEvent'));
   for (const status of ['connected', 'connecting', 'disconnected', 'reconnecting']) {
@@ -412,8 +413,8 @@ test('LiveChannel.status getter and ConnectionStatus vocabulary match', () => {
 });
 
 test('LiveList.canFold and status getter are declared and implemented', () => {
-  const dts = readFileSync(dtsPath, 'utf8');
-  const listDecl = dts.slice(dts.indexOf('export class LiveList'), dts.indexOf('export interface LiveListConfig'));
+  const dts = generatedPath('client-live-channel.d.ts');
+  const listDecl = dts.slice(dts.indexOf('export declare class LiveList'), dts.indexOf('export interface LiveListConfig'));
   assert.match(listDecl, /get status\(\):\s*LiveListStatus/, 'LiveList.status getter missing from client.d.ts');
   assert.match(listDecl, /canFold\(type:\s*string\):\s*boolean/, 'LiveList.canFold missing from client.d.ts');
   assert.equal(typeof client.LiveList.prototype.canFold, 'function', 'LiveList.canFold missing at runtime');
@@ -430,14 +431,14 @@ test('LiveList.canFold and status getter are declared and implemented', () => {
 });
 
 test('binding option and return shapes match between runtime and client.d.ts', () => {
-  const dts = readFileSync(dtsPath, 'utf8');
+  const dts = generatedPath('client-live-store.d.ts');
   assert.match(dts, /export interface BindingLifecycleOptions \{\s*signal\?: AbortSignal;\s*\}/,
     'bindings must declare the optional AbortSignal lifecycle option');
   for (const name of ['BindFieldOptions', 'BindListOptions', 'BindActionOptions']) {
     assert.match(dts, new RegExp(`export interface ${name} extends BindingLifecycleOptions`),
       `${name} must accept the shared lifecycle options`);
   }
-  const connectionDecl = dts.slice(dts.indexOf('export function bindConnection'), dts.indexOf('// ---', dts.indexOf('export function bindConnection')));
+  const connectionDecl = dts.slice(dts.indexOf('export declare function bindConnection'), dts.indexOf('// ---', dts.indexOf('export declare function bindConnection')));
   assert.match(connectionDecl, /options\?:\s*BindingLifecycleOptions/,
     'bindConnection must accept an optional AbortSignal lifecycle option');
 
@@ -470,7 +471,7 @@ test('binding option and return shapes match between runtime and client.d.ts', (
 });
 
 test('ScopeLiveStore.status matches its client.d.ts declaration', async () => {
-  const dts = readFileSync(dtsPath, 'utf8');
+  const dts = generatedPath('client-scope-store.d.ts');
   const storeDecl = dts.slice(dts.indexOf('export interface ScopeLiveStore<'), dts.indexOf('export function createScopeLiveStore'));
   assert.match(storeDecl, /readonly status:\s*ScopeLiveStoreStatus/, 'ScopeLiveStore.status missing from client.d.ts');
   const channel = {

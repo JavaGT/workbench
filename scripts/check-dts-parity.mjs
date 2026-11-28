@@ -150,7 +150,7 @@ export async function checkDtsParity({ base = root, pairs = PAIRS, loadRuntime }
 // Normalize a declaration to a formatting-independent shape token stream.
 // Inline `import('./x.js').Name` references are reduced to `Name`; a named
 // import of the same symbol describes the same shape.
-function normalizeShape(source) {
+export function normalizeShape(source) {
   let text = stripComments(source);
   text = text.replaceAll(/import\s*\(\s*(['"])[^'"]+\1\s*\)\s*\.\s*([A-Za-z_$][\w$]*)/g, '$2');
   text = text.replaceAll(/^\s*export\s+/gm, '');
@@ -162,7 +162,7 @@ function normalizeShape(source) {
   // Formatting-only differences between hand-written and emitted declarations:
   // a trailing member separator, a leading union bar, and trailing type-argument
   // commas describe the same shape.
-  text = text.replaceAll(/=\|/g, '=');
+  text = text.replaceAll(/([:(<,=])\|/g, '$1');
   text = text.replaceAll(/;([}>\])])/g, '$1');
   text = text.replaceAll(/,(>|\)|\]|})/g, '$1');
   return text.trim();
@@ -184,16 +184,26 @@ function parseDeclarations(file, base = root) {
   const lines = source.split('\n');
   const code = stripComments(source).split('\n');
   const starts = [];
-  const declarationPattern = /^\s*(?:export\s+)?(?:declare\s+)?(?:abstract\s+)?(?:interface|type|class|function|const|let|var|enum|namespace)\s+([A-Za-z_$][\w$]*)/;
+  const declarationPattern = /^\s*(export\s+)?(?:declare\s+)?(?:abstract\s+)?(?:interface|type|class|function|const|let|var|enum|namespace)\s+([A-Za-z_$][\w$]*)/;
   for (let index = 0; index < code.length; index += 1) {
     const match = code[index].match(declarationPattern);
-    if (match) starts.push({ index, name: match[1] });
-    if (/^\s*export\s+default\b/.test(code[index])) starts.push({ index, name: 'default' });
+    if (match) starts.push({ index, name: match[2], exported: Boolean(match[1]) });
+    if (/^\s*export\s+(?:\*|\{)/.test(code[index]) && !/^\s*export\s+default\b/.test(code[index])) {
+      // An export list is a declaration boundary; it carries no inline shape.
+      starts.push({ index, name: '', exported: false });
+    }
+    if (/^\s*export\s+default\b/.test(code[index])) {
+      // `export default function …` also matches the plain declaration pattern
+      // as `function`, so replace that entry with the `default` export name.
+      if (starts.length > 0 && starts[starts.length - 1].index === index) starts.pop();
+      starts.push({ index, name: 'default', exported: true });
+    }
   }
   const blocks = new Map();
   for (let position = 0; position < starts.length; position += 1) {
-    const { index, name } = starts[position];
+    const { index, name, exported } = starts[position];
     const end = position + 1 < starts.length ? starts[position + 1].index : lines.length;
+    if (!exported) continue;
     const text = normalizeShape(lines.slice(index, end).join('\n'));
     if (text) blocks.set(name, `${blocks.get(name) ?? ''}${blocks.has(name) ? '\n' : ''}${text}`);
   }
@@ -228,7 +238,7 @@ function parseDeclarations(file, base = root) {
 
 // Build name → normalized shape for a declaration file, resolving relative
 // named re-exports and star exports.
-function buildSurface(file, cache = new Map(), seen = new Set(), origin = dirname(file), base = root) {
+export function buildSurface(file, cache = new Map(), seen = new Set(), origin = dirname(file), base = root) {
   if (cache.has(file)) return cache.get(file);
   if (seen.has(file)) return new Map();
   seen.add(file);

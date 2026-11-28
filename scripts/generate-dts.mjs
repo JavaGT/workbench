@@ -25,6 +25,13 @@ const outRoot = join(root, 'types');
 // follows their imports and emits a declaration for each reached authored module.
 export const DECLARATION_ENTRIES = Object.freeze([
   'src/public/workbench-options.ts',
+  'src/public/client.ts',
+]);
+
+// Generated declarations that belong at the package root (the package `types`
+// entry points). Their relative imports are re-pointed at `types/public/`.
+const ROOT_OUTPUTS = Object.freeze([
+  { source: 'public/client.d.ts', target: 'client.d.ts' },
 ]);
 
 const tsc = join(root, 'node_modules', '.bin', 'tsc');
@@ -50,7 +57,7 @@ function generate() {
       target: 'ES2024',
       module: 'NodeNext',
       moduleResolution: 'NodeNext',
-      lib: ['ES2024'],
+      lib: ['ES2024', 'DOM', 'DOM.Iterable'],
       strict: true,
       declaration: true,
       emitDeclarationOnly: true,
@@ -100,7 +107,17 @@ function generate() {
     }
   }
   // Published paths mirror the authored module name without the `src/` prefix.
-  return new Map([...emitted].map(([file, source]) => [file.replace(/^src\//, ''), source]));
+  const types = new Map([...emitted].map(([file, source]) => [file.replace(/^src\//, ''), source]));
+  const roots = new Map();
+  for (const { source, target } of ROOT_OUTPUTS) {
+    const emittedSource = types.get(source);
+    if (!emittedSource) {
+      console.error(`generate-dts: expected emitted declaration '${source}' for root '${target}'`);
+      process.exit(1);
+    }
+    roots.set(target, emittedSource.replaceAll(/(\bfrom\s*)(['"])\.\/([^'"]+)\.js\2/g, "$1$2./types/public/$3.js$2"));
+  }
+  return { types, roots };
 }
 
 function currentFiles() {
@@ -118,27 +135,36 @@ function currentFiles() {
 }
 
 export function checkDeclarations() {
-  const expected = generate();
+  const { types, roots } = generate();
   const actual = currentFiles();
   const failures = [];
-  for (const [file, source] of expected) {
+  for (const [file, source] of types) {
     if (!actual.has(file)) failures.push(`types/${file}: missing generated declaration`);
     else if (actual.get(file) !== source) failures.push(`types/${file}: stale generated declaration`);
   }
   for (const file of actual.keys()) {
-    if (!expected.has(file)) failures.push(`types/${file}: generated declaration has no authored source`);
+    if (!types.has(file)) failures.push(`types/${file}: generated declaration has no authored source`);
   }
-  return { failures, files: expected.size };
+  for (const [file, source] of roots) {
+    const path = join(root, file);
+    if (!existsSync(path)) failures.push(`${file}: missing generated declaration`);
+    else if (readFileSync(path, 'utf8') !== source) failures.push(`${file}: stale generated declaration`);
+  }
+  return { failures, files: types.size, roots: roots.size };
 }
 
 export function writeDeclarations() {
-  const expected = generate();
+  const { types, roots } = generate();
   rmSync(outRoot, { recursive: true, force: true });
   let written = 0;
-  for (const [file, source] of expected) {
+  for (const [file, source] of types) {
     const path = join(outRoot, file);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, source);
+    written += 1;
+  }
+  for (const [file, source] of roots) {
+    writeFileSync(join(root, file), source);
     written += 1;
   }
   return written;
@@ -154,7 +180,7 @@ if (invokedAsMain) {
       console.error('Run `pnpm generate:dts` and commit the result.');
       process.exit(1);
     }
-    console.log(`generate-dts: ok (${result.files} generated declarations match types/)`);
+    console.log(`generate-dts: ok (${result.files} generated declarations match types/, ${result.roots} root declaration(s))`);
   } else {
     const written = writeDeclarations();
     console.log(`generate-dts: wrote ${written} declaration(s) to types/`);

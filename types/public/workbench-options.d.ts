@@ -1,10 +1,10 @@
 import type { AnyWorkbenchEntity, BlobLifecycleOptions, DurableHistoryDescriptor, OperationalConsumer, Principal, RegisteredAction, RegisteredProjection, WorkbenchDatabase } from './core-contracts.js';
 import type { AnnotatedTextAdmissionDeclaration } from './annotated-text-contracts.js';
-import type { SqliteSchemaResult } from './sqlite-schema-contracts.js';
+import type { SqliteSchemaDescription } from '../src/sqlite-schema.js';
 export interface WorkbenchOptions {
     db?: string | WorkbenchDatabase;
     /** Declares physical SQLite tables. Named entity main tables are never generated. */
-    schema?: SqliteSchemaResult;
+    schema?: SqliteSchemaDescription;
     entities?: readonly AnyWorkbenchEntity[];
     actions?: readonly RegisteredAction<any, RegisteredProjection>[];
     port?: number;

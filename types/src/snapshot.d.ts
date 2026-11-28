@@ -149,7 +149,7 @@ export declare function one<const Options extends RelationOptions>(entity: unkno
 export declare function many<const Options extends RelationOptions>(entity: unknown, options?: Options): SnapshotRelation<'many', ChildProjection<Options>>;
 export declare function keyed<const Options extends RelationOptions>(entity: unknown, options?: Options): SnapshotRelation<'keyed', ChildProjection<Options>>;
 export declare function count<const Options extends RelationOptions>(entity: unknown, options?: Options): SnapshotRelation<'count', ChildProjection<Options>>;
-export declare function select<const Handles extends readonly SnapshotFieldHandle[]>(...handles: Handles): SnapshotSelect<SelectedShape<Handles>>;
+export declare function select<const Handles extends readonly SnapshotFieldHandle<unknown, string, FieldMode>[]>(...handles: Handles): SnapshotSelect<SelectedShape<Handles>>;
 export declare function include<const Shape extends Readonly<Record<string, SnapshotNode>>>(shape: Shape): SnapshotOutput<Shape>;
 export declare function orderBy(handle: SnapshotFieldHandle, direction?: 'asc' | 'desc'): SnapshotOrder;
 export declare function related(childRef: SnapshotFieldHandle, { via }?: {

@@ -316,12 +316,7 @@ export interface AuthorizationAdapter {
   registerResource(input: ResourceRegistration): void;
 }
 
-export interface AuthorizationAdapterOptions {
-  trace?: boolean;
-  mayRow?: (entity: unknown, verb: string, row: unknown, principal: Principal) => Promise<boolean>;
-  mayVerb?: (entity: unknown, verb: string, row: unknown, principal: Principal) => Promise<boolean>;
-  fieldCapabilities?: (entity: unknown, fieldName: string, row: unknown, principal: Principal) => Promise<{ granted: boolean; capabilities: readonly Capability[] }>;
-}
+export type AuthorizationAdapterOptions = import('../src/authorization-adapter.js').AuthorizationAdapterOptions;
 
 export function createAuthorizationAdapter(options?: AuthorizationAdapterOptions): AuthorizationAdapter;
 
@@ -2110,7 +2105,7 @@ export interface ApplicationDelivery {
 export interface WorkbenchOptions {
   db?: string | WorkbenchDatabase;
   /** Declares physical SQLite tables. Named entity main tables are never generated. */
-  schema?: import('./src/server.js').SqliteSchemaResult;
+  schema?: SqliteSchemaDescription;
   entities?: readonly AnyWorkbenchEntity[];
   actions?: readonly RegisteredAction<any, RegisteredProjection>[];
   port?: number;

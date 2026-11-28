@@ -9,12 +9,12 @@ import type {
   OperationalConsumer, Principal, RegisteredAction, RegisteredProjection, WorkbenchDatabase,
 } from './core-contracts.ts';
 import type { AnnotatedTextAdmissionDeclaration } from './annotated-text-contracts.ts';
-import type { SqliteSchemaResult } from './sqlite-schema-contracts.ts';
+import type { SqliteSchemaDescription } from '../sqlite-schema.ts';
 
 export interface WorkbenchOptions {
   db?: string | WorkbenchDatabase;
   /** Declares physical SQLite tables. Named entity main tables are never generated. */
-  schema?: SqliteSchemaResult;
+  schema?: SqliteSchemaDescription;
   entities?: readonly AnyWorkbenchEntity[];
   actions?: readonly RegisteredAction<any, RegisteredProjection>[];
   port?: number;

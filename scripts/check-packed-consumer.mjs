@@ -20,7 +20,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const keep = process.argv.includes('--keep') || process.env.WORKBENCH_PACKED_CONSUMER_KEEP === '1';
 
 const CONSUMER_SOURCE = `// Representative import surface for the four public entry points.
-import workbench from 'workbench';
+import workbench, { createAuthorizationAdapter, entity, snapshot, text } from 'workbench';
 import type {
   AnyWorkbenchEntity,
   AuthorizationAdapter,
@@ -162,6 +162,10 @@ workbench({ db: 42 });
 rootFetch(new Request('https://example.test'), 42);
 void [rootPrincipalOf, rootFetch, buffered];
 const schema: SqliteSchemaResult = defineSqliteSchema({ name: 'consumer', tables: [] });
+createAuthorizationAdapter({ db });
+workbench({ db, schema });
+const OptionalDocument = entity('OptionalDocument', { note: text({ optional: true }) });
+snapshot.select(OptionalDocument.field.note);
 const position = wireToDisplayPosition({ offset: 1 });
 const range: AnnotatedTextRange = { annotationId: 'a', start: 0, end: 1 };
 

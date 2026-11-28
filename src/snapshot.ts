@@ -213,7 +213,7 @@ function entityOf(value: unknown): SnapshotEntity {
 	return value as SnapshotEntity;
 }
 
-function fieldsOf(handles: readonly SnapshotFieldHandle[]): readonly string[] {
+function fieldsOf(handles: readonly SnapshotFieldHandle<unknown, string, FieldMode>[]): readonly string[] {
 	if (!Array.isArray(handles) || handles.length === 0) throw new TypeError('select requires one or more field handles');
 	const fields = handles.map((handle) => handle?.fieldName);
 	if (fields.some((field) => typeof field !== 'string')) throw new TypeError('select accepts only field handles');
@@ -260,7 +260,7 @@ export function count<const Options extends RelationOptions>(entity: unknown, op
 	return node('count', { ...options, entity: entityOf(entity), via: refOf(options?.via) }) as unknown as SnapshotRelation<'count', ChildProjection<Options>>;
 }
 
-export function select<const Handles extends readonly SnapshotFieldHandle[]>(...handles: Handles): SnapshotSelect<SelectedShape<Handles>> {
+export function select<const Handles extends readonly SnapshotFieldHandle<unknown, string, FieldMode>[]>(...handles: Handles): SnapshotSelect<SelectedShape<Handles>> {
 	return node('select', { fields: fieldsOf(handles) }) as unknown as SnapshotSelect<SelectedShape<Handles>>;
 }
 

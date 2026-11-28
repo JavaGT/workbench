@@ -38,7 +38,7 @@ import { operationCategory, type OperationCategory } from './operation.ts';
 import { collapseForAdmission, statusOf, type Principal } from './principal.ts';
 import type { Gate, PrincipalLike } from './route-gate.ts';
 import { requireUser } from './route-gate.ts';
-import { prepareCached, type DbHandle } from './driver.ts';
+import { prepareCached } from './driver.ts';
 import {
   mayRow as moduleMayRow,
   fieldCapabilities as moduleFieldCapabilities,
@@ -156,7 +156,7 @@ export interface ActionAdmitInput {
   readonly resourceId?: string | null;
 }
 
-export type AuthorizationDb = Pick<DbHandle, 'prepare'>;
+export type AuthorizationDb = { prepare(sql: string): { run(...params: unknown[]): { changes: number | bigint }; get(...params: unknown[]): unknown; all(...params: unknown[]): unknown[] } };
 
 export interface ResourceEntityLike {
   readonly name: string;

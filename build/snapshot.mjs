@@ -213,7 +213,7 @@ function entityOf(value         )                 {
 	return value                  ;
 }
 
-function fieldsOf(handles                                )                    {
+function fieldsOf(handles                                                            )                    {
 	if (!Array.isArray(handles) || handles.length === 0) throw new TypeError('select requires one or more field handles');
 	const fields = handles.map((handle) => handle?.fieldName);
 	if (fields.some((field) => typeof field !== 'string')) throw new TypeError('select accepts only field handles');
@@ -260,7 +260,7 @@ export function count                                       (entity         , op
 	return node('count', { ...options, entity: entityOf(entity), via: refOf(options?.via) })                                                                  ;
 }
 
-export function select                                                      (...handles         )                                         {
+export function select                                                                                  (...handles         )                                         {
 	return node('select', { fields: fieldsOf(handles) })                                                     ;
 }
 

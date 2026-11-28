@@ -2,7 +2,6 @@ import type { Capability } from './grant.js';
 import { type OperationCategory } from './operation.js';
 import { type Principal } from './principal.js';
 import type { Gate } from './route-gate.js';
-import { type DbHandle } from './driver.js';
 import { type EntityRecord } from './row-grant.js';
 import { type AstNode, type ReadScopeTemplate } from './scope-sql.js';
 import type { DecisionTraceEntry } from './decision-trace.js';
@@ -50,7 +49,15 @@ export interface ActionAdmitInput {
     readonly operation?: AdmissionOperation;
     readonly resourceId?: string | null;
 }
-export type AuthorizationDb = Pick<DbHandle, 'prepare'>;
+export type AuthorizationDb = {
+    prepare(sql: string): {
+        run(...params: unknown[]): {
+            changes: number | bigint;
+        };
+        get(...params: unknown[]): unknown;
+        all(...params: unknown[]): unknown[];
+    };
+};
 export interface ResourceEntityLike {
     readonly name: string;
     readonly fields?: Readonly<Record<string, unknown>>;

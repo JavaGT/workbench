@@ -38,7 +38,7 @@ import { operationCategory,                        } from './operation.mjs';
 import { collapseForAdmission, statusOf,                } from './principal.mjs';
 
 import { requireUser } from './route-gate.mjs';
-import { prepareCached,               } from './driver.mjs';
+import { prepareCached } from './driver.mjs';
 import {
   mayRow as moduleMayRow,
   fieldCapabilities as moduleFieldCapabilities,

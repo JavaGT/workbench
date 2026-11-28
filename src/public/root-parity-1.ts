@@ -57,12 +57,7 @@ export interface AtomicOperationRegistration {
   readonly read: (context: AtomicOperationContext) => Readonly<Record<string, unknown>> | Promise<Readonly<Record<string, unknown>>>;
 }
 
-export interface AuthorizationAdapterOptions {
-  trace?: boolean;
-  mayRow?: (entity: unknown, verb: string, row: unknown, principal: Principal) => Promise<boolean>;
-  mayVerb?: (entity: unknown, verb: string, row: unknown, principal: Principal) => Promise<boolean>;
-  fieldCapabilities?: (entity: unknown, fieldName: string, row: unknown, principal: Principal) => Promise<{ granted: boolean; capabilities: readonly Capability[] }>;
-}
+export type AuthorizationAdapterOptions = import('../authorization-adapter.ts').AuthorizationAdapterOptions;
 
 export interface CensusEntry {
   readonly kind: CensusOwnerKind;

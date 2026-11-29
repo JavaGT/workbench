@@ -185,6 +185,12 @@ export function createOutbox({ log, broadcast, options = {} }) {
       // an orphan forever.
       if (row.status === 'committed') {
         try { await log.outboxDelete(row.id); } catch { /* best-effort sweep */ }
+        const removed = entries.get(row.id);
+        if (removed) {
+          entries.delete(row.id);
+          removed.abandon();
+        }
+        try { broadcast.postMessage({ type: 'outbox-remove', id: row.id }); } catch { /* channel closed */ }
         continue;
       }
       seen.add(row.id);

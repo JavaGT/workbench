@@ -119,6 +119,10 @@ function identifier(value         , label        )         {
   return value;
 }
 
+function quotedIdentifier(value         , label        )         {
+  return `"${identifier(value, label)}"`;
+}
+
 function fieldType(entity             , field        , label        )         {
   if (field === 'id') return 'text';
   const descriptor = entity.fields[field];
@@ -132,9 +136,10 @@ function parseMeasure(value         , entity             , aliases             ,
   const measure = objectValue(value, 'measure');
   assertKeys(measure, MEASURE_KEYS, 'measure');
   const alias = identifier(measure.alias, 'measure alias');
-  if (aliases.has(alias)) fail(`duplicate measure alias '${alias}'.`);
-  if (dimensions.has(alias)) fail(`measure alias '${alias}' collides with a group field.`);
-  aliases.add(alias);
+  const aliasKey = alias.toLowerCase();
+  if (aliases.has(aliasKey)) fail(`duplicate measure alias '${alias}'.`);
+  if (dimensions.has(aliasKey)) fail(`measure alias '${alias}' collides with a group field.`);
+  aliases.add(aliasKey);
   const op = measure.op;
   if (op === 'count') {
     if (Object.hasOwn(measure, 'field')) fail('count does not accept a field.');
@@ -188,11 +193,13 @@ export function compileQueryAggregate(input         , entity             )      
   const dimensions = arrayValue(contract.groupBy, 'groupBy');
   if (dimensions.length > QUERY_AGGREGATE_MAX_DIMENSIONS) fail(`groupBy may contain at most ${QUERY_AGGREGATE_MAX_DIMENSIONS} fields.`);
   const dimensionSet = new Set        ();
+  const dimensionKeys = new Set        ();
   const groupBy = dimensions.map((entry) => {
     const field = identifier(entry, 'group field');
     fieldType(entity, field, 'group field');
     if (dimensionSet.has(field)) fail(`duplicate group field '${field}'.`);
     dimensionSet.add(field);
+    dimensionKeys.add(field.toLowerCase());
     return field;
   });
 
@@ -201,7 +208,7 @@ export function compileQueryAggregate(input         , entity             )      
     fail(`measures must contain 1 through ${QUERY_AGGREGATE_MAX_MEASURES} entries.`);
   }
   const aliases = new Set        ();
-  const measures = measureEntries.map((entry) => parseMeasure(entry, entity, aliases, dimensionSet));
+  const measures = measureEntries.map((entry) => parseMeasure(entry, entity, aliases, dimensionKeys));
 
   const limit = contract.limit;
   if (!Number.isSafeInteger(limit) || Number(limit) < 1 || Number(limit) > QUERY_AGGREGATE_MAX_LIMIT) {
@@ -273,7 +280,7 @@ function grantSql(entity             , principal         )                      
 
 function measureSql(measure                       )         {
   if (measure.op === 'count') return 'COUNT(*)';
-  const column = `t0.${identifier(measure.field, 'measure field')}`;
+  const column = `t0.${quotedIdentifier(measure.field, 'measure field')}`;
   if (measure.op === 'countDistinct') return `COUNT(DISTINCT ${column})`;
   return `${measure.op.toUpperCase()}(${column})`;
 }
@@ -300,27 +307,33 @@ export function executeQueryAggregate(
     Object.assign(params, grant.params);
     const extraWhere = filterSql(compiled, entity, params);
     const where = [`(${grant.sql})`, ...(extraWhere ? [extraWhere] : [])].join(' AND ');
-    const table = identifier(entity.name, 'entity name');
-    const groupColumns = compiled.groupBy.map((field) => `t0.${identifier(field, 'group field')}`);
+    const table = quotedIdentifier(entity.name, 'entity name');
+    const groupColumns = compiled.groupBy.map((field) => `t0.${quotedIdentifier(field, 'group field')}`);
     const select = [
-      ...compiled.groupBy.map((field) => `t0.${identifier(field, 'group field')} AS ${identifier(field, 'group field')}`),
-      ...compiled.measures.map((measure) => `${measureSql(measure)} AS ${identifier(measure.alias, 'measure alias')}`),
+      ...compiled.groupBy.map((field) => `t0.${quotedIdentifier(field, 'group field')} AS ${quotedIdentifier(field, 'group field')}`),
+      ...compiled.measures.map((measure) => `${measureSql(measure)} AS ${quotedIdentifier(measure.alias, 'measure alias')}`),
     ].join(', ');
     const group = groupColumns.length > 0 ? ` GROUP BY ${groupColumns.join(', ')}` : '';
     const sortKeys = new Set(compiled.sort.map((entry) => entry.key));
     const order = [
-      ...compiled.sort.map((entry) => `${identifier(entry.key, 'sort key')} ${entry.direction.toUpperCase()}`),
-      ...compiled.groupBy.filter((field) => !sortKeys.has(field)).map((field) => `${identifier(field, 'group field')} ASC`),
+      ...compiled.sort.map((entry) => `${quotedIdentifier(entry.key, 'sort key')} ${entry.direction.toUpperCase()}`),
+      ...compiled.groupBy.filter((field) => !sortKeys.has(field)).map((field) => `${quotedIdentifier(field, 'group field')} ASC`),
     ].join(', ');
-    const sql = `SELECT ${select} FROM "${table}" AS t0 WHERE ${where}${group}${order ? ` ORDER BY ${order}` : ''} LIMIT :qagg_limit OFFSET :qagg_offset`;
+    const sql = `SELECT ${select} FROM ${table} AS t0 WHERE ${where}${group}${order ? ` ORDER BY ${order}` : ''} LIMIT :qagg_limit OFFSET :qagg_offset`;
     const pageParams = { ...params, qagg_limit: compiled.limit, qagg_offset: compiled.offset };
     const keys = [...compiled.groupBy, ...compiled.measures.map((measure) => measure.alias)];
     const rows = db.prepare(sql).all(pageParams).map((row) => resultRow(row, keys));
     let totalGroups                    ;
     if (compiled.includeTotal) {
-      const countSql = `SELECT COUNT(*) AS n FROM (SELECT 1 FROM "${table}" AS t0 WHERE ${where}${group}) AS qagg_groups`;
-      const count = db.prepare(countSql).get(params);
-      totalGroups = asSafeRevision(objectValue(count, 'aggregate count').n, 'aggregate group count');
+      if (compiled.groupBy.length === 0) {
+        // SQL aggregates without GROUP BY always produce exactly one totals
+        // row, even when the filtered source set is empty.
+        totalGroups = 1;
+      } else {
+        const countSql = `SELECT COUNT(*) AS n FROM (SELECT 1 FROM ${table} AS t0 WHERE ${where}${group}) AS qagg_groups`;
+        const count = db.prepare(countSql).get(params);
+        totalGroups = asSafeRevision(objectValue(count, 'aggregate count').n, 'aggregate group count');
+      }
     }
     return Object.freeze({
       rows: Object.freeze(rows),

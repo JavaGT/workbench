@@ -896,6 +896,19 @@ test('B21 aggregate matrices enforce grants and support deterministic secondary 
     ]);
     assert.equal(page.totalGroups, 5);
     assert.equal(page.hasMore, true);
+
+    const totals = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: [],
+      measures: [{ op: 'count', alias: 'n' }],
+      limit: 10,
+      includeTotal: true,
+    }, CodeApplication);
+    const totalResult = executeQueryAggregate(db, CodeApplication, alice, totals);
+    assert.deepEqual(totalResult.rows, [{ n: 5 }]);
+    assert.equal(totalResult.totalGroups, 1);
+    assert.equal(totalResult.hasMore, false);
+    assert.deepEqual(executeQueryAggregate(db, CodeApplication, charlie, totals).rows, [{ n: 0 }]);
   } finally {
     db.close();
   }
@@ -1050,6 +1063,26 @@ test('B21 aggregate rows, total groups and revision share one SQLite snapshot', 
   }
 });
 
+test('B21 quoted aliases support SQL keywords without changing sort meaning', () => {
+  const { db, CodeApplication } = setupAnalytics();
+  try {
+    const compiled = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: ['codeId'],
+      measures: [{ op: 'count', alias: 'order' }],
+      sort: [{ key: 'order', direction: 'asc' }],
+      limit: 10,
+    }, CodeApplication);
+    assert.deepEqual(executeQueryAggregate(db, CodeApplication, alice, compiled).rows, [
+      { codeId: 'codeC', order: 1 },
+      { codeId: 'codeA', order: 2 },
+      { codeId: 'codeB', order: 2 },
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
 test('B21 aggregate contracts fail closed on unsafe fields, measures, aliases and sorts', () => {
   const { CodeApplication } = setupAnalytics();
   const base = {
@@ -1064,6 +1097,8 @@ test('B21 aggregate contracts fail closed on unsafe fields, measures, aliases an
   assert.throws(() => compileQueryAggregate({ ...base, measures: [{ op: 'count', alias: 'n', field: 'codeId' }] }, CodeApplication), /count does not accept a field/);
   assert.throws(() => compileQueryAggregate({ ...base, measures: [{ op: 'sum', alias: 'n', field: 'codeId' }] }, CodeApplication), /requires a number/);
   assert.throws(() => compileQueryAggregate({ ...base, measures: [{ op: 'count', alias: 'codeId' }] }, CodeApplication), /collides with a group field/);
+  assert.throws(() => compileQueryAggregate({ ...base, measures: [{ op: 'count', alias: 'CODEID' }] }, CodeApplication), /collides with a group field/);
+  assert.throws(() => compileQueryAggregate({ ...base, measures: [{ op: 'count', alias: 'n' }, { op: 'count', alias: 'N' }] }, CodeApplication), /duplicate measure alias/);
   assert.throws(() => compileQueryAggregate({ ...base, sort: [{ key: 'missing', direction: 'asc' }] }, CodeApplication), /unknown group field or measure alias/);
   assert.throws(() => compileQueryAggregate({ ...base, groupBy: Array(5).fill('codeId') }, CodeApplication), /at most 4/);
   assert.throws(() => compileQueryAggregate({ ...base, limit: 501 }, CodeApplication), /1 through 500/);

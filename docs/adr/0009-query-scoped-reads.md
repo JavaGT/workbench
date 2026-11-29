@@ -265,7 +265,8 @@ query contract rather than adding a second read machine:
   produces one totals row.
 - Measures are closed and typed: `count`, `countDistinct`, `sum`, `avg`, `min`
   and `max`. Numeric measures reject non-numeric fields; aliases must be safe,
-  unique and distinct from dimensions.
+  case-insensitively unique and distinct from dimensions. Emitted identifiers
+  and aliases are quoted, so reserved SQL words remain valid typed names.
 - At most four sort keys may reference a dimension or measure alias. Remaining
   dimensions are appended ascending as a deterministic tie-break.
 - Results are bounded to 500 rows and offset 100,000, optionally include the

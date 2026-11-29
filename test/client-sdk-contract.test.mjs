@@ -337,11 +337,19 @@ test('generated replay grammar survives reentrant numeric coercion', () => {
 
   const reentrantScalar = {
     valueOf() {
-      browserNormalizeSeqSpan([9, 9]);
+      browserDecideReplay(0, [1, 1]);
       return 3;
     },
   };
   assert.deepEqual(browserDecideReplay(2, reentrantScalar), { kind: 'next', cursor: 3 });
+
+  const reentrantCursor = {
+    valueOf() {
+      browserDecideReplay(0, [1, 1]);
+      return 2;
+    },
+  };
+  assert.deepEqual(browserDecideReplay(reentrantCursor, 3), { kind: 'next', cursor: 3 });
 });
 
 // --- Reactive surface contract (Wave 3) -------------------------------------

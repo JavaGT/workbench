@@ -1,7 +1,7 @@
 // Temporary-copy deletion harness for the composite annotated-text seam
 // (scope#992 Finding 8). Mutates copies only; the worktree is never edited.
 
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,31 +11,27 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const MUTATIONS = [
   {
-    name: 'remove-v15-normalizer',
-    expected: 'v15 fixture did not reach canonical reducer',
+    name: 'remove-v15-version-gate',
+    expected: 'retired v15 fixture rejects fail-closed at the single version gate',
     test: 'test/annotated-text-operated-normalization.test.mjs',
     mutate(copyRoot) {
       const path = join(copyRoot, 'build/annotated-text-operated-event.mjs');
       const source = readFileSync(path, 'utf8');
-      // The v15 dispatch guard appears as `if (version === 15) {` (committed
-      // W1) or `if (version === 15 || version === 16) {` (in-flight W1 lanes);
-      // the mutation must remove the v15 normalizer branch either way.
-      const needle = /if \(version === 15(?:\s*\|\|\s*version === 16)?\) \{/;
-      const match = source.match(needle);
-      if (!match) throw new Error('v15 normalizer case is missing');
-      const replacement = `if (version === 15) {
-    throw new Error(\`\${entity}.\${field}.operated event version 15 is not supported\`);
-  }
-  if (false) {`;
-      writeFileSync(path, source.replace(match[0], replacement));
+      // The single version gate must keep v15 outside the replayable set.
+      const needle = 'if (version !== 14 && version !== 16) {';
+      if (!source.includes(needle)) throw new Error('operated version gate is missing');
+      writeFileSync(path, source.replace(
+        needle,
+        'if (version !== 14 && version !== 15 && version !== 16) {',
+      ));
     },
   },
   {
     name: 'sparse-region-postimage',
-    expected: 'forged region postimage performed a write',
+    expected: 'region witness disagrees with operated event',
     test: 'test/annotated-text-region-postimage.test.mjs',
     mutate(copyRoot) {
-      const path = join(copyRoot, 'build/entity/projection.mjs');
+      const path = join(copyRoot, 'build/annotated-text-projection.mjs');
       const source = readFileSync(path, 'utf8');
       const needle = 'postimage = reduceRegionPostimage({';
       if (!source.includes(needle)) throw new Error('reduceRegionPostimage call is missing');
@@ -57,13 +53,16 @@ const MUTATIONS = [
     expected: 'snapshot recovery exceeded four attempts in one cycle',
     test: 'test/annotated-text-snapshot-cycle-budget-deletion.test.mjs',
     mutate(copyRoot) {
-      const path = join(copyRoot, 'public/workbench-client.mjs');
-      const source = readFileSync(path, 'utf8');
-      const next = source
-        .replaceAll('snapshotRecoveryCycle.attempts >= MAX_SNAPSHOT_BOOTSTRAPS_PER_CYCLE', 'false')
-        .replaceAll('snapshotRecoveryCycle && snapshotRecoveryCycle.attempts >= MAX_SNAPSHOT_BOOTSTRAPS_PER_CYCLE', 'false');
-      if (next === source) throw new Error('snapshot cycle budget guard is missing');
-      writeFileSync(path, next);
+      const guards = [
+        ['public/workbench-client-delivery-ops-1.mjs', 'if (S.snapshotRecoveryCycle && S.snapshotRecoveryCycle.attempts >= S.MAX_SNAPSHOT_BOOTSTRAPS_PER_CYCLE) {'],
+        ['public/workbench-client-delivery-ops-3.mjs', 'if (S.snapshotRecoveryCycle.attempts >= S.MAX_SNAPSHOT_BOOTSTRAPS_PER_CYCLE) {'],
+      ];
+      for (const [relative, needle] of guards) {
+        const path = join(copyRoot, relative);
+        const source = readFileSync(path, 'utf8');
+        if (!source.includes(needle)) throw new Error(`snapshot cycle budget guard is missing: ${relative}`);
+        writeFileSync(path, source.replace(needle, needle.replace('if (', 'if (false && ')));
+      }
     },
   },
   {
@@ -72,7 +71,7 @@ const MUTATIONS = [
     test: 'test/annotated-text-composite-deletion.test.mjs',
     testNamePattern: 'undeclared operation remains undeclared',
     mutate(copyRoot) {
-      const path = join(copyRoot, 'build/kernel.mjs');
+      const path = join(copyRoot, 'build/annotated-text-kernel.mjs');
       const source = readFileSync(path, 'utf8');
       const needle = 'const operations = declaration.operations === undefined ? [] : declaration.operations;';
       if (!source.includes(needle)) throw new Error('operations declaration read is missing');
@@ -87,9 +86,9 @@ const MUTATIONS = [
     mutate(copyRoot) {
       const path = join(copyRoot, 'build/annotated-text-region-operation.mjs');
       const source = readFileSync(path, 'utf8');
-      const needle = /await authorizeFieldOp\(\{ name: handle\.entity, fields \}/;
+      const needle = /await authorizeFieldOp\([^;]+\);/;
       if (!needle.test(source)) throw new Error('transaction-bound field admission call is missing');
-      writeFileSync(path, source.replace(needle, 'await (async () => {})(); void ({ name: handle.entity, fields }'));
+      writeFileSync(path, source.replace(needle, 'await (async () => {})();'));
     },
   },
   {
@@ -98,7 +97,7 @@ const MUTATIONS = [
     test: 'test/annotated-text-composite-deletion.test.mjs',
     testNamePattern: 'semantically divergent application fact is rejected',
     mutate(copyRoot) {
-      const path = join(copyRoot, 'build/pipeline.mjs');
+      const path = join(copyRoot, 'build/annotated-text-kernel.mjs');
       const source = readFileSync(path, 'utf8');
       const needle = 'if (canonicalJsonEqual(before, after)) {';
       if (!source.includes(needle)) throw new Error('origin transition differ gate is missing');
@@ -121,16 +120,15 @@ const MUTATIONS = [
   // ---- W1b v16 durable-witness mutations (#149 / #148 rev 2) ----
   {
     name: 'w1b-remove-v16-stored-canonicalizer',
-    expected: 'stored v16 eventData must be canonical',
+    expected: 'appendEvents admits only exact frozen v16 envelopes',
     test: 'test/annotated-text-operated-v16.test.mjs',
-    testNamePattern: 'appendEvents admits only branded v16 envelopes',
+    testNamePattern: 'appendEvents admits only exact frozen v16 envelopes',
     mutate(copyRoot) {
       const path = join(copyRoot, 'build/committed-log.mjs');
       const source = readFileSync(path, 'utf8');
-      // Disables the brand admission branch entirely: the minted envelope then
-      // falls through to plain stringify and lands NONCANONICAL in _Log. The
-      // test's canonical-bytes assertion must fail with its signature.
-      const needle = "if (data && typeof data === 'object' && !Array.isArray(data) && data.version === 16) {";
+      // Disables exact-envelope admission entirely: clones then fall through
+      // to plain stringify and the hostile identity test must fail.
+      const needle = 'if (hasV16Version(data)) {';
       if (!source.includes(needle)) throw new Error('v16 eventData gate is missing');
       writeFileSync(path, source.replace(
         needle,
@@ -140,23 +138,69 @@ const MUTATIONS = [
   },
   {
     name: 'w1b-accept-v16-duplicate-key',
-    // Disables BOTH duplicate-key layers (strict scanner + byte-identity
-    // reserialize). With either one alive the fixture still rejects, so the
-    // mutation only "counts" when the malformed-bytes test goes green —
-    // proving last-key-wins acceptance can never slip through.
+    // Disables the byte-identity reserialize check. JSON.parse alone accepts
+    // duplicate keys last-key-wins, so the malformed-bytes test must fail.
     expected: 'malformed stored bytes fail closed',
     test: 'test/annotated-text-operated-v16.test.mjs',
     testNamePattern: 'malformed stored bytes fail closed',
     mutate(copyRoot) {
       const path = join(copyRoot, 'build/annotated-text-operated-event.mjs');
       const source = readFileSync(path, 'utf8');
-      const scannerNeedle = "if (seen.has(key)) fail('duplicate-key');";
-      if (!source.includes(scannerNeedle)) throw new Error('duplicate-key scanner check is missing');
-      let next = source.replace(scannerNeedle, "if (false && seen.has(key)) fail('duplicate-key');");
-      const reserNeedle = 'if (reserialized !== eventDataText) {';
-      if (!next.includes(reserNeedle)) throw new Error('canonical reserialize check is missing');
-      next = next.replace(reserNeedle, 'if (false && reserialized !== eventDataText) {');
+      const reserNeedle = 'if (reserialized !== raw) {';
+      if (!source.includes(reserNeedle)) throw new Error('canonical reserialize check is missing');
+      const next = source.replace(reserNeedle, 'if (false && reserialized !== raw) {');
       writeFileSync(path, next);
+    },
+  },
+  {
+    name: 'drop-v16-finalization-identity',
+    expected: 'marked frozen event data retained its identity',
+    test: 'test/now-token.test.mjs',
+    testNamePattern: 'marked frozen data retains identity',
+    mutate(copyRoot) {
+      const path = join(copyRoot, 'build/pipeline-event-core.mjs');
+      const source = readFileSync(path, 'utf8');
+      const needle = "if (value !== null && typeof value === 'object' && preservedEventDataIdentities.has(value)) return value;";
+      if (!source.includes(needle)) throw new Error('preserved event data identity check is missing');
+      writeFileSync(path, source.replace(needle, 'if (false) return value;'));
+    },
+  },
+  {
+    name: 'accept-unmarked-v16-serialization',
+    expected: 'unmarked serialization hooks and rawJSON cannot forge an admitted v16 envelope',
+    test: 'test/annotated-text-operated-v16.test.mjs',
+    testNamePattern: 'unmarked serialization hooks and rawJSON',
+    mutate(copyRoot) {
+      const path = join(copyRoot, 'build/committed-log.mjs');
+      const source = readFileSync(path, 'utf8');
+      const needle = 'if (hasV16Version(probe)) rejectV16Admission();';
+      if (!source.includes(needle)) throw new Error('serialized v16 admission guard is missing');
+      writeFileSync(path, source.replace(needle, 'if (false && hasV16Version(probe)) rejectV16Admission();'));
+    },
+  },
+  {
+    name: 'remove-v16-log-replay-guard',
+    expected: 'same identity replay rejects with zero writes',
+    test: 'test/annotated-text-operated-v16.test.mjs',
+    testNamePattern: 'same identity replay rejects',
+    mutate(copyRoot) {
+      const path = join(copyRoot, 'build/committed-log.mjs');
+      const source = readFileSync(path, 'utf8');
+      const needle = /if \(serializeV16OperatedEvent\(parsed\s*\) === canonical\) rejectV16Admission\(\);/;
+      if (!needle.test(source)) throw new Error('v16 _Log replay guard is missing');
+      writeFileSync(path, source.replace(needle, 'if (false && serializeV16OperatedEvent(parsed) === canonical) rejectV16Admission();'));
+    },
+  },
+  {
+    name: 'restore-v16-nonce-symbol',
+    expected: 'retired v16 admission capability symbol remains: v16AdmissionNonce',
+    kind: 'checker',
+    test: 'scripts/check-annotated-text-single-authority.mjs',
+    mutate(copyRoot) {
+      const path = join(copyRoot, 'src/annotated-text-operated-event.ts');
+      const source = readFileSync(path, 'utf8');
+      if (/\bv16AdmissionNonce\b/.test(source)) throw new Error('retired nonce symbol already present');
+      writeFileSync(path, `${source}\nexport function v16AdmissionNonce() { return 'forged'; }\n`);
     },
   },
   {
@@ -165,11 +209,11 @@ const MUTATIONS = [
     test: 'test/annotated-text-operated-v16.test.mjs',
     testNamePattern: 'tampered witness fields reject with zero writes',
     mutate(copyRoot) {
-      const path = join(copyRoot, 'build/entity/projection.mjs');
+      const path = join(copyRoot, 'build/annotated-text-projection.mjs');
       const source = readFileSync(path, 'utf8');
-      const needle = 'if (JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {';
+      const needle = 'JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)';
       if (!source.includes(needle)) throw new Error('before-witness equality check is missing');
-      writeFileSync(path, source.replace(needle, 'if (false && JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {'));
+      writeFileSync(path, source.replace(needle, 'false'));
     },
   },
   {
@@ -199,7 +243,7 @@ const MUTATIONS = [
     test: 'test/annotated-text-region-postimage.test.mjs',
     testNamePattern: 'forged after-digest writes nothing',
     mutate(copyRoot) {
-      const path = join(copyRoot, 'build/entity/projection.mjs');
+      const path = join(copyRoot, 'build/annotated-text-projection.mjs');
       const source = readFileSync(path, 'utf8');
       const needle = 'if (postimage.afterDigest !== canonical.afterDigest)';
       if (!source.includes(needle)) throw new Error('afterDigest verification is missing');
@@ -207,22 +251,21 @@ const MUTATIONS = [
     },
   },
   {
-    name: 'w1b-emit-v15-from-region-policy',
-    // Rewires the compiled region policy to the retired v15 constructor; the
-    // static no-v15-emitter assertion must fail with its exact message.
+    name: 'w1b-emit-legacy-from-region-policy',
+    // Rewires the compiled region policy to the legacy v14 constructor; the
+    // static v16-emitter assertion must fail with its exact message.
     expected: 'region policy must emit v16',
     test: 'test/annotated-text-operated-v16.test.mjs',
     testNamePattern: 'nothing new-emits them',
     mutate(copyRoot) {
       const path = join(copyRoot, 'build/annotated-text-region-operation.mjs');
       const source = readFileSync(path, 'utf8');
-      // The v16 constructor call now carries an admission identity argument
-      // (v16 lane in-flight); match the whole statement regardless of args.
-      const needle = /const \{ event: envelope, capability \} = constructV16RegionEvent\(plan[\s\S]*?\}\);/;
+      // Match the constructor statement regardless of its admission identity.
+      const needle = /const \{ event: envelope, eventDataText \} = constructV16RegionEvent\(plan[\s\S]*?\}\);/;
       if (!needle.test(source)) throw new Error('v16 emission call is missing');
       writeFileSync(path, source
-        .replace(needle, 'const envelope = constructV15RegionEvent(plan); void capability;')
-        .replace("import { constructV16RegionEvent } from './annotated-text-operated-event.mjs';", "import { constructV15RegionEvent } from './annotated-text-operated-event.mjs';"));
+        .replace(needle, 'const envelope = constructV14OperatedEvent(plan); void eventDataText;')
+        .replace("import { constructV16RegionEvent } from './annotated-text-operated-event.mjs';", "import { constructV14OperatedEvent } from './annotated-text-operated-event.mjs';"));
     },
   },
 {
@@ -242,42 +285,41 @@ const MUTATIONS = [
     },
   },
   {
-    name: 'restore-legacy-classifier',
-    expected: 'retired annotated history symbol remains: annotatedMove',
+    name: 'restore-v16-capability-frame',
+    expected: 'retired v16 admission capability symbol remains: v16Capability',
     kind: 'checker',
     test: 'scripts/check-annotated-text-single-authority.mjs',
     mutate(copyRoot) {
-      const path = join(copyRoot, 'src/durable-history.ts');
+      const path = join(copyRoot, 'src/pipeline-event-core.ts');
       const source = readFileSync(path, 'utf8');
-      if (/\bannotatedMove\b/.test(source)) throw new Error('retired symbol already present');
-      writeFileSync(path, `${source}\n// restored legacy classifier (mutation fixture)\nconst annotatedMove = null;\n`);
+      if (/\bv16Capability\b/.test(source)) throw new Error('retired capability frame already present');
+      writeFileSync(path, `${source}\nconst v16Capability = null;\n`);
     },
   },
   {
-    name: 'import-legacy-privacy-into-history-move',
-    expected: 'legacy annotated history privacy crossed read boundary: src/durable-history.ts',
+    name: 'escape-retired-v16-claim-table',
+    expected: 'retired v16 capability claim table escaped its reserved-name authority: src/committed-log.ts',
     kind: 'checker',
     test: 'scripts/check-annotated-text-single-authority.mjs',
     mutate(copyRoot) {
-      const path = join(copyRoot, 'src/durable-history.ts');
+      const path = join(copyRoot, 'src/committed-log.ts');
       const source = readFileSync(path, 'utf8');
-      if (/assertLegacyAnnotatedHistoryReadable/.test(source)) throw new Error('privacy import already present');
-      const needle = "export function createDurableHistoryRuntime(";
-      if (!source.includes(needle)) throw new Error('durable runtime entry is missing');
-      writeFileSync(path, source.replace(
-        needle,
-        "import { assertLegacyAnnotatedHistoryReadable } from './legacy-annotated-history-read-privacy.ts';\nexport function createDurableHistoryRuntime(",
-      ));
+      if (source.includes('_V16CapabilityClaim')) throw new Error('retired claim table already present');
+      writeFileSync(path, `${source}\nconst retiredClaimTable = '_V16CapabilityClaim';\n`);
     },
   },
 ];
 
 function copyTree(copyRoot) {
+  // Temporary copies live outside the package tree; keep ESM dependency
+  // resolution attached to this checkout's installed dependencies.
+  symlinkSync(join(root, 'node_modules'), join(copyRoot, 'node_modules'), 'dir');
   cpSync(join(root, 'build'), join(copyRoot, 'build'), { recursive: true });
   cpSync(join(root, 'public'), join(copyRoot, 'public'), { recursive: true });
   // #145 S6: copy the authored src + the single-authority checker so the
   // retire/boundary CI rules run against the mutated copy too.
   cpSync(join(root, 'src'), join(copyRoot, 'src'), { recursive: true });
+  cpSync(join(root, 'types'), join(copyRoot, 'types'), { recursive: true });
   mkdirSync(join(copyRoot, 'scripts'), { recursive: true });
   cpSync(join(root, 'scripts/check-annotated-text-single-authority.mjs'), join(copyRoot, 'scripts/check-annotated-text-single-authority.mjs'));
   if (existsSync(join(root, 'index.d.ts'))) {
@@ -286,6 +328,7 @@ function copyTree(copyRoot) {
   const tests = [
     'test/annotated-text-operated-normalization.test.mjs',
     'test/annotated-text-operated-v16.test.mjs',
+    'test/now-token.test.mjs',
     'test/annotated-text-region-postimage.test.mjs',
     'test/annotated-text-snapshot-recovery-budget.test.mjs',
     'test/annotated-text-snapshot-cycle-budget-deletion.test.mjs',

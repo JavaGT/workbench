@@ -23,7 +23,7 @@ import { fieldShapeError, isMainTableField, storedColumnsOf } from './field-stra
 import { sideTableDDL } from './side-table-strategy.mjs';
 import { actionReceiptHistoryIndexDDL } from './committed-log.mjs';
 import { quoteIdent, defineSqliteSchema } from './sqlite-schema.mjs';
-import { frameworkDdlDeclarations, FRAMEWORK_CURSOR_SCHEMA_SPEC } from './framework-table-names.mjs';
+import { frameworkDdlDeclarations, FRAMEWORK_CURSOR_SCHEMA_SPEC, RETIRED_FRAMEWORK_TABLE_NAMES } from './framework-table-names.mjs';
 import { annotatedTextDDL, annotatedTextAuthoringStreamDDL } from './annotated-text-field.mjs';
 
 function assertIdentifier(name        , label        )       {
@@ -371,6 +371,17 @@ export function generateFrameworkDDL()           {
 }
 
 export function executeFrameworkDDL(db          )       {
+  // Retired framework tables are removed on every boot, before the exact
+  // physical census. An old binary may recreate one after a downgrade, so this
+  // is an idempotent existence-checked cleanup rather than a versioned
+  // migration or a canonical DDL declaration.
+  for (const table of RETIRED_FRAMEWORK_TABLE_NAMES) {
+    const exists = db.prepare(
+      "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ? COLLATE NOCASE",
+    ).get(table);
+    if (exists != null) db.exec(`DROP TABLE ${quoteIdent(table)}`);
+  }
+
   // The receipt-history read index (#124) references _ActionReceipt.historyOrder.
   // Fresh databases receive historyOrder from actionReceiptTableDDL() so the
   // index is created immediately; legacy databases without historyOrder receive

@@ -56,6 +56,16 @@ export function eventWithParsedHandle(event: PipelineEvent): PipelineEvent {
 
 export const NOW = Symbol('workbench.now');
 
+// Frozen event data marked by its owning constructor must survive finalization
+// by identity. The marker is private to this module; unmarked data keeps the
+// ordinary deep-copy/NOW-resolution behavior below.
+const preservedEventDataIdentities = new WeakSet<object>();
+
+export function preserveEventDataIdentity<T extends object>(value: T): T {
+  if (Object.isFrozen(value)) preservedEventDataIdentities.add(value);
+  return value;
+}
+
 export const CURSOR_UPSERT_SQL =
   'INSERT INTO _Cursor (scope, lastSeq) VALUES (?, ?) ON CONFLICT(scope) DO UPDATE SET lastSeq = ?';
 
@@ -67,6 +77,7 @@ export const CURSOR_UPSERT_SQL =
 // lose the value).
 function resolveNowTokens(value: unknown, now: string): unknown {
   if (value === NOW) return now;
+  if (value !== null && typeof value === 'object' && preservedEventDataIdentities.has(value)) return value;
   if (Array.isArray(value)) return value.map((v) => resolveNowTokens(v, now));
   if (isPlainObject(value)) {
     const source = value as Record<string, unknown>;
@@ -281,11 +292,10 @@ export async function runPreProjectionAdmission(
 
 export function finalizeEvents(
   events: PipelineEvent[],
-  { now, actionId, nextSeq, preserveV16Capability }: {
+  { now, actionId, nextSeq }: {
     now: string;
     actionId: string;
     nextSeq: (scope: string) => number;
-    preserveV16Capability: boolean;
   },
 ): Array<PipelineEvent & { seq: number; actionId: string; committedAt: string }> {
   const finalizedEvents: Array<PipelineEvent & { seq: number; actionId: string; committedAt: string }> = [];
@@ -300,7 +310,6 @@ export function finalizeEvents(
       seq,
       actionId,
       committedAt: now,
-      ...(preserveV16Capability && withHandle.v16Capability !== undefined ? { v16Capability: withHandle.v16Capability } : {}),
     };
     finalizedEvents.push(eventWithHandle(ev, withHandle.handle));
   }

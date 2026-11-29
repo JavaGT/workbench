@@ -73,7 +73,6 @@ import { privateFactFromReceipt, parseCompoundApplicationTransition,            
 
 
 
-
 function noop(code                            , reason        )                           {
   return Object.freeze({ outcome: 'noop', code, reason });
 }
@@ -412,7 +411,6 @@ export function planRegionCompensation({
       plan,
       event: built.event,
       eventDataText: built.eventDataText,
-      capability: built.capability,
       contribution: plan.contribution,
     });
   } catch (error) {

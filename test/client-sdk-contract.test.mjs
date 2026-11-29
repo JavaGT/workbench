@@ -322,6 +322,27 @@ test('generated client decideReplay/normalizeSeqSpan behave identically to build
   }
 });
 
+test('generated replay grammar survives reentrant numeric coercion', () => {
+  const reentrantSpan = [
+    {
+      valueOf() {
+        browserDecideReplay(0, [1, 1]);
+        return 2;
+      },
+    },
+    4,
+  ];
+  assert.deepEqual(browserDecideReplay(1, reentrantSpan), { kind: 'next', cursor: 4 });
+
+  const reentrantScalar = {
+    valueOf() {
+      browserNormalizeSeqSpan([9, 9]);
+      return 3;
+    },
+  };
+  assert.deepEqual(browserDecideReplay(2, reentrantScalar), { kind: 'next', cursor: 3 });
+});
+
 // --- Reactive surface contract (Wave 3) -------------------------------------
 //
 // The fine-grained LiveList/LiveStore surface and the framework-agnostic

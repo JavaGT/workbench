@@ -1,5 +1,5 @@
 // Seq cursor + Replay decision — pure duplicate / next / gap verdict from
-// comparing an incoming seq span to a Seq cursor (CONTEXT.md / ADR program #4).
+// comparing an incoming seq span to a Seq cursor (CONTEXT.md).
 //
 // Both createClient (server/test path) and LiveList (browser SDK) call this.
 // Folds stay separate; only the decision is shared.

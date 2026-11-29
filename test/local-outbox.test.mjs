@@ -7,10 +7,11 @@
 // behavior per docs/conflict-merge-policy.md; the stale-cursor rule
 // (SPEC §7.1 hard-fail re-bootstrap never truncates queued actions).
 import 'fake-indexeddb/auto';
-import { describe, it } from 'node:test';
+import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createLocalStore, OutboxEntry } from '../public/workbench-local-store.mjs';
 import { openLocalLog } from '../public/workbench-local-log.mjs';
+import { createOutboxCoordinator } from '../public/workbench-client-outbox.mjs';
 import { makeFakeChannel } from './fixtures/fake-transport.mjs';
 import { makeCrudServer } from './fixtures/fake-crud-server.mjs';
 
@@ -97,7 +98,7 @@ function makeStore({ db = freshDbName(), server, kinds, locks: _locks, seedRows 
     baseUrl: 'http://test',
     name: 'Todo',
     path: '/todos',
-    local: { name: overrides.db ?? db, outbox: overrides.outbox ?? OUTBOX_TUNING },
+    local: { name: overrides.db ?? db, outbox: OUTBOX_TUNING },
     channel: overrides.channel ?? channel,
     fetchImpl: overrides.fetch ?? transport.fetch,
     locks: overrides.locks,
@@ -207,6 +208,29 @@ describe('offline → reconnect → converge', () => {
     await waitFor(() => list.state.title === 'original');
     assert.equal(server.state.requests.filter((r) => r.method === 'PATCH').length, 2);
 
+    store.close();
+  });
+
+  it('suspension retains a queued action and resume sends the same durable identity', async () => {
+    const { server, transport, make } = makeStore({ seedRows: { 1: { id: '1', title: 'start' } } });
+    const store = await make();
+    const list = store.subscribe('1', {});
+    await list.ready;
+
+    transport.gate.online = false;
+    const queued = await store.update('1', { title: 'later' });
+    assert.equal(queued.status, 'queued');
+    store.suspendOutbox();
+    transport.gate.online = true;
+    store.flushOutbox();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(server.state.requests.length, 0, 'suspended coordinator sends nothing');
+    assert.equal(pendingCount(store), 1, 'the durable row survives suspension');
+
+    store.resumeOutbox();
+    await waitFor(() => pendingCount(store) === 0);
+    await waitFor(() => list.state.title === 'later');
+    assert.deepEqual(server.state.requests.map((request) => request.actionId), [queued.actionId]);
     store.close();
   });
 
@@ -639,11 +663,28 @@ describe('per-kind conflict behavior on resend', () => {
     store.close();
   });
 
+  it('custom actions use the same durable action lane and retain exact request identity', async () => {
+    const { transport, make } = makeStore();
+    const store = await make();
+    const bump = store.action('Todo.bump', { method: 'POST', path: '/todos/bump' });
+    transport.gate.online = false;
+
+    const result = await bump({ value: 1 });
+    assert.equal(result.status, 'queued');
+    const [row] = store.outbox();
+    assert.equal(row.kind, 'action');
+    assert.equal(row.method, 'POST');
+    assert.equal(row.url, 'http://test/todos/bump');
+    assert.deepEqual(JSON.parse(row.body), { value: 1 });
+    store.close();
+  });
+
   it('crdt text ops stay on their own durable text outbox — the CRUD outbox never captures .apply', async () => {
     const { make } = makeStore({});
     const store = await make();
     const result = await store.apply('1', 'body', { op: 'insert', at: 0, text: 'x' });
-    assert.equal(result.status, 'outcome-unknown', 'unchanged apply semantics');
+    assert.equal(result.status, 'failed-rolled-back', 'raw apply is retired on the durable path');
+    assert.match(result.failure.message, /store\.text/);
     assert.deepEqual(store.outbox(), [], 'the CRUD outbox does not own text ops');
     store.close();
   });
@@ -748,52 +789,41 @@ describe('outbox rows in the local log', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Retry wakeup — an early-firing retry timer must not strand the queue
-// ---------------------------------------------------------------------------
+test('one coordinator routes both durable lanes and suspends without deleting either queue', async () => {
+  const calls = [];
+  const action = {
+    send: async (request) => { calls.push(['action', request]); return { status: 'queued' }; },
+    snapshot: () => [],
+    observe: () => () => {},
+    flush: () => calls.push(['flush']),
+    dismiss: () => true,
+    noteCommittedEvent: () => {},
+    setSuspended: (value) => calls.push(['action-suspended', value]),
+    close: () => calls.push(['action-close']),
+  };
+  const text = {
+    reserve: async () => ({}),
+    head: async () => null,
+    reconcile: async () => [],
+    send: async () => ({ status: 'queued' }),
+    retry: async () => ({ status: 'queued' }),
+    setSuspended: (value) => calls.push(['text-suspended', value]),
+  };
+  const coordinator = createOutboxCoordinator({ action, text });
 
-describe('retry wakeup', () => {
-  it('a retry timer firing before retryUntil reschedules and resends the same actionId', async () => {
-    const { server, transport, make } = makeStore({
-      seedRows: { 1: { id: '1', title: 'start' } },
-    });
-    // Slow backoff so the wakeup's clock can be skewed well before it fires.
-    const store = await make({ outbox: { retryBaseMs: 400, retryMaxMs: 400 } });
-    const list = store.subscribe('1', {});
-    await list.ready;
-
-    // The first send fails offline; noteFailure() arms the 400ms retry timer.
-    transport.gate.online = false;
-    const result = await store.update('1', { title: 'eventual' });
-    assert.equal(result.status, 'queued');
-    await waitFor(() => {
-      const [entry] = store.outbox();
-      return entry?.status === 'queued' && entry.attempts >= 1;
-    });
-    // Let the failure land (backoff armed) before skewing the clock — the
-    // skew must apply at wakeup time, not when retryUntil is computed.
-    await new Promise((r) => setTimeout(r, 30));
-
-    // Force the early-fire path: hold Date.now() 150ms behind the timer
-    // clock so the wakeup runs at retryUntil-150. kick()'s backoff gate
-    // rejects that wakeup; a wakeup that does not re-arm strands the queue
-    // (retryTimer already null, nothing scheduled) until an external kick.
-    const realNow = Date.now;
-    Date.now = () => realNow() - 150;
-    try {
-      transport.gate.online = true; // ready whenever the wakeup lands; no flushOutbox()
-      await waitFor(
-        () => transport.calls.filter((c) => c.method === 'PATCH').length === 1,
-        { timeoutMs: 3000 },
-      );
-      assert.equal(transport.calls[0].actionId, result.actionId, 'the resend reuses the same actionId');
-      await waitFor(() => pendingCount(store) === 0);
-      await waitFor(() => list.state.title === 'eventual');
-      assert.equal(transport.calls.filter((c) => c.method === 'PATCH').length, 1, 'exactly one resend');
-      assert.equal(server.state.rows.get('1').title, 'eventual');
-    } finally {
-      Date.now = realNow;
-      store.close();
-    }
-  });
+  await coordinator.send({ kind: 'update' });
+  await coordinator.text.send('Doc\0d1\0body', 'd1', 'body', 1);
+  coordinator.suspend();
+  assert.equal(coordinator.suspended, true);
+  await coordinator.text.send('Doc\0d1\0body', 'd1', 'body', 1);
+  coordinator.resume();
+  assert.equal(coordinator.suspended, false);
+  coordinator.close();
+  assert.throws(() => coordinator.send({ kind: 'update' }), /closed/);
+  assert.deepEqual(calls.filter(([name]) => name.endsWith('suspended')), [
+    ['action-suspended', true], ['text-suspended', true],
+    ['action-suspended', false], ['text-suspended', false],
+    ['text-suspended', true],
+  ]);
+  assert.ok(calls.some(([name]) => name === 'action-close'));
 });

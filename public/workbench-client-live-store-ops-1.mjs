@@ -7,7 +7,9 @@ import { LiveList } from './workbench-client-live-list.mjs';
 export function install0(S) {
 S._reserveTextOperation = async function _reserveTextOperation(id, field, generate)  {
     const document = `${S.name}\0${id}\0${field}`;
-    const reservation = await S.resolvedReplicaState.reserve(document, generate);
+    const reservation = S.resolvedOutbox
+      ? await S.resolvedOutbox.text.reserve(document, generate)
+      : await S.resolvedReplicaState.reserve(document, generate);
     if (!reservation?.operation || !reservation.actionId || !Number.isSafeInteger(reservation.counter)) {
       throw new Error('durable replica state must persist text operation outbox records');
     }
@@ -26,6 +28,7 @@ S._textResult = function _textResult(status, record, extra = {})  {
     return { ok: status === 'committed', status, opId: record.actionId, actionId: record.actionId, ...extra };
   };
 S._sendTextHead = async function _sendTextHead(document, id, field, expectedCounter)  {
+    if (S.resolvedOutbox) return S.resolvedOutbox.text.send(document, id, field, expectedCounter);
     const record = await S.resolvedReplicaState.head(document);
     if (!record) return { ok: false, status: 'failed-rolled-back', opId: null, failure: clientFailure('not-found', 'text outbox is empty') };
     if (record.status === 'blocked') return S._textResult('blocked', record, { failure: record.failure });
@@ -156,7 +159,9 @@ S._subscribeLiveList = function _subscribeLiveList(id, options = {})  {
         const document = `${entity}\0${reducerId}\0${field}`;
         const lamport = Math.max(0, ...Object.values(state.elements).map((element) => element.lamport));
         return S._serializeTextAllocation(document, async () => {
-          const outbox = await S.resolvedReplicaState.reconcile(document, { epoch, frontier: state.frontier, lamport });
+          const outbox = S.resolvedOutbox
+            ? await S.resolvedOutbox.text.reconcile(document, { epoch, frontier: state.frontier, lamport })
+            : await S.resolvedReplicaState.reconcile(document, { epoch, frontier: state.frontier, lamport });
           let draft = state;
           for (const record of outbox.sort((left, right) => left.counter - right.counter)) {
             draft = applyTextOp(draft, record.operation);

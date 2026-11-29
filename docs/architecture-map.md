@@ -73,6 +73,10 @@ Post-commit → re-auth → wire → client Replay decision → fold.
 | `websocket.mjs` | Framing |
 | `field-delta.mjs` / `field-pace.mjs` | Delta + pace |
 | `replay-decision.mjs` | Pure dup/next/gap (also embedded in client) |
+| `public/workbench-client-delivery.mjs` | One client recovery/fold session; snapshot, catch-up, replay, receipt fences and revocation |
+| `public/workbench-client-outbox.mjs` | One logical mutation coordinator over the two existing durable lanes; owns no third queue |
+| `public/workbench-local-outbox.mjs` | Action/CRUD lane over local-log rows; Web Locks elect one sender, per-scope chains preserve order |
+| `public/workbench-client-text-outbox.mjs` | CRDT-text lane over replica reservations; transactional counters serialize tabs without a text leader |
 | `projected-async.mjs` / `durable-effects.mjs` / `email-seam.mjs` | Other post-commit consumers |
 | `blob-lifecycle.mjs` (finalize consumer) | Post-commit blob rename |
 | `schedule.mjs` (`startClockTriggers`) | Time → dispatch (feeds commit) |

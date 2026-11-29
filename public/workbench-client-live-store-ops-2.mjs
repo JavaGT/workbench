@@ -138,6 +138,8 @@ S.dispatch = async function dispatch(type, payload)  {
       };
     }
 
+    if (S.resolvedOutbox && sender.actionId) entry.actionId = sender.actionId;
+
     let first;
     try {
       first = await sender.settlement;
@@ -205,7 +207,7 @@ S.dispatch = async function dispatch(type, payload)  {
     // 'queued' — the placeholder stays visible while the durable entry waits
     // for completion. The terminal outcome still confirms or rolls the
     // placeholder back through this one overlay entry (one apply path).
-    void sender.completion.then((final) => {
+    if (!S.resolvedOutbox) void sender.completion.then((final) => {
       if (S._closed) return;
       if (final.status === 'committed' && entry.status === 'pending') {
         entry.status = 'confirmed';
@@ -385,6 +387,7 @@ S.close = function close()  {
     for (const list of S._listCache.values()) {
       list.close().catch(() => {});
     }
+    S._outboxUnsubscribe?.();
     S.resolvedChannel.close();
     S.resolvedOutbox?.close();
 
@@ -409,4 +412,7 @@ S._overlay = new Map();
 S._renderCallbacks = new Set();
 S._changeCallbacks = new Set();
 S._statusCallbacks = new Set();
+S._outboxUnsubscribe = S.resolvedOutbox
+  ? S.resolvedOutbox.observe((rows) => S._applyOutboxProjection(rows))
+  : null;
 }

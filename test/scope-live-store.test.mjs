@@ -136,6 +136,19 @@ describe('ScopeLiveStore', () => {
     store.close();
   });
 
+  it('discards a failed operation from the compatibility facade', async () => {
+    const { store } = setup({ sendAction: async () => ({ ok: false, failure: { message: 'denied' } }) });
+    await store.ready;
+    const result = await store.dispatch('Value.add', { value: 'no' });
+
+    assert.equal(result.status, 'failed-rolled-back');
+    assert.equal(store.failedCount(), 1);
+    store.discardFailed(result.opId);
+    assert.equal(store.failedCount(), 0);
+    assert.deepEqual(store.operations(), []);
+    store.close();
+  });
+
   it('labels a sendAction transport throw outcome-unknown and retains the failed operation', async () => {
     const { store } = setup({ sendAction: async () => { throw new Error('network down'); } });
     await store.ready;

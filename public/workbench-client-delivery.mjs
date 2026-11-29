@@ -6,6 +6,11 @@ import { install2 } from './workbench-client-delivery-ops-3.mjs';
 import { install3 } from './workbench-client-delivery-ops-4.mjs';
 import { install4 } from './workbench-client-delivery-ops-5.mjs';
 
+// Package-internal adapter seam. The public session interface stays small;
+// compatibility facades can mark an uncertain operation failed without
+// re-implementing delivery, and discard it only after the caller chooses to.
+export const LIVE_DELIVERY_INTERNALS = Symbol('workbench.liveDeliveryInternals');
+
 export function createLiveDeliverySession({
   bootstrap,
   subscribe,
@@ -64,6 +69,11 @@ return {
     batch: S.batch,
     retry: S.retry,
     reconnect: S.reconnect,
+    [LIVE_DELIVERY_INTERNALS]: Object.freeze({
+      fail: (opId, error) => S.failOperation(opId, error),
+      discard: (opId) => S.discardOperation(opId),
+      deliverNow: (envelopes, generation) => S.deliverNow(envelopes, generation),
+    }),
     operations() {
       return [...S.operations.values()].map((operation) => Object.freeze({
         opId: operation.opId,

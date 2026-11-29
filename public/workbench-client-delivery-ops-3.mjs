@@ -290,8 +290,14 @@ S.receive = async function receive(envelopes, generation)  {
         if (S.closed || S.status === 'revoked' || generation !== S.connectionGeneration) return;
         const replayed = S.applyAuthoritative(envelope);
         if (replayed.status === 'gap') {
-          if (!S.closed && S.status !== 'revoked') S.becomeUnavailable();
-          throw new Error('delivery remains gapped after catch-up');
+          const recovery = S.requestSnapshotRecovery(undefined, !S.hasUnknownTransmission(), true);
+          if (!S.hasUnknownTransmission()) await recovery;
+          if (S.closed || S.status === 'revoked' || generation !== S.connectionGeneration) return;
+          const afterSnapshot = S.applyAuthoritative(envelope);
+          if (afterSnapshot.status === 'gap') {
+            if (!S.closed && S.status !== 'revoked') S.becomeUnavailable();
+            throw new Error('delivery remains gapped after catch-up');
+          }
         }
       }
     }
@@ -303,6 +309,16 @@ S.deliver = function deliver(envelopes, generation)  {
     const attempt = S.deliveryChain.catch(() => {}).then(() => S.receive(envelopes, generation));
     S.deliveryChain = attempt.catch(() => {});
     return attempt;
+  };
+S.deliverNow = function deliverNow(envelopes, generation)  {
+    if (S.closed || S.status === 'revoked' || S.status === 'unavailable' || generation !== S.connectionGeneration) {
+      return Promise.resolve();
+    }
+    if (Array.isArray(envelopes) && envelopes.length === 1 && envelopes[0]?.type === 'event') {
+      const applied = S.applyAuthoritative(envelopes[0]);
+      if (applied.status !== 'gap' && applied.status !== 'resync') return Promise.resolve();
+    }
+    return S.deliver(envelopes, generation);
   };
 S.recoverReceiptSnapshot = function recoverReceiptSnapshot(operation)  {
     S.requestSnapshotRecovery(operation.confirmedThrough, false, false, { fromReceipt: true });
@@ -325,6 +341,7 @@ S.connect = async function connect()  {
     const generation = S.beginConnectionGeneration();
     const nextSubscription = await S.subscribe({
       after: S.cursor,
+      generation,
       deliver: (envelopes) => {
         if (S.closed || S.status === 'revoked' || generation !== S.connectionGeneration) return;
         return S.deliver(envelopes, generation);

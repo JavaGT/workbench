@@ -341,6 +341,23 @@ S.retry = async function retry(opId)  {
     operation.deliveryError = null;
     return operation.batch ? S.submitBatch(operation) : S.submitAction(operation);
   };
+S.failOperation = function failOperation(opId, error)  {
+    const operation = S.operations.get(opId);
+    if (!operation || operation.status !== 'pending') return false;
+    operation.status = 'failed';
+    operation.error = normalizeFailure(error);
+    operation.deliveryError = null;
+    S.publish();
+    return true;
+  };
+S.discardOperation = function discardOperation(opId)  {
+    const operation = S.operations.get(opId);
+    if (!operation || operation.status !== 'failed') return false;
+    S.operations.delete(opId);
+    S.settleOperation(operation, { status: 'failed', error: operation.error });
+    S.publish();
+    return true;
+  };
 if (typeof S.bootstrap !== 'function') throw new TypeError('bootstrap is required');
 if (typeof S.subscribe !== 'function') throw new TypeError('subscribe is required');
 if (typeof S.validateSnapshot !== 'function') throw new TypeError('validateSnapshot is required');

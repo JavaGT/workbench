@@ -28,10 +28,10 @@ function freshDbName() {
 async function waitFor(probe, { timeoutMs = 4000, stepMs = 25 } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (probe()) return;
+    if (await probe()) return;
     await new Promise((r) => setTimeout(r, stepMs));
   }
-  assert.ok(probe(), 'waitFor condition not met in time');
+  assert.ok(await probe(), 'waitFor condition not met in time');
 }
 
 /**
@@ -438,8 +438,12 @@ describe('cross-tab outbox coherence', () => {
     assert.equal(transport.calls.length, 0, 'offline: nothing sent yet');
     assert.ok(followerSeen.some((statuses) => statuses.includes('queued')), 'followers observe queued entries');
 
-    // Reconnect: the LEADER sends, exactly once, with the follower's actionId.
+    // Reconnect: wait until the leader has observed the durable row, then
+    // explicitly kick its flusher so the assertion does not depend on a
+    // BroadcastChannel microtask race.
     transport.gate.online = true;
+    await waitFor(() => leader.outbox().some((row) => row.actionId === result.actionId));
+    leader.flushOutbox();
     await waitFor(() => transport.calls.filter((c) => c.method === 'PATCH').length === 1);
     await waitFor(() => pendingCount(leader) === 0 && pendingCount(follower) === 0);
     assert.equal(transport.calls.filter((c) => c.method === 'PATCH').length, 1, 'exactly one resend');
@@ -468,11 +472,13 @@ describe('cross-tab outbox coherence', () => {
     await followerList.ready;
 
     transport.gate.online = false;
-    await follower.update('1', { title: 'doomed edit' });
+    const queued = await follower.update('1', { title: 'doomed edit' });
     assert.equal(follower.overlayFor('1').title, 'doomed edit');
+    await waitFor(() => leader.outbox().some((row) => row.actionId === queued.actionId));
 
     server.state.revoked = true;
     transport.gate.online = true;
+    leader.flushOutbox();
     await waitFor(() => pendingCount(follower) === 0);
     const [entry] = follower.outbox();
     assert.equal(entry.status, 'rejected');

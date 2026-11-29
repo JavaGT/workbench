@@ -76,7 +76,7 @@ return {
       deliverTerminal: (envelope, generation) => S.deliverTerminal(envelope, generation),
       configureRecovery: (policy) => S.configureRecovery(policy),
       noteServerSeen: (seq) => S.noteServerSeenFloor(seq),
-      recoverCatchup: () => S.recover('catchup'),
+      requestCatchupRecovery: () => S.requestCatchupRecovery(),
       whenSettled: () => S.whenSettled(),
     }),
     operations() {

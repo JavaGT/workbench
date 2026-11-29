@@ -250,7 +250,9 @@ S.text = function text(id, field)  {
         S._textDraftStates.set(document, applyTextOp(state, reservation.record.operation));
         return reservation;
       });
-      return S._serializeTextSend(document, () => S._sendTextHead(document, id, field, record.counter));
+      return S.resolvedOutbox
+        ? S._sendTextHead(document, id, field, record.counter)
+        : S._serializeTextSend(document, () => S._sendTextHead(document, id, field, record.counter));
     };
     return {
       insert: ({ at, text: inserted }) => generate(({ state, ...identity }) => insertText(state, identity, at, inserted)),
@@ -300,7 +302,7 @@ S.action = function action(actionType, { method, path: actionPath })  {
             method: route.method,
             url: `${S.baseUrl}${route.path}`,
             body: serialized,
-            targetScope: `action:${actionType}`,
+            targetScope: body?.id != null ? `${S.name}:${body.id}` : `action:${actionType}`,
           });
         } catch (error) {
           return { ok: false, status: 'failed-rolled-back', opId, failure: clientFailure('invalid-input', error?.message ?? String(error)) };

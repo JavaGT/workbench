@@ -179,6 +179,14 @@ export function createOutbox({ log, broadcast, options = {} }) {
     try { rows = await log.outboxEntries(0); } catch { rows = []; }
     const seen = new Set();
     for (const row of rows) {
+      // A leader can crash after broadcasting a committed row but before
+      // deleting it. Terminal committed rows are already represented by the
+      // committed log event, so reload must sweep them instead of retaining
+      // an orphan forever.
+      if (row.status === 'committed') {
+        try { await log.outboxDelete(row.id); } catch { /* best-effort sweep */ }
+        continue;
+      }
       seen.add(row.id);
       const existing = entries.get(row.id);
       if (existing) Object.assign(existing, row);

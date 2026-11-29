@@ -75,6 +75,7 @@ return {
       deliverNow: (envelopes, generation) => S.deliverNow(envelopes, generation),
       deliverTerminal: (envelope, generation) => S.deliverTerminal(envelope, generation),
       configureRecovery: (policy) => S.configureRecovery(policy),
+      recoverCatchup: () => S.recover('catchup'),
       whenSettled: () => S.whenSettled(),
     }),
     operations() {

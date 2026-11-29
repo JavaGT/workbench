@@ -139,7 +139,7 @@ const LiveListMethods = {
   },
   _onCheckpoint(currentSeq) {
     if (this._closed || !this._ready || currentSeq <= this.cursor) return;
-    void this._session.reconnect().then(() => this._finishDelivery()).catch(() => this._syncStatus());
+    void this._internals.recoverCatchup().then(() => this._finishDelivery()).catch(() => this._syncStatus());
   },
   _onLiveResync(control) {
     if (this._closed || !this._internals

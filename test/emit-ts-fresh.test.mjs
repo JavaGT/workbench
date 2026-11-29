@@ -62,11 +62,13 @@ test('build/ and public/ are current against src/ (exact image)', async () => {
     );
   }
 
-  // Every generated public/ leaf (including workbench-annotated-text-continuous.mjs)
-  // must match the fresh emit byte-for-byte, so stale drift in public/ fails too.
-  // public/ also holds hand-maintained modules, so this asserts the generated
-  // set is present and current, not that it is the whole directory.
+  // Every generated public/ leaf and generated fragment (including the replay
+  // grammar embedded in workbench-client-core.mjs) must match the fresh emit
+  // byte-for-byte, so stale drift in public/ fails too. public/ also holds
+  // hand-maintained modules, so this asserts the generated set is present and
+  // current, not that it is the whole directory.
   assert.ok(expectedPublic.size > 0, 'expected at least one generated public/ module');
+  assert.ok(expectedPublic.has('workbench-client-core.mjs'), 'client core replay grammar must be freshness-checked');
   for (const [rel, want] of expectedPublic) {
     assert.equal(
       readFileSync(join(publicRoot, rel), 'utf8'),

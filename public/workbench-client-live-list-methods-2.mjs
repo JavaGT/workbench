@@ -57,10 +57,12 @@ _applyCrud(verb, event, delta) {
       case 'removed':
         this._state = null;
         this._removed = true;
+        this._ordered = {};
+        this._textStates = {};
+        this._dirtyTextFields.clear();
+        this._textReducerReady = Promise.resolve();
         this._emitChange('remove', { id: event.data?.id ?? this._id });
         this._setStatus('removed');
-        // Nothing may resurrect a field onto a removed row's null state.
-        this._dirtyTextFields.clear();
         break;
     }
   },

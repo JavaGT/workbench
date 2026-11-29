@@ -1,6 +1,6 @@
 // workbench-client-delivery-ops-3.mjs — browser SDK slice. The public surface is re-exported by
 // ./workbench-client.mjs; this module is loaded by the browser over HTTP.
-import { ClientClosedError, SNAPSHOT_PATCH_CAPABILITY, coversConfirmation } from './workbench-client-core.mjs';
+import { ClientClosedError, SNAPSHOT_PATCH_CAPABILITY, coversConfirmation, decideReplay } from './workbench-client-core.mjs';
 
 export function install2(S) {
 S.settleSnapshotConfirmations = function settleSnapshotConfirmations(receiptGenerationAtStart)  {
@@ -60,6 +60,7 @@ S.applyCatchup = async function applyCatchup(result)  {
         : S.applyAuthoritative(envelope);
       if (envelope.type === 'snapshot-patch') previousPatch = envelope;
       if (applied.status === 'resync') return false;
+      if (applied.status === 'fold-error') return 'fold-error';
       if (S.closed || S.status === 'revoked') return true;
       if (applied.status === 'gap') throw new Error('catch-up recipient envelopes are not contiguous');
     }
@@ -71,6 +72,8 @@ S.applyCatchup = async function applyCatchup(result)  {
   };
 S.recover = async function recover(mode, snapshotCursorFloor, retryAttempt = 0)  {
     if (S.closed) return;
+    if (retryAttempt >= S.recoveryAttemptLimit) throw new Error('recovery attempt budget exhausted');
+    S.clearStale();
     S.onRecoveryStart?.();
     S.startRecoveryWarning();
     const generation = ++S.recoveryGeneration;
@@ -118,9 +121,10 @@ S.recover = async function recover(mode, snapshotCursorFloor, retryAttempt = 0) 
       // a host reading `session.recoveryReason` can now name the cause. A bare
       // retry must not erase a more specific reason already observed.
       if (S.LIVE_RETRY_REASONS.has(result.reason)) S.recoveryReason = result.reason;
+      try { S.onRecoveryRetry?.({ mode, attempt: retryAttempt }); } catch { /* isolate consumers */ }
       if (!(await S.waitForRecoveryRetry(retryAttempt)) || S.closed || S.status === 'revoked' || generation !== S.recoveryGeneration) return;
       if (mode === 'snapshot' && S.snapshotRecoveryCycle?.connectionGeneration !== S.connectionGeneration) return;
-      return recover('snapshot', snapshotCursorFloor, retryAttempt + 1);
+      return recover(mode, mode === 'catchup' ? undefined : snapshotCursorFloor, retryAttempt + 1);
     }
     if (result.kind === 'snapshot') {
       S.assertCursor(result.cursor, 'snapshot cursor');
@@ -140,6 +144,10 @@ S.recover = async function recover(mode, snapshotCursorFloor, retryAttempt = 0) 
       S.baseSnapshot = nextSnapshot;
       S.cursor = result.cursor;
       S.snapshotGeneration += 1;
+      if (S.deliveryOverflow) {
+        S.deliveryOverflow = false;
+        try { S.onBufferOverflow?.(false); } catch { /* isolate consumers */ }
+      }
       S.lastSnapshotInstalledFromReceipt = Boolean(mode === 'snapshot' && S.snapshotRecoveryCycle?.fromReceipt);
       S.settleSnapshotConfirmations(receiptGenerationAtStart);
       // Exactly ONE publish per settled recovery, with the final status already
@@ -164,7 +172,15 @@ S.recover = async function recover(mode, snapshotCursorFloor, retryAttempt = 0) 
       return;
     }
     if (result.kind === 'catchup' && mode === 'catchup') {
-      if (!(await S.applyCatchup(result))) return recover('snapshot');
+      const catchup = await S.applyCatchup(result);
+      if (catchup !== true) {
+        if (catchup === 'fold-error' && S.retryCatchupOnFoldError && retryAttempt + 1 < S.recoveryAttemptLimit) {
+          try { S.onRecoveryRetry?.({ mode, attempt: retryAttempt }); } catch { /* isolate consumers */ }
+          if (!(await S.waitForRecoveryRetry(retryAttempt)) || S.closed || S.status === 'revoked' || generation !== S.recoveryGeneration) return;
+          return recover('catchup', undefined, retryAttempt + 1);
+        }
+        return recover('snapshot');
+      }
       if (S.closed || S.status === 'revoked' || generation !== S.recoveryGeneration) return;
       S.lastSnapshotInstalledFromReceipt = false;
       S.finishRecoveryWarning();
@@ -275,38 +291,46 @@ S.receive = async function receive(envelopes, generation)  {
       // mutations; they are ignored, not thrown.
       if (envelope.type === 'notification') continue;
       const applied = S.applyAuthoritative(envelope);
-      if (applied.status === 'resync') {
+      if (applied.status === 'resync' || applied.status === 'fold-error') {
+        const floor = S.deliveryFloor([envelope]);
         const recovery = S.requestSnapshotRecovery(undefined, !S.hasUnknownTransmission(), true);
         if (!S.hasUnknownTransmission()) await recovery;
+        if (S.closed || S.status === 'revoked' || generation !== S.connectionGeneration) return;
+        if (applied.status === 'fold-error' && floor != null && S.cursorAnchor(S.cursor) < floor) {
+          if (!S.closed && S.status !== 'revoked') S.markStale();
+          throw new Error('event remains unfoldable after snapshot recovery');
+        }
         continue;
       }
       if (applied.status === 'gap') {
-        try {
-          await S.recover('catchup');
-        } catch (error) {
-          if (!S.closed && S.status !== 'revoked') S.becomeUnavailable();
-          throw error;
-        }
-        if (S.closed || S.status === 'revoked' || generation !== S.connectionGeneration) return;
-        const replayed = S.applyAuthoritative(envelope);
-        if (replayed.status === 'gap') {
-          const recovery = S.requestSnapshotRecovery(undefined, !S.hasUnknownTransmission(), true);
-          if (!S.hasUnknownTransmission()) await recovery;
-          if (S.closed || S.status === 'revoked' || generation !== S.connectionGeneration) return;
-          const afterSnapshot = S.applyAuthoritative(envelope);
-          if (afterSnapshot.status === 'gap') {
-            if (!S.closed && S.status !== 'revoked') S.becomeUnavailable();
-            throw new Error('delivery remains gapped after catch-up');
-          }
-        }
+        await S.recoverGap(envelope, generation);
       }
     }
     await flushPatchRun();
     if (recoveryWait && !S.hasUnknownTransmission()) await recoveryWait;
   };
 S.deliver = function deliver(envelopes, generation)  {
-    // A later, transport-triggered recovery can proceed after a failed batch.
-    const attempt = S.deliveryChain.catch(() => {}).then(() => S.receive(envelopes, generation));
+    if (S.closed || S.status === 'revoked' || generation !== S.connectionGeneration) return Promise.resolve();
+    if (S.deliveryOverflow) {
+      if (S.snapshotRecoveryRunning) S.requestSnapshotRecovery(S.deliveryFloor(envelopes), false, true);
+      return Promise.resolve();
+    }
+    if (S.queuedDeliveries >= S.maxBufferedEvents) {
+      S.deliveryOverflow = true;
+      S.deliveryOverflowGeneration += 1;
+      S.queuedDeliveries = 0;
+      try { S.onBufferOverflow?.(true); } catch { /* isolate consumers */ }
+      return S.requestSnapshotRecovery(S.deliveryFloor(envelopes), !S.hasUnknownTransmission(), false).catch(() => {});
+    }
+    const overflowGeneration = S.deliveryOverflowGeneration;
+    S.queuedDeliveries += 1;
+    S.deliveryRunning += 1;
+    // A later transport-triggered recovery can proceed after a failed batch.
+    const attempt = S.deliveryChain.catch(() => {}).then(() => {
+      S.queuedDeliveries = Math.max(0, S.queuedDeliveries - 1);
+      if (S.deliveryOverflow || overflowGeneration !== S.deliveryOverflowGeneration) return;
+      return S.receive(envelopes, generation);
+    }).finally(() => { S.deliveryRunning -= 1; });
     S.deliveryChain = attempt.catch(() => {});
     return attempt;
   };
@@ -315,10 +339,59 @@ S.deliverNow = function deliverNow(envelopes, generation)  {
       return Promise.resolve();
     }
     if (Array.isArray(envelopes) && envelopes.length === 1 && envelopes[0]?.type === 'event') {
-      const applied = S.applyAuthoritative(envelopes[0]);
-      if (applied.status !== 'gap' && applied.status !== 'resync') return Promise.resolve();
+      const envelope = envelopes[0];
+      if (S.snapshotRecoveryRunning) S.requestSnapshotRecovery(S.deliveryFloor([envelope]), false, true);
+      if (S.initialized && S.status === 'live' && !S.reconnecting
+        && !S.snapshotRecoveryRunning && !S.catchupRecoveryRunning
+        && !S.deliveryOverflow && S.deliveryRunning === 0) {
+        const applied = S.applyAuthoritative(envelope);
+        if (applied.status === 'duplicate' || applied.status === 'applied'
+          || applied.status === 'confirmed' || applied.status === 'revoked') return Promise.resolve();
+        if (applied.status === 'fold-error') {
+          const floor = S.deliveryFloor([envelope]);
+          const recovery = S.requestSnapshotRecovery(undefined, !S.hasUnknownTransmission(), true);
+          return (async () => {
+            if (!S.hasUnknownTransmission()) await recovery;
+            if (S.closed || S.status === 'revoked' || generation !== S.connectionGeneration) return;
+            if (floor != null && S.cursorAnchor(S.cursor) < floor) {
+              if (!S.closed && S.status !== 'revoked') S.markStale();
+              throw new Error('event remains unfoldable after snapshot recovery');
+            }
+          })();
+        }
+      }
     }
     return S.deliver(envelopes, generation);
+  };
+S.deliverTerminal = function deliverTerminal(envelope, generation)  {
+    if (!envelope?.terminal || S.closed || S.status === 'revoked' || generation !== S.connectionGeneration) return Promise.resolve();
+    const { seqSpan } = S.normalizeAuthoritative(envelope);
+    if (decideReplay(S.cursor, seqSpan).kind === 'duplicate') return Promise.resolve();
+    const nextSnapshot = S.fold(S.baseSnapshot, envelope);
+    if (S.closed || S.status === 'revoked') return Promise.resolve();
+    S.recoveryGeneration += 1;
+    S.snapshotRecoveryRequested = false;
+    S.snapshotRecoveryFloor = null;
+    S.snapshotRecoveryCycle = null;
+    S.snapshotRecoveryRunning = false;
+    for (const waiter of S.snapshotRecoveryWaiters.splice(0)) waiter.resolve();
+    S.catchupRecoveryRequested = false;
+    S.catchupRecoveryCycle = null;
+    S.catchupRecoveryRunning = false;
+    for (const waiter of S.catchupRecoveryWaiters.splice(0)) waiter.resolve();
+    S.cancelRecoveryRetries();
+    S.finishRecoveryWarning();
+    S.baseSnapshot = nextSnapshot;
+    S.cursor = seqSpan[1];
+    S.snapshotGeneration += 1;
+    S.lastSnapshotInstalledFromReceipt = false;
+    S.recoveryReason = null;
+    S.clearStale();
+    S.deliveryOverflow = false;
+    try { S.onBufferOverflow?.(false); } catch { /* isolate consumers */ }
+    S.status = 'live';
+    S.publish();
+    return Promise.resolve();
   };
 S.recoverReceiptSnapshot = function recoverReceiptSnapshot(operation)  {
     S.requestSnapshotRecovery(operation.confirmedThrough, false, false, { fromReceipt: true });

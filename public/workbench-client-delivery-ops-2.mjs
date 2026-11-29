@@ -66,7 +66,7 @@ S.applyEvent = function applyEvent(envelope)  {
     if (operation) {
       reconcileAuthoritative(
         operation, S.cursor, S.cursorAnchor(S.cursor),
-        (op) => op.delivered,
+        (op) => op.delivered || op.status === 'failed',
         () => { S.settleOperation(operation, { status: 'reconciled' }); S.operations.delete(actionId); },
       );
     }

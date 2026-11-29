@@ -36,11 +36,15 @@ test('build/ and public/ are current against src/ (exact image)', async () => {
 
   // Generated public/ leaves are committed, so compare them BEFORE any
   // emit runs: emitting first would overwrite a stale leaf and make this
-  // check tautological. Every generated leaf (including
-  // workbench-annotated-text-continuous.mjs) must match the plan
+  // check tautological. Every generated leaf and generated fragment
+  // (including workbench-annotated-text-continuous.mjs and the replay
+  // grammar embedded in workbench-client-core.mjs) must match the plan
   // byte-for-byte as committed. public/ also holds hand-maintained
   // modules, so this asserts the generated set, not the whole directory.
+  // build/ is checked after emit below: it is gitignored output and may
+  // not exist on a fresh clone.
   assert.ok(expectedPublic.size > 0, 'expected at least one generated public/ module');
+  assert.ok(expectedPublic.has('workbench-client-core.mjs'), 'client core replay grammar must be freshness-checked');
   for (const [rel, want] of expectedPublic) {
     assert.equal(
       readFileSync(join(publicRoot, rel), 'utf8'),

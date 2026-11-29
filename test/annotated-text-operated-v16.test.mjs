@@ -22,6 +22,9 @@ import {
 } from '../build/annotated-text-continuous.mjs';
 import { attachAnnotationRange } from '../build/annotated-text-storage.mjs';
 import { constructV16RegionEvent, parseStoredV16OperatedEvent, serializeV16OperatedEvent } from '../build/annotated-text-operated-event.mjs';
+import { finalizeEvents } from '../build/pipeline-event-core.mjs';
+import { logIndexDDL, logTableDDL } from '../build/committed-log.mjs';
+import { attachStorageEnvelopePolicy, STORAGE_ENVELOPE_PREFIX } from '../build/storage-envelope.mjs';
 import {
   computeAffectedClosure,
   digestAffectedClosure,

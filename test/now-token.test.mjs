@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer, durableMutationVariant, NOW, executeFrameworkDDL } from '../build/internal.mjs';
+import { finalizeEvents, preserveEventDataIdentity } from '../build/pipeline-event-core.mjs';
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
 
@@ -54,6 +55,25 @@ test('now-token: a handler-emitted NOW resolves to the commit-time ISO in event 
   assert.match(stored.createdAt, ISO);
   assert.equal(stored.updatedAt, stored.createdAt);
   db.close();
+});
+
+test('now-token: marked frozen data retains identity while unmarked data deep-copies and resolves NOW', () => {
+  const now = '2026-11-29T12:34:56.000Z';
+  const marked = Object.freeze({ stamped: NOW });
+  preserveEventDataIdentity(marked);
+  const unmarked = Object.freeze({ nested: { stamped: NOW }, values: [NOW] });
+  let seq = 0;
+  const [markedEvent, unmarkedEvent] = finalizeEvents([
+    { type: 'Marked.changed', scope: 'Marked:1', data: marked },
+    { type: 'Unmarked.changed', scope: 'Unmarked:1', data: unmarked },
+  ], { now, actionId: 'identity-action', nextSeq: () => ++seq });
+
+  assert.equal(markedEvent.data, marked, 'marked frozen event data retained its identity');
+  assert.equal(markedEvent.data.stamped, NOW, 'identity preservation does not resolve tokens inside the marked object');
+  assert.notEqual(unmarkedEvent.data, unmarked, 'unmarked frozen data still takes the deep-copy path');
+  assert.deepEqual(unmarkedEvent.data, { nested: { stamped: now }, values: [now] });
+  assert.equal(unmarked.nested.stamped, NOW, 'finalization did not mutate the handler-owned object');
+  assert.equal(unmarked.values[0], NOW, 'finalization did not mutate the handler-owned array');
 });
 
 test('now-token: a NOW nested in an array + object resolves at every level', async () => {

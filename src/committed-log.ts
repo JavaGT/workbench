@@ -66,20 +66,6 @@ export function logIndexDDL() {
   return 'CREATE INDEX IF NOT EXISTS idx__Log_actionId ON _Log (actionId);';
 }
 
-// V16 capability claims (#149 round 3, Findings 3+4). One row per consumed
-// nonce capability. Written inside the SAME transaction as the _Log insert,
-// so a rollback restores the capability automatically (legitimate retry works
-// again) and a commit makes the consumption permanent (exactly-once forever).
-// Process restart is handled by SQLite journal recovery; retention pruning
-// bounds the table.
-export function v16CapabilityClaimTableDDL() {
-  return `CREATE TABLE IF NOT EXISTS _V16CapabilityClaim (
-  nonce TEXT PRIMARY KEY,
-  document_id TEXT NOT NULL,
-  bytes_digest TEXT NOT NULL
-);`;
-}
-
 // The owning-stream action receipt (Wave 4.9). Durable dispatch dedupe keys on
 // (scope, actionId) — the action's OWNING scope (the dispatch request's own
 // `scope`, distinct from any individual emitted event's scope) — so the same
@@ -162,7 +148,6 @@ export function frameworkLogDDL() {
   return [
     logTableDDL(),
     logIndexDDL(),
-    v16CapabilityClaimTableDDL(),
     cursorTableDDL(),
     actionReceiptTableDDL(),
     actionReceiptHistoryIndexDDL(),
@@ -526,71 +511,6 @@ export function logRetentionReport(db: DbHandle, retentionDays: number, nowMs: n
   };
 }
 
-// A v16 capability claim is one-shot: it is needed only while the _Log row it
-// admitted is still retained. Once that row has been pruned, replay/dedupe is
-// governed by the surviving receipt and the claim is obsolete — keeping it
-// forever would let the claim table grow without bound (its DDL contract).
-// Nonce identity is derived from the retained row itself, so the only honest
-// way to recognize obsolete claims is to re-derive the retained nonce set.
-function pruneObsoleteV16Claims(db: DbHandle): number {
-  const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '_V16CapabilityClaim'").get();
-  if (exists == null) return 0;
-  const claims = db.prepare('SELECT nonce FROM _V16CapabilityClaim').all() as Array<{ nonce: string }>;
-  if (claims.length === 0) return 0;
-  const rows = db.prepare('SELECT scope, seq, eventType, eventData, actionId FROM _Log').all() as Array<{
-    scope: string; seq: number; eventType: string; eventData: string; actionId: string;
-  }>;
-  const retained = new Set<string>();
-  const pruneCodec = logEventCodecViaContribution();
-  let uncertain = false;
-  for (const row of rows) {
-    let text: string;
-    let parsed: unknown;
-    try {
-      text = unwrapStoredPayloadText(row.eventData);
-      parsed = JSON.parse(text);
-    } catch {
-      uncertain = true;
-      continue;
-    }
-    if (!pruneCodec) { uncertain = true; continue; }
-    if (!pruneCodec.isVersionedProbe(parsed)) continue;
-    let entity: string;
-    let field: string;
-    try {
-      const handle = parseEventType(row.eventType);
-      if (handle.kind !== 'native' || handle.nativeName !== 'operated') throw new Error('not an operated event');
-      entity = handle.entity;
-      field = handle.field;
-    } catch {
-      uncertain = true;
-      continue;
-    }
-    try {
-      const canonical = pruneCodec.serialize(parsed);
-      const id = (parsed as { id?: unknown }).id;
-      retained.add(pruneCodec.admissionNonce({
-        owningScope: row.scope,
-        entity,
-        field,
-        documentId: typeof id === 'string' ? id : '',
-        actionId: row.actionId,
-      }, canonical));
-    } catch {
-      uncertain = true;
-    }
-  }
-  // Fail closed: an unreadable retained row must never cause a live capability
-  // to be deleted (that would admit a replay of a consumed event).
-  if (uncertain) return 0;
-  const remove = prepareCached(db, 'DELETE FROM _V16CapabilityClaim WHERE nonce = ?');
-  let pruned = 0;
-  for (const claim of claims) {
-    if (!retained.has(claim.nonce)) pruned += Number(remove.run(claim.nonce).changes);
-  }
-  return pruned;
-}
-
 // retentionPrune — delete log entries older than a cutoff date. Used by the
 // log retention reaper (serve.mjs). Runs under the writeQueue mutex.
 export function retentionPrune(db: DbHandle, cutoffIso: string) {
@@ -630,13 +550,11 @@ export function retentionPrune(db: DbHandle, cutoffIso: string) {
     // The composite journal falls back to snapshot recovery together with the
     // _Log it indexes (#122 design §14, Retention).
     const deletedCompositeChanges = pruneCompositeChanges(db, cutoffIso);
-    // Bounds the one-shot v16 nonce table in step with the log rows it guards.
-    const deletedClaims = pruneObsoleteV16Claims(db);
     // D-F3: pruning deletes history under snapshot readers. When anything
     // actually changed, advance the committed-revision token in this same
     // transaction so no reader can keep validating a stale snapshot at the
     // old revision; a no-op prune leaves the token (and caches) alone.
-    if (nulledReceipts + deletedFacts + deletedLogRows + deletedCompositeChanges + deletedClaims > 0) {
+    if (nulledReceipts + deletedFacts + deletedLogRows + deletedCompositeChanges > 0) {
       bumpCommittedRevision(db);
     }
   });
@@ -666,12 +584,6 @@ export interface AppendedEvent {
   type: string;
   handle?: { entity?: unknown; field?: unknown } | null;
   data?: unknown;
-  /**
-   * Single-use v16 admission capability minted by constructV16RegionEvent.
-   * Required only when `data` lost its brand (pipeline deep copy); consumed
-   * exactly once and bound to canonical bytes + document identity.
-   */
-  v16Capability?: { nonce: string };
   actionId: string;
   committedAt: string;
 }

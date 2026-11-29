@@ -24,7 +24,8 @@ import { fieldKindContribution, type FieldDescriptor as StrategyFieldDescriptor 
 import { sideTableDDL } from './side-table-strategy.ts';
 import { actionReceiptHistoryIndexDDL } from './committed-log.ts';
 import { quoteIdent, defineSqliteSchema } from './sqlite-schema.ts';
-import { frameworkDdlDeclarations, FRAMEWORK_CURSOR_SCHEMA_SPEC } from './framework-table-names.ts';
+import { frameworkDdlDeclarations, FRAMEWORK_CURSOR_SCHEMA_SPEC, RETIRED_FRAMEWORK_TABLE_NAMES } from './framework-table-names.ts';
+import { annotatedTextDDL, annotatedTextAuthoringStreamDDL } from './annotated-text-field.ts';
 
 function assertIdentifier(name: string, label: string): void {
   if (typeof name !== 'string' || name.length === 0 || name.includes('\0')) {

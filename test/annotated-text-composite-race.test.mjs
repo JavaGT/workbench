@@ -316,6 +316,118 @@ test('native edit blocked mid-coordinator: composed waits, then native commits a
   sharedDb = null;
 });
 
+test('concurrent same-action-ID composed dispatches dedupe to one exact envelope append', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  installSchema(db);
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let markEntered;
+  const entered = new Promise((resolve) => { markEntered = resolve; });
+  let handlerCalls = 0;
+  const { app } = buildApp(db, async () => {
+    handlerCalls += 1;
+    if (handlerCalls === 1) {
+      markEntered();
+      await gate;
+    }
+  });
+  await app.start();
+  t.after(async () => { await app.shutdown(); db.close(); });
+
+  const request = {
+    actionId: 'same-action-race', type: 'correction.apply', scope: 'Project:p1',
+    payload: { id: 'doc-1' }, principal: { type: 'user', id: 'u1' },
+  };
+  const first = app.dispatch(request);
+  await entered;
+  let secondSettled = false;
+  const second = app.dispatch({ ...request }).then((result) => { secondSettled = true; return result; });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(secondSettled, false, 'same-action retry escaped the shared coordinator');
+
+  release();
+  const [firstResult, secondResult] = await Promise.all([first, second]);
+  assert.equal(firstResult.ok, true, firstResult.failure?.message);
+  assert.equal(secondResult.ok, true, secondResult.failure?.message);
+  assert.equal(handlerCalls, 1, 'same-action retry re-ran the composed handler');
+  assert.equal([firstResult, secondResult].filter((result) => result.deduped === true).length, 1);
+  assert.equal(
+    db.prepare("SELECT COUNT(*) AS count FROM _Log WHERE eventType = 'RaceDoc.body.operated'").get().count,
+    1,
+    'same-action retry appended a second operated envelope',
+  );
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM _ActionReceipt WHERE scope = ? AND actionId = ?')
+      .get('Project:p1', request.actionId).count,
+    1,
+  );
+  assert.equal(materializeText(liveFamily(db)), 'hallo world');
+});
+
+test('distinct-action stale-descriptor concurrency commits once and rejects the stale follower', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  installSchema(db);
+  const Document = docEntity();
+  const region = annotatedTextOperation(Document, { fieldName: 'body' });
+  const staleDescriptor = currentDescriptor(db, { from: 0, to: 5, replacement: 'hallo', transitions: [] });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let markEntered;
+  const entered = new Promise((resolve) => { markEntered = resolve; });
+  let handlerCalls = 0;
+  const app = workbench({
+    db,
+    schema: raceSchema,
+    entities: [Document],
+    actions: [{
+      type: 'correction.apply',
+      authorize: () => true,
+      operations: [region],
+      handler: async () => {
+        handlerCalls += 1;
+        if (handlerCalls === 1) {
+          markEntered();
+          await gate;
+        }
+        return {
+          events: [],
+          annotatedText: [region.region(staleDescriptor)],
+          applicationTransition: { before: null, after: { correctionId: 'stale-race' } },
+        };
+      },
+    }],
+  });
+  await app.start();
+  t.after(async () => { await app.shutdown(); db.close(); });
+
+  const principal = { type: 'user', id: 'u1' };
+  const first = app.dispatch({
+    actionId: 'stale-action-A', type: 'correction.apply', scope: 'Project:p1',
+    payload: { id: 'doc-1' }, principal,
+  });
+  await entered;
+  let secondSettled = false;
+  const second = app.dispatch({
+    actionId: 'stale-action-B', type: 'correction.apply', scope: 'Project:p1',
+    payload: { id: 'doc-1' }, principal,
+  }).then((result) => { secondSettled = true; return result; });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(secondSettled, false, 'distinct-action stale follower escaped the shared coordinator');
+
+  release();
+  const [firstResult, secondResult] = await Promise.all([first, second]);
+  assert.equal(firstResult.ok, true, firstResult.failure?.message);
+  assert.equal(secondResult.ok, false, 'stale descriptor committed under a distinct action id');
+  assert.match(String(secondResult.failure?.message), /stale|digest|basis|affected/i);
+  assert.equal(handlerCalls, 2, 'distinct action ids must each reach transaction-bound admission');
+  assert.equal(
+    db.prepare("SELECT COUNT(*) AS count FROM _Log WHERE eventType = 'RaceDoc.body.operated'").get().count,
+    1,
+    'stale follower appended an operated event',
+  );
+  assert.equal(materializeText(liveFamily(db)), 'hallo world');
+});
+
 function _buildAppWithDescriptor(db, descriptor) {
   void db;
   void descriptor;

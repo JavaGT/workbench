@@ -93,9 +93,9 @@ Map of modules to loops: `docs/architecture-map.md`.
 - **Event handle**, **Scope handle**, and **Replay decision** concentrate identity
   and cursor grammar. Do not reintroduce ad-hoc `indexOf(':')` / dotted-string
   parse / hand-rolled dup-gap logic beside them.
-- Zero-import browser client may **embed** pure grammar (generated/copied with a
-  parity test). It must not diverge in predicates. Folds may stay separate;
-  replay decision must not.
+- Zero-import browser client may **embed** pure grammar generated from authored
+  source. Freshness and behavioral contract tests prevent drift; a hand-maintained
+  copy is not allowed. Folds may stay separate; replay decision must not.
 
 ### Core rules
 

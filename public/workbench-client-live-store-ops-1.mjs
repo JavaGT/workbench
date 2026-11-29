@@ -78,6 +78,26 @@ S._sameRow = function _sameRow(left, right)  {
       return false;
     }
   };
+S._applyOutboxProjection = function _applyOutboxProjection(rows)  {
+    for (const row of rows) {
+      const entry = S._overlay.get(row.opId);
+      if (!entry) continue;
+      entry.actionId = row.actionId;
+      if (row.status === 'rejected') {
+        S._overlay.delete(row.opId);
+      } else if (row.status === 'committed') {
+        entry.status = 'confirmed';
+        entry.id = row.resultRow?.id ?? entry.id;
+        entry.row = row.resultRow ?? null;
+        entry.confirmedSeq = row.committedSeq ?? null;
+        entry.confirmedAtCursor = S._listCache.get(entry.id)?.cursor ?? null;
+        if (entry.kind === 'create') S._overlay.delete(row.opId);
+      } else {
+        entry.status = 'pending';
+      }
+    }
+    S._storeRender();
+  };
 S._clearConfirmedOverlays = function _clearConfirmedOverlays(id)  {
     const list = S._listCache.get(id);
     if (!list) return;
@@ -87,7 +107,9 @@ S._clearConfirmedOverlays = function _clearConfirmedOverlays(id)  {
       if (entry.confirmedSeq != null) {
         // Commit disclosed its seq: the authoritative fold has caught up.
         if (list.cursor >= entry.confirmedSeq) S._overlay.delete(opId);
-      } else if (list.cursor > (entry.confirmedAtCursor ?? 0) || S._sameRow(list.state, entry.row)) {
+      } else if (S.resolvedOutbox
+        ? entry.row != null && S._sameRow(list.state, entry.row)
+        : list.cursor > (entry.confirmedAtCursor ?? 0) || S._sameRow(list.state, entry.row)) {
         // No x-workbench-seq header. Use authoritative fold evidence instead:
         // a later seq landed, or the row already matches the committed value.
         // Without this branch the overlay would never be released and

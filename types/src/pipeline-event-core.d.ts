@@ -1,6 +1,7 @@
 export declare function eventWithHandle(event: any, handle: any): any;
 export declare function eventWithParsedHandle(event: any): any;
 export declare const NOW: unique symbol;
+export declare function preserveEventDataIdentity<T extends object>(value: T): T;
 export declare const CURSOR_UPSERT_SQL = "INSERT INTO _Cursor (scope, lastSeq) VALUES (?, ?) ON CONFLICT(scope) DO UPDATE SET lastSeq = ?";
 export declare function noAdmission(): Readonly<{
     beforeProjection: () => Promise<boolean>;
@@ -81,11 +82,10 @@ export declare function runPreProjectionAdmission(admission: MutationAdmission, 
     payload: unknown;
     now: string;
 }): Promise<{} | null>;
-export declare function finalizeEvents(events: any[], { now, actionId, nextSeq, preserveV16Capability }: {
+export declare function finalizeEvents(events: any[], { now, actionId, nextSeq }: {
     now: string;
     actionId: string;
     nextSeq: (scope: any) => number;
-    preserveV16Capability: boolean;
 }): any[];
 export declare function applyProjectionConsumers(projectionConsumers: any[], db: unknown, finalizedEvents: any[], { type, payload, privateFact, claimedBlobs }: {
     type: unknown;

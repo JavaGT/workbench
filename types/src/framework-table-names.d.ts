@@ -1,3 +1,4 @@
+export declare const RETIRED_FRAMEWORK_TABLE_NAMES: readonly ["_V16CapabilityClaim"];
 export declare const FRAMEWORK_DDL_BEFORE_CURSORS: readonly string[];
 export declare const FRAMEWORK_CURSOR_SCHEMA_SPEC: {
     name: string;

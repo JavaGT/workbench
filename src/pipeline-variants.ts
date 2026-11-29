@@ -167,7 +167,6 @@ export function durableMutationVariant({
         now,
         actionId,
         nextSeq: nextSeq!,
-        preserveV16Capability: true,
       });
       appendEvents(db, finalizedEvents);
       // Composite journal evidence pass 1 (#122): capture private before-images
@@ -227,7 +226,6 @@ export function liveMutationVariant(options: SharedMutationVariantOptions = {}) 
         now,
         actionId,
         nextSeq: nextLiveSeq,
-        preserveV16Capability: false,
       });
 
       // Expected-revision guard (S3/A2 hook; S3/A6 optimistic concurrency).

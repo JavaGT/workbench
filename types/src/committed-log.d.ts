@@ -7,7 +7,6 @@ export { invalidationLedgerTableDDL } from './invalidation-ledger.js';
 export declare function logTableDDL(): string;
 export declare function cursorTableDDL(): string;
 export declare function logIndexDDL(): string;
-export declare function v16CapabilityClaimTableDDL(): string;
 export declare function actionReceiptTableDDL(): string;
 export declare function historyOrderCounterTableDDL(): string;
 export declare function actionReceiptHistoryIndexDDL(): string;
@@ -99,14 +98,6 @@ export interface AppendedEvent {
         field?: unknown;
     } | null;
     data?: unknown;
-    /**
-     * Single-use v16 admission capability minted by constructV16RegionEvent.
-     * Required only when `data` lost its brand (pipeline deep copy); consumed
-     * exactly once and bound to canonical bytes + document identity.
-     */
-    v16Capability?: {
-        nonce: string;
-    };
     actionId: string;
     committedAt: string;
 }

@@ -155,9 +155,9 @@ export type RegionWitnessEmptied = RegionPostimage['emptied'];
 /**
  * The ONLY new-emission region constructor. Takes the planner's validated
  * result (postimage already proven by `assertCompleteRegionWitness`) and
- * returns the frozen canonical envelope plus its canonical UTF-8 JSON text.
- * The text is what `_Log` must store verbatim — appendEvents never re-stringifies
- * a branded v16 event.
+ * returns the exact frozen canonical envelope plus its canonical UTF-8 JSON
+ * text. The envelope's object identity is its in-process admission capability;
+ * `_Log` remains the durable one-shot replay guard.
  */
 export declare function constructV16RegionEvent(plan: RegionPlan, admission?: V16AdmissionIdentity): {
     event: {
@@ -169,44 +169,25 @@ export declare function constructV16RegionEvent(plan: RegionPlan, admission?: V1
         facts: OperatedFacts;
     };
     eventDataText: string;
-    /** Single-use admission capability for the pipeline-copied append path. */
-    capability: {
-        nonce: string;
-    };
 };
 /**
- * The ONLY canonical byte serializer for operated events. For a branded v16
- * envelope it emits sorted-key canonical UTF-8 JSON under the full 2 MiB
+ * The ONLY canonical byte serializer for operated events. A v16 envelope
+ * emits sorted-key canonical UTF-8 JSON under the full 2 MiB
  * event/depth/string accounting; anything else falls back to stable
  * JSON.stringify (legacy rows keep their current durable representation).
  */
 export declare function serializeV16OperatedEvent(event: OperatedWireEnvelope): string;
 export interface V16AdmissionIdentity {
-    owningScope: string;
-    entity: string;
-    field: string;
-    documentId: string;
-    actionId: string;
+    readonly owningScope: string;
+    readonly entity: string;
+    readonly field: string;
+    readonly documentId: string;
+    readonly actionId: string;
 }
-/**
- * Read the brand off an appended event's data. Returns null unless `data` is
- * exactly the constructor's frozen return carrying a valid stamp. (Exported
- * for the committed-log append authority only.)
- */
-export declare function readV16Brand(data: unknown): {
-    eventDataText: string;
-    nonce: string;
-} | null;
-/**
- * The deterministic single-use admission token: binds owning scope, entity,
- * field, document, exact canonical bytes, and the canonical action/append id.
- * Two distinct actions with identical bytes derive distinct nonces; any change
- * to the binding or the bytes changes the nonce and fails verification.
- */
-export declare function v16AdmissionNonce(identity: V16AdmissionIdentity, canonicalText: string): string;
-/**
- * The bytes digest recorded with a nonce claim — binds the capability to the
- * exact canonical envelope. Exported for committed-log's durable claim row.
- */
-export declare function v16CapabilityBytesDigest(canonicalText: string): string;
+export interface V16Admission {
+    readonly eventDataText: string;
+    readonly identity: V16AdmissionIdentity;
+}
+/** Read admission for the exact constructor-owned frozen envelope. */
+export declare function readV16Admission(data: unknown): V16Admission | null;
 export {};

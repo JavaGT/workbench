@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { defineSqliteSchema } from '../build/server.mjs';
 import { buildOwnershipCensus, censusKey } from '../build/schema-census.mjs';
 import { validateExactSchema } from '../build/schema-exact-validation.mjs';
-import { executeFrameworkDDL } from '../build/internal.mjs';
+import workbench, { executeFrameworkDDL } from '../build/internal.mjs';
 
 function taskSchema(overrides = {}) {
   return defineSqliteSchema({
@@ -415,6 +415,24 @@ test('the retired v16 claim table name remains framework-reserved', () => {
         adoptTables: { db, tables: ['_V16CapabilityClaim'] },
       }),
       /framework-reserved/i,
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test('declared schema cannot reclaim the retired v16 claim table name', async () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const schema = defineSqliteSchema({
+      name: 'retired-claim-declared',
+      tables: [{ name: '_V16CapabilityClaim', columns: [{ name: 'id', type: 'text', primaryKey: true }] }],
+    });
+    const app = workbench({ db, schema });
+    await assert.rejects(async () => app.prepareSchema(), /framework-reserved/i);
+    assert.equal(
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '_V16CapabilityClaim'").get(),
+      undefined,
     );
   } finally {
     db.close();

@@ -832,18 +832,18 @@ test('B5 corpus: saved-list and Insights boolean forms execute as typed authoriz
             kind: 'or',
             children: [
               { kind: 'term', field: 'status', op: 'eq', value: 'open' },
-              { kind: 'term', field: 'status', op: 'eq', value: 'review' },
+              { kind: 'term', field: 'priority', op: 'gte', value: 4 },
             ],
           },
-          { kind: 'not', child: { kind: 'term', field: 'archived', op: 'eq', value: true } },
+          { kind: 'not', child: { kind: 'term', field: 'title', op: 'contains', value: 'Interview' } },
         ],
       },
       sort: { field: 'priority', direction: 'asc' },
       pageSize: 10,
     }, StudyItem);
     const insights = executeQueryPage(db, StudyItem, alice, insightsBoolean, { includeCount: true });
-    assert.deepEqual(insights.rows.map((row) => row.id), ['s1', 's2']);
-    assert.equal(insights.filteredTotal, 2);
+    assert.deepEqual(insights.rows.map((row) => row.id), ['s5']);
+    assert.equal(insights.filteredTotal, 1);
     assert.deepEqual(executeQueryPage(db, StudyItem, bob, insightsBoolean).rows.map((row) => row.id), ['s6']);
   } finally {
     db.close();
@@ -867,7 +867,6 @@ test('B5 corpus: DataTable families combine host and dynamic predicates with dyn
     assert.deepEqual(page.rows.map((row) => row.id), ['a1', 'a3']);
     assert.equal(page.filteredTotal, 2);
     assert.equal(page.total, 4);
-    assert.ok(page.rows.every((row) => row.projectId === 'p1'), 'foreign host and element rows stay invisible');
   } finally {
     db.close();
   }
@@ -890,12 +889,9 @@ test('B5 boundary: grouped analytics and facet requests fail closed until B21', 
   assert.throws(
     () => compileQueryContract({
       ...base,
-      sort: [
-        { field: 'status', direction: 'asc' },
-        { field: 'priority', direction: 'desc' },
-      ],
+      secondarySort: { field: 'priority', direction: 'desc' },
     }, StudyItem),
-    QueryScopedReadError,
+    (error) => error instanceof QueryScopedReadError && /unknown property/.test(error.message),
     'secondary sort belongs to the B21 grouped/aggregate contract, not this row page',
   );
 

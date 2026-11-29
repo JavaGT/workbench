@@ -39,6 +39,12 @@ import { createLog, withLog } from '../build/log.mjs';
 
 const alice = principal({ type: 'user', id: 'alice' });
 const ALLOW = { admit: async () => ({ admitted: true, reasonCode: null }), registerResource() {} };
+const PROJECT_ADMISSION = {
+  admit: async ({ row }) => row === undefined
+    ? { admitted: true, reasonCode: null }
+    : { admitted: row.projectId === 'p1', reasonCode: row.projectId === 'p1' ? null : 'no-row-scope' },
+  registerResource() {},
+};
 
 function censusOf(plugin) {
   const census = new Map();
@@ -76,7 +82,7 @@ test('sanitizeFts5Query rejects malformed operator/quote/wildcard grammar', () =
   assert.throws(() => sanitizeFts5Query('x'.repeat(5000)), /characters/);
 });
 
-async function ftsKit(t, scopeField) {
+async function ftsKit(t, scopeField, admission = ALLOW) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE Note (id TEXT PRIMARY KEY, title TEXT, body TEXT, projectId TEXT);');
   const registry = createSearchPluginRegistry();
@@ -85,7 +91,7 @@ async function ftsKit(t, scopeField) {
     version: '1.0.0',
     tokenizer: 'porter',
     source: { entity: 'Note', fields: ['title', 'body'], ...(scopeField ? { scopeField } : {}) },
-    admission: { entity: {}, adapter: ALLOW },
+    admission: { entity: {}, adapter: admission },
   });
   registry.register(plugin);
   registry.bindSource(db);
@@ -126,11 +132,19 @@ test('FTS5 search never leaks a SQLite syntax error for punctuation or stray ope
   }
 });
 
-test('B5 multimodal boundary: FTS accepts its typed scope but rejects extra structured filters', async (t) => {
-  const kit = await ftsKit(t, 'projectId');
+test('B5 multimodal boundary: FTS admission, typed scope, and structured-filter limits', async (t) => {
+  const kit = await ftsKit(t, 'projectId', PROJECT_ADMISSION);
   kit.insert.run('own', 'needle in own project', 'body', 'p1');
   kit.insert.run('foreign', 'needle in foreign project', 'body', 'p2');
   assert.equal((await kit.registry.rebuild('note-fts')).ok, true);
+
+  const admitted = await kit.registry.search('note-fts', {
+    query: 'needle',
+    principal: alice,
+    limit: 10,
+  });
+  assert.equal(admitted.ok, true, admitted.lastError?.message);
+  assert.deepEqual(admitted.result.hits.map((hit) => hit.id), ['own'], 'current-row admission denies the foreign hit');
 
   const scoped = await kit.registry.search('note-fts', {
     query: { text: 'needle', scope: { projectId: 'p1' } },
@@ -202,9 +216,9 @@ test('cosine scoring treats length mismatches and NaNs as non-matches', () => {
   assert.equal(cosineSimilarityFloat32(new Float32Array([1, 0]), 1, new Float32Array([1, 0]), 1, 2), 0);
 });
 
-async function vectorKit(t) {
+async function vectorKit(t, admission = ALLOW) {
   const db = new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE Note (id TEXT PRIMARY KEY, embedding TEXT, embedding_model TEXT, projectId TEXT NOT NULL);');
+  db.exec('CREATE TABLE Note (id TEXT PRIMARY KEY, embedding TEXT, embedding_model TEXT, projectId TEXT NOT NULL, kind TEXT NOT NULL);');
   const registry = createSearchPluginRegistry();
   const plugin = createVectorPlugin({
     id: 'note-vec',
@@ -213,7 +227,7 @@ async function vectorKit(t) {
       entity: 'Note', vector: 'embedding', model: 'embedding_model', owns: () => true,
     },
     modelSpace: { model: 'embed-v1', dimensions: 2 },
-    admission: { entity: {}, adapter: ALLOW },
+    admission: { entity: {}, adapter: admission },
   });
   registry.register(plugin);
   registry.bindSource(db);
@@ -230,10 +244,10 @@ async function vectorKit(t) {
     await queue.close();
     db.close();
   });
-  const insert = db.prepare('INSERT INTO Note (id, embedding, embedding_model, projectId) VALUES (?, ?, ?, ?)');
+  const insert = db.prepare('INSERT INTO Note (id, embedding, embedding_model, projectId, kind) VALUES (?, ?, ?, ?, ?)');
   return {
     db, registry, plugin,
-    insert: (id, embedding, projectId = 'p1') => insert.run(id, JSON.stringify(embedding), 'embed-v1', projectId),
+    insert: (id, embedding, projectId = 'p1', kind = 'public') => insert.run(id, JSON.stringify(embedding), 'embed-v1', projectId, kind),
     state: () => db.prepare('SELECT active, model, dimensions FROM vec_note_vec_state').get(),
     count: (generation) => db.prepare(`SELECT count(*) AS count FROM vec_note_vec_g${generation}`).get().count,
   };
@@ -287,12 +301,20 @@ test('corrupt BLOBs are skipped in search and refused by validation', async (t) 
   assert.match(validated.lastError.message, /non-finite/);
 });
 
-test('B5 multimodal boundary: vector equality predicates select candidates before pagination', async (t) => {
-  const kit = await vectorKit(t);
+test('B5 multimodal boundary: vector admission and equality predicates precede pagination', async (t) => {
+  const kit = await vectorKit(t, PROJECT_ADMISSION);
   kit.insert('foreign-nearest', [1, 0], 'p2');
   kit.insert('own-nearest', [0.9, 0.1], 'p1');
-  kit.insert('own-other', [0, 1], 'p1');
+  kit.insert('own-other', [0, 1], 'p1', 'private');
   assert.equal((await kit.registry.rebuild('note-vec')).ok, true);
+
+  const admitted = await kit.registry.search('note-vec', {
+    principal: alice,
+    query: { model: 'embed-v1', vector: [1, 0] },
+    limit: 10,
+  });
+  assert.equal(admitted.ok, true, admitted.lastError?.message);
+  assert.deepEqual(admitted.result.hits.map((hit) => hit.id), ['own-nearest', 'own-other'], 'current-row admission denies the foreign hit');
 
   const first = await kit.registry.search('note-vec', {
     principal: alice,
@@ -316,12 +338,12 @@ test('B5 multimodal boundary: vector equality predicates select candidates befor
     query: {
       model: 'embed-v1',
       vector: [1, 0],
-      scope: { projectId: 'p1', embedding_model: 'embed-v1' },
+      scope: { projectId: 'p1', kind: 'public' },
     },
     limit: 10,
   });
   assert.equal(conjunctive.ok, true, conjunctive.lastError?.message);
-  assert.deepEqual(conjunctive.result.hits.map((hit) => hit.id), ['own-nearest', 'own-other']);
+  assert.deepEqual(conjunctive.result.hits.map((hit) => hit.id), ['own-nearest'], 'the second equality predicate is selective');
 });
 
 // ---- Query invalidation ------------------------------------------------------

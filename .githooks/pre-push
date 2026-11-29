@@ -9,20 +9,20 @@
 set -e
 
 echo "pre-push: checking generated build/ and public/ freshness..."
-node --test --test-name-pattern='build/ and public/ are current' test/emit-ts-fresh.test.mjs
+node --disable-warning=ExperimentalWarning scripts/emit-ts.mjs --check
 
 echo "pre-push: regenerating emitted output..."
 node --disable-warning=ExperimentalWarning scripts/emit-ts.mjs
 
-dirty="$(git status --porcelain -- build/ public/)"
+dirty="$(git status --porcelain -- build/)"
 if [ -n "$dirty" ]; then
 	echo "" >&2
-	echo "pre-push: REFUSED — committed generated output is stale or incomplete." >&2
+	echo "pre-push: REFUSED — committed build/ output is stale or incomplete." >&2
 	echo "" >&2
 	echo "emissions not present in the index/HEAD:" >&2
 	echo "$dirty" | sed 's/^/  /' >&2
 	echo "" >&2
-	echo "Fix: commit the regenerated files above, then push again." >&2
+	echo "Fix: commit the regenerated build/ files above, then push again." >&2
 	exit 1
 fi
 

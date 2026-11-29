@@ -267,6 +267,40 @@ export function emitPlan() {
   return { expected, expectedPublic };
 }
 
+function emittedFiles(dir, out = []) {
+  if (!existsSync(dir)) return out;
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) emittedFiles(path, out);
+    else if (name.endsWith('.mjs')) out.push(relative(buildRoot, path).replaceAll('\\', '/'));
+  }
+  return out;
+}
+
+// Fail closed without writing. The canonical test and pre-push paths run this
+// before emit so stale committed output cannot be silently repaired.
+export function checkEmissions() {
+  const { expected, expectedPublic } = emitPlan();
+  const failures = [];
+  const built = emittedFiles(buildRoot);
+  const builtSet = new Set(built);
+  for (const rel of expected.keys()) {
+    if (!builtSet.has(rel)) failures.push(`build/${rel}: missing emitted module`);
+    else if (readFileSync(join(buildRoot, rel), 'utf8') !== expected.get(rel)) {
+      failures.push(`build/${rel}: stale emitted module`);
+    }
+  }
+  for (const rel of built) {
+    if (!expected.has(rel)) failures.push(`build/${rel}: emitted module has no authored source`);
+  }
+  for (const [rel, want] of expectedPublic) {
+    const path = join(publicRoot, rel);
+    if (!existsSync(path)) failures.push(`public/${rel}: missing generated module`);
+    else if (readFileSync(path, 'utf8') !== want) failures.push(`public/${rel}: stale generated module`);
+  }
+  return { failures, buildFiles: expected.size, publicFiles: expectedPublic.size };
+}
+
 // Delete anything in build/ that has no matching .ts source (exact image),
 // pruning directories emptied by the sweep.
 function sweepStale(dir, expected) {
@@ -310,8 +344,18 @@ export function emit() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const written = emit();
-  if (process.argv.includes('--print')) {
-    console.log(`emitted ${written} module(s)`);
+  if (process.argv.includes('--check')) {
+    const result = checkEmissions();
+    if (result.failures.length > 0) {
+      console.error(`emit-ts: FAIL (${result.failures.length} stale or missing emission(s))`);
+      for (const failure of result.failures) console.error(`  ${failure}`);
+      process.exit(1);
+    }
+    console.log(`emit-ts: fresh (${result.buildFiles} build modules, ${result.publicFiles} generated public modules)`);
+  } else {
+    const written = emit();
+    if (process.argv.includes('--print')) {
+      console.log(`emitted ${written} module(s)`);
+    }
   }
 }

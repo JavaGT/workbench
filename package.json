@@ -51,7 +51,7 @@
 		"lanes": "node scripts/lane.mjs",
 		"check:heavy": "node scripts/heavy-command.mjs",
 		"emit:ts": "node --disable-warning=ExperimentalWarning scripts/emit-ts.mjs",
-		"check:emit-fresh": "node --test --test-name-pattern='build/ and public/ are current' test/emit-ts-fresh.test.mjs",
+		"check:emit-fresh": "node --disable-warning=ExperimentalWarning scripts/emit-ts.mjs --check",
 		"build": "pnpm emit:ts",
 		"setup:hooks": "sh scripts/setup-hooks.sh",
 		"lint": "eslint --max-warnings 0 .",

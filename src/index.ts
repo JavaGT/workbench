@@ -127,5 +127,21 @@ export {
   type ExecuteQueryFamilyOptions,
   type QueryFamilyRegistry,
 } from './query-family.ts';
+export {
+  compileQueryAggregate,
+  executeQueryAggregate,
+  QUERY_AGGREGATE_OPERATIONS,
+  QUERY_AGGREGATE_MAX_DIMENSIONS,
+  QUERY_AGGREGATE_MAX_MEASURES,
+  QUERY_AGGREGATE_MAX_SORTS,
+  QUERY_AGGREGATE_MAX_LIMIT,
+  QUERY_AGGREGATE_MAX_OFFSET,
+  type QueryAggregateOperation,
+  type QueryAggregateMeasure,
+  type QueryAggregateSort,
+  type QueryAggregateContract,
+  type CompiledQueryAggregate,
+  type QueryAggregateResult,
+} from './entity/query-aggregate.ts';
 export type { PrincipalSnapshotAuthorize, PrincipalSnapshotAccessTrigger, PrincipalSnapshotAccessInput } from './principal-snapshot-delivery.ts';
 export { default } from './app.ts';

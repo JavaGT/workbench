@@ -33,6 +33,8 @@ export type { PrincipalSnapshotAccessTrigger, PrincipalSnapshotAuthorize } from 
 export { UnknownPrincipalStatusError, anonymous, collapseForAdmission, statusOf } from '../principal.ts';
 export type { CompiledQueryFamily, DynamicValueType, ExecuteQueryFamilyOptions, QueryFamilyDeclaration } from '../query-family.ts';
 export { createQueryFamilyRegistry, queryFamilyDependencies } from '../query-family.ts';
+export type { CompiledQueryAggregate, QueryAggregateContract, QueryAggregateMeasure, QueryAggregateOperation, QueryAggregateResult, QueryAggregateSort } from '../entity/query-aggregate.ts';
+export { compileQueryAggregate, executeQueryAggregate, QUERY_AGGREGATE_MAX_DIMENSIONS, QUERY_AGGREGATE_MAX_LIMIT, QUERY_AGGREGATE_MAX_MEASURES, QUERY_AGGREGATE_MAX_OFFSET, QUERY_AGGREGATE_MAX_SORTS, QUERY_AGGREGATE_OPERATIONS } from '../entity/query-aggregate.ts';
 export type { CompileQueryContractOptions, CompiledQuery, ExecuteQueryPageOptions, PendingQueryWrite, QueryDependency } from '../query-scoped-read.ts';
 export { QueryContentionError, QueryScopedReadError, acceptQueryPage, queryAuthorizationFields, readCommittedRevision, withReadSnapshot } from '../query-scoped-read.ts';
 export type { KeyedRateLimiter } from '../rate-limit.ts';

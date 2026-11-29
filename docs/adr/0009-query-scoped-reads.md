@@ -214,10 +214,10 @@ must land before the legacy form can be collapsed.
 | # | Real Scope form | Required semantics and source | Workbench coverage at B5 | Status / next owner |
 | --- | --- | --- | --- | --- |
 | 1 | Saved table views and local query state | Views persist columns, primary/secondary sort, filters, query text, boolean expression and pins in table preferences; applying a view resets paging (`scope2/src/state/types.ts:85-111`, `scope2/src/features/tables/slice.ts:87-128`). | The query subset maps to `QueryContract`; names, columns, pins and view ids remain presentation metadata. Secondary sort is not part of the row-page contract. | **Partial.** Keep view storage in Scope; E2/G4 own query parity. |
-| 2 | Ordinary DataTable list queries | Search becomes `contains`; facet terms become `eq`; multi-value facets become OR groups; an explicit AND/OR/NOT expression shadows flat state (`scope2/src/lib/query-request.ts:18-27,88-104`, `scope2/src/lib/query-to-sql.ts:54-84,117-139`). Requests carry one sort and offset/limit; results add `filteredTotal`, authorized `total` and `hasMore` (`scope2/backend/contract/access-and-query.ts:270-287`, `scope2/backend/repository/methods-rows.ts:68-98`). The ten table schemas are projects, artefacts, transcripts, turns, speakers, codes, cases, notes, jobs and members, each with a required membership/project scope (`scope2/backend/table-sql-schemas.ts:30-221`). | Scalar filters, boolean trees, one host-field sort, keyset/offset paging, counts, revision and compiled-grant authorization are covered (`src/public/query-contracts.ts:50-75`). `unassigned` maps to `isEmpty`/SQL NULL, not a sentinel equality (`scope2/backend/table-sql-schemas.ts:95-98`). Secondary, computed and relation-derived sorts are absent. | **Partial.** B21 owns secondary/aggregate sort; E2 owns Scope parity. |
+| 2 | Ordinary DataTable list queries | Search becomes `contains`; facet terms become `eq`; multi-value facets become OR groups; an explicit AND/OR/NOT expression shadows flat state (`scope2/src/lib/query-request.ts:18-27,88-104`, `scope2/src/lib/query-to-sql.ts:54-84,117-139`). Requests carry one sort and offset/limit; results add `filteredTotal`, authorized `total` and `hasMore` (`scope2/backend/contract/access-and-query.ts:270-287`, `scope2/backend/repository/methods-rows.ts:68-98`). The ten table schemas are projects, artefacts, transcripts, turns, speakers, codes, cases, notes, jobs and members, each with a required membership/project scope (`scope2/backend/table-sql-schemas.ts:30-221`). | Scalar filters, boolean trees, one host-field sort, keyset/offset paging, counts, revision and compiled-grant authorization are covered (`src/public/query-contracts.ts:50-75`). `unassigned` maps to `isEmpty`/SQL NULL, not a sentinel equality (`scope2/backend/table-sql-schemas.ts:95-98`). Secondary, computed and relation-derived sorts are absent from row pages; B21 aggregate sort covers grouped analytics. | **Partial.** E2 owns Scope row-page parity; E4 owns aggregate parity. |
 | 3 | Dynamic artefact/speaker property families | Every artefact property can be a column/sort; facets are limited to kind/date/location. Date is numeric and search includes property values (`scope2/src/components/screens/corpus.tsx:152-235`). Physical values are one TEXT column keyed by host + property name; speaker property storage exists but has no equivalent query surface in this corpus (`scope2/backend/schema.ts:37-42,208-213`). | Mixed host/dynamic AND/OR/NOT, multiple dynamic predicates, one dynamic-property sort, counts and element-level grants are covered (`src/public/query-contracts.ts:128-146`). Family pages return host rows, not dynamic property columns. | **Partial.** C3/E1 must declare typed catalog/element entities, grants and projection. |
-| 4 | Insights quote/span boolean and facet queries | Search spans quote text, artefact name, display speaker and code labels; code all/any, artefact and speaker facets combine through a recursive AND/OR/NOT grammar (`scope2/src/lib/insight-query.ts:23-30`, `scope2/src/lib/insight-query-expression.ts:2-7`, `scope2/src/lib/insight-rows.ts:87-150`). | The boolean grammar is covered, but Quote/Span host rows, quote-code membership, speaker overrides, derived search fields, distinct quote counts and per-code rail counts are not declared scalar fields or family counts. | **Partial.** C3/E1 model the rows; B21 owns grouped facet counts; E2 owns query parity. |
-| 5 | Project analytics/grouped aggregate DTO | Totals, per-code text/media/artefact/speaker frequencies, co-occurrence, code×speaker/case matrices, coverage and ratios are produced in one project transaction (`scope2/backend/repository/analytics.ts:31-88,135-310`). | `filteredTotal`/`total` are row counts only. There is no grouping, distinct-count, matrix, co-occurrence, ratio or aggregate-result contract. | **Gap — B21;** E4 ports the analytics corpus. No service-account or direct-SQL exception. |
+| 4 | Insights quote/span boolean and facet queries | Search spans quote text, artefact name, display speaker and code labels; code all/any, artefact and speaker facets combine through a recursive AND/OR/NOT grammar (`scope2/src/lib/insight-query.ts:23-30`, `scope2/src/lib/insight-query-expression.ts:2-7`, `scope2/src/lib/insight-rows.ts:87-150`). | The boolean and grouped-count grammars are covered, but Quote/Span host rows, quote-code membership, speaker overrides and derived search fields are not declared scalar fields or family counts. | **Partial.** C3/E1 model the rows; E2 owns query parity. |
+| 5 | Project analytics/grouped aggregate DTO | Totals, per-code text/media/artefact/speaker frequencies, co-occurrence, code×speaker/case matrices, coverage and ratios are produced in one project transaction (`scope2/backend/repository/analytics.ts:31-88,135-310`). | B21 now provides typed dimensions, count/count-distinct/sum/avg/min/max measures, deterministic secondary sort, totals and revision provenance under the compiled grant. Scope's DTO and corpus is not yet ported. | **Partial — B21 landed;** E4 ports the analytics corpus. No service-account or direct-SQL exception. |
 | 6 | Multimodal index-status grouped read | Active/staging generation, readiness, provider availability/reason, modality counts, stale-source count and the latest 20 indexing jobs (`scope2/backend/multimodal-index/status.ts:20-35,37-136`). | The bounded jobs list is an ordinary entity query; readiness and `GROUP BY modality` counts are not. | **Gap — B21** for grouped status; B17/B23 own typed search/index seams. |
 | 7 | Passage FTS search | Literal quoted terms combined by FTS5 AND; project/code/case/`includeUncoded` filters; rank then passage id; bounded limit; each hit carries its projected source revision (`scope2/backend/passage-search/filter.ts:17-25,42-95`, `scope2/backend/passage-search/effects.ts:88-135`). | Workbench has a separate FTS/vector/hybrid search contract (`src/public/client-query.ts:66-129`), but not Scope's code/case/uncoded predicates combined with query revision, counts and invalidation. The FTS plugin accepts only its configured scope predicate. | **Partial — B6.** Choose one index path and define field-predicate consumption. |
 | 8 | Multimodal hybrid/semantic/visual search | Text/image/similar-segment input, hybrid/lexical/semantic modes, modality/artefact/code/speaker/case filters, context neighbors, neighbour bonus, grouped hits and paging. Responses disclose effective/degraded mode, readiness, total groups and truncation (`scope2/backend/contract/multimodal.ts:128-160`, `scope2/backend/multimodal-search/validation.ts:77-147`, `scope2/backend/multimodal-search/service.ts:199-281`). | Separate Workbench search plugins do not provide this query/result vocabulary. Image input, similar-to exclusion, modality quotas, context expansion and grouped output are outside query/family. | **Gap — B6/B23.** Preserve the legacy path until parity is proven. |
@@ -239,27 +239,54 @@ must land before the legacy form can be collapsed.
 
 ### Retirement decision and executable proof
 
-B5 removes **no legacy query form**. The covered subsets may be collapsed only
-after the Scope entities, grants, families and parity corpus exist. Secondary
-sort, grouped/facet analytics, derived Insights fields and multimodal filters
-remain explicit B6/B21/E2/E4/G4 work; they are not silently downgraded to client
-filtering or direct SQL.
+B5 removed **no legacy query form**, and B21 removes none. The covered subsets
+may be collapsed only after the Scope entities, grants, families and parity
+corpus exist. Scope's analytics DTO remains E4; derived Insights fields remain
+C3/E1/E2; multimodal filters remain B6/B23. None are silently downgraded to
+client filtering or direct SQL.
 
 The proof suites are:
 
 - `test/unified-query-contract.test.mjs` — saved-list paging, a distinct Insights
-  boolean shape, dynamic DataTable predicates/sort, and fail-closed B21 boundaries
-  for grouping, facets, aggregates and secondary sort.
+  boolean shape, dynamic DataTable predicates/sort, and the fail-closed row-page
+  boundary that routes grouping, facets, aggregates and secondary sort to B21.
 - `test/w5-query-search-vector.test.mjs` — current-row search admission, FTS scope
   versus extra structured filters, and selective vector equality predicates
   applied before pagination.
 - The focused query suite passes 82/82 on the B5 candidate.
 
+## B21 grouped/aggregate contract
+
+`compileQueryAggregate` and `executeQueryAggregate` extend the same authorized
+query contract rather than adding a second read machine:
+
+- Filters reuse the existing flat/AND/OR/NOT grammar and compiled `scopeFilter`.
+- `groupBy` accepts at most four declared scalar dimensions; an empty list
+  produces one totals row.
+- Measures are closed and typed: `count`, `countDistinct`, `sum`, `avg`, `min`
+  and `max`. Numeric measures reject non-numeric fields; aliases must be safe,
+  unique and distinct from dimensions.
+- At most four sort keys may reference a dimension or measure alias. Remaining
+  dimensions are appended ascending as a deterministic tie-break.
+- Results are bounded to 500 rows and offset 100,000, optionally include the
+  total group count, and carry the same `_CommittedRevision.actions` token as
+  row pages. Rows, totals and revision are read in one SQLite snapshot.
+- No raw SQL, free-form query program, service account or direct-SQL exception
+  is introduced.
+
+B21 exposes the root library surface used by server-side Scope adapters.
+Browser/HTTP client exposure remains E2/G4 work after the stale declaration lane
+handoff; it does not weaken the server-side grant-checked capability.
+
+The executable analytics corpus in `test/unified-query-contract.test.mjs`
+proves code×speaker matrices, distinct-turn coverage, grouped co-occurrence,
+media range aggregates plus authorized overlap reads, secondary sort,
+cross-principal isolation, fail-closed validation and snapshot consistency.
+
 ## Still deferred
 
 - Empty-scope subscribe (zero visible rows at register time).
-- Grouped/aggregate analytics and facet matrices (B21); row-page counts are not
-  a grouped-query contract.
+- Scope analytics DTO/corpus port (E4); the B21 aggregate primitives are landed.
 - Typed structured predicates inside FTS/vector candidate selection (B6); the
   current search plugins expose narrower query-specific filter shapes.
 

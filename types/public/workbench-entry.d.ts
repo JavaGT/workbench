@@ -27,6 +27,8 @@ export type { PrincipalSnapshotAccessTrigger, PrincipalSnapshotAuthorize } from 
 export { UnknownPrincipalStatusError, anonymous, collapseForAdmission, statusOf } from '../src/principal.js';
 export type { CompiledQueryFamily, DynamicValueType, ExecuteQueryFamilyOptions, QueryFamilyDeclaration } from '../src/query-family.js';
 export { createQueryFamilyRegistry, queryFamilyDependencies } from '../src/query-family.js';
+export type { CompiledQueryAggregate, QueryAggregateContract, QueryAggregateMeasure, QueryAggregateOperation, QueryAggregateResult, QueryAggregateSort } from '../src/entity/query-aggregate.js';
+export { compileQueryAggregate, executeQueryAggregate, QUERY_AGGREGATE_MAX_DIMENSIONS, QUERY_AGGREGATE_MAX_LIMIT, QUERY_AGGREGATE_MAX_MEASURES, QUERY_AGGREGATE_MAX_OFFSET, QUERY_AGGREGATE_MAX_SORTS, QUERY_AGGREGATE_OPERATIONS } from '../src/entity/query-aggregate.js';
 export type { CompileQueryContractOptions, CompiledQuery, ExecuteQueryPageOptions, PendingQueryWrite, QueryDependency } from '../src/query-scoped-read.js';
 export { QueryContentionError, QueryScopedReadError, acceptQueryPage, queryAuthorizationFields, readCommittedRevision, withReadSnapshot } from '../src/query-scoped-read.js';
 export type { KeyedRateLimiter } from '../src/rate-limit.js';

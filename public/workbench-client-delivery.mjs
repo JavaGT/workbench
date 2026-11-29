@@ -7,8 +7,8 @@ import { install3 } from './workbench-client-delivery-ops-4.mjs';
 import { install4 } from './workbench-client-delivery-ops-5.mjs';
 
 // Package-internal adapter seam. The public session interface stays small;
-// compatibility facades can mark an uncertain operation failed without
-// re-implementing delivery, and discard it only after the caller chooses to.
+// compatibility facades configure recovery policy and translate transport
+// callbacks without re-implementing delivery, cursor, or retry authority.
 export const LIVE_DELIVERY_INTERNALS = Symbol('workbench.liveDeliveryInternals');
 
 export function createLiveDeliverySession({
@@ -73,6 +73,9 @@ return {
       fail: (opId, error) => S.failOperation(opId, error),
       discard: (opId) => S.discardOperation(opId),
       deliverNow: (envelopes, generation) => S.deliverNow(envelopes, generation),
+      deliverTerminal: (envelope, generation) => S.deliverTerminal(envelope, generation),
+      configureRecovery: (policy) => S.configureRecovery(policy),
+      whenSettled: () => S.whenSettled(),
     }),
     operations() {
       return [...S.operations.values()].map((operation) => Object.freeze({

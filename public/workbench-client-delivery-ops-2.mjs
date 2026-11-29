@@ -53,7 +53,9 @@ S.applyEvent = function applyEvent(envelope)  {
       nextSnapshot = S.fold(S.baseSnapshot, envelope);
     } catch {
       // A failed fold must not advance the cursor or acknowledgement fence.
-      return { status: 'resync' };
+      // Catch-up adapters may retry the authoritative suffix after earlier
+      // rows committed; ordinary live delivery still escalates to a snapshot.
+      return { status: 'fold-error' };
     }
     // A fold callback may synchronously trigger terminal revocation through a
     // host lifecycle reaction. Do not restore state after that fail-closed turn.
@@ -61,6 +63,7 @@ S.applyEvent = function applyEvent(envelope)  {
     S.baseSnapshot = nextSnapshot;
     S.cursor = decision.cursor;
     S.lastSnapshotInstalledFromReceipt = false;
+    S.clearStale();
     const actionId = envelope.event?.actionId;
     const operation = actionId ? S.operations.get(actionId) : null;
     if (operation) {
@@ -91,6 +94,7 @@ S.applyState = function applyState(envelope)  {
     S.baseSnapshot = nextSnapshot;
     S.cursor = decision.cursor;
     S.lastSnapshotInstalledFromReceipt = false;
+    S.clearStale();
     // A whole-state replacement names no per-action echo, so every delivered
     // operation whose confirmed receipt fence the replacement cursor covers is
     // reconciled — the same fence rule applyEvent uses for an echo.
@@ -325,6 +329,7 @@ S.applySnapshotPatch = function applySnapshotPatch(envelopeOrBatch, previous = n
     S.baseSnapshot = nextSnapshot;
     S.cursor = verdict.cursor;
     S.lastSnapshotInstalledFromReceipt = false;
+    S.clearStale();
     S.projectionToken = valid[valid.length - 1].projectionToken;
     const echoed = new Set();
     for (const checked of valid) for (const id of checked.actionIds ?? []) echoed.add(id);

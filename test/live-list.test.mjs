@@ -20,6 +20,12 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+async function waitFor(predicate) {
+  const deadline = Date.now() + 1000;
+  while (!predicate() && Date.now() < deadline) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(predicate(), 'condition did not become true');
+}
+
 function snapshotUrl(e, id) { return `/api/${e}/${id}/snapshot`; }
 function eventsSinceUrl(e, id, cursor) { return `/api/${e}/${id}/events?cursor=${cursor}`; }
 
@@ -342,7 +348,12 @@ describe('LiveList', () => {
 
   it('installs created text reducer seeds before a following applied event', async () => {
     const channel = makeFakeChannel();
-    const fetchImpl = async () => ({ ok: true, json: async () => ({ snapshot: { id: '1', body: '' }, seq: 0 }) });
+    const fetchImpl = async (url) => ({
+      ok: true,
+      json: async () => String(url).includes('/events')
+        ? { events: [] }
+        : { snapshot: { id: '1', body: '' }, seq: 0 },
+    });
     const list = new LiveList({ entity: 'Doc', id: '1', channel, fetchImpl, snapshotUrl: () => '/snapshot', eventsSinceUrl: () => '/events' });
     await list.subscribe();
     const reducers = [{ entity: 'Doc', id: '1', field: 'body', reducer: 'workbench.text', version: 1, checkpoint: textCheckpoint(createTextState()) }];
@@ -1192,6 +1203,161 @@ describe('LiveList', () => {
     assert.equal(resyncCalls, 1);
     await new Promise((resolve) => setTimeout(resolve, 35));
     assert.equal(resyncCalls, 2);
+    await list.close();
+  });
+
+  it('delegates recovery to one canonical session while keeping ordinary live folds synchronous', async () => {
+    const channel = makeFakeChannel();
+    channel._setAck({ currentSeq: 1 });
+    const list = new LiveList({
+      entity: 'ticket', id: '1', channel,
+      fetchImpl: makeFakeFetch([{ match: '/snapshot', response: { snapshot: { title: 'old' }, seq: 1 } }]),
+      snapshotUrl, eventsSinceUrl,
+    });
+    assert.equal(list.status, 'idle');
+    for (const retired of ['_queue', '_resync', '_scheduleResync', '_hasUnresolvedGap', '_resyncAttempt', '_resyncRetryTimer', '_snapshotRequiredSeq']) {
+      assert.equal(retired in list, false, `${retired} must not remain in the LiveList adapter`);
+    }
+
+    await list.subscribe();
+    assert.ok(list._session, 'the canonical delivery session owns the cursor and recovery');
+    const renders = [];
+    const changes = [];
+    list.onRender((state) => renders.push(state));
+    list.onChange((change) => changes.push(change));
+    channel.emit({
+      type: 'event', entity: 'ticket', id: '1', seq: 2, seqSpan: [2, 2],
+      event: { type: 'ticket.updated', data: {} }, delta: { title: { set: 'new' } },
+    });
+
+    assert.equal(list.cursor, 2);
+    assert.equal(list.state.title, 'new');
+    assert.equal(renders.length, 1);
+    assert.equal(changes.at(-1).seq, 2);
+    await list.close();
+  });
+
+  it('orders initial and catch-up text persistence observations and holds readiness for all of them', async () => {
+    const { ops, reference } = sequentialInsertOps(2);
+    const gates = [deferred(), deferred(), deferred()];
+    const observations = [];
+    const channel = makeFakeChannel();
+    channel._setAck({ currentSeq: 2 });
+    const reducers = [{ entity: 'Doc', id: '1', field: 'body', reducer: 'workbench.text', version: 1, checkpoint: textCheckpoint(createTextState()) }];
+    const fetchImpl = async (url) => ({
+      ok: true,
+      json: async () => String(url).includes('/events')
+        ? { events: ops.map((operation, index) => ({ seq: index + 1, type: 'Doc.body.applied', data: { id: '1', operation } })) }
+        : { snapshot: { id: '1', body: '' }, seq: 0, reducers },
+    });
+    const list = new LiveList({
+      entity: 'Doc', id: '1', channel, fetchImpl,
+      snapshotUrl: () => '/snapshot', eventsSinceUrl: () => '/events',
+      onTextReducer: async (observation) => {
+        const index = observations.length;
+        observations.push(observation);
+        await gates[index].promise;
+      },
+    });
+    let ready = false;
+    const subscribing = list.subscribe().then(() => { ready = true; });
+
+    await waitFor(() => observations.length === 1);
+    assert.equal(ready, false);
+    assert.equal(typeof observations[0].epoch, 'string');
+    gates[0].resolve();
+    await waitFor(() => observations.length === 2);
+    assert.equal(ready, false);
+    assert.deepEqual(observations[1].operation, ops[0]);
+    gates[1].resolve();
+    await waitFor(() => observations.length === 3);
+    assert.equal(ready, false);
+    assert.deepEqual(observations[2].operation, ops[1]);
+    gates[2].resolve();
+    await subscribing;
+
+    assert.equal(ready, true);
+    assert.equal(list.cursor, 2);
+    assert.equal(list.state.body, reference);
+    await list.close();
+  });
+
+  it('escalates an annotated operated event to an authoritative snapshot without folding it', async () => {
+    const channel = makeFakeChannel();
+    channel._setAck({ currentSeq: 1 });
+    let snapshots = 0;
+    const fetchImpl = async () => ({
+      ok: true,
+      json: async () => {
+        snapshots += 1;
+        return snapshots === 1
+          ? { snapshot: { body: { kind: 'workbench.annotatedText.recipient', version: 1 } }, seq: 1 }
+          : { snapshot: { body: { kind: 'workbench.annotatedText.recipient', version: 1, blocks: [{ kind: 'restricted', id: 'b1' }] } }, seq: 2 };
+      },
+    });
+    const list = new LiveList({ entity: 'Doc', id: '1', channel, fetchImpl, snapshotUrl: () => '/snapshot', eventsSinceUrl: () => '/events' });
+    await list.subscribe();
+    channel.emit({
+      type: 'event', entity: 'Doc', id: '1', seq: 2, seqSpan: [2, 2],
+      event: { type: 'Doc.body.operated', data: { operation: ['not', 'foldable', 'here'] } },
+    });
+    await waitFor(() => snapshots === 2 && list.cursor === 2);
+
+    assert.deepEqual(list.state.body.blocks, [{ kind: 'restricted', id: 'b1' }]);
+    await list.close();
+  });
+
+  it('preserves stale, resync, render and terminal-removal callback semantics through the session', async () => {
+    const channel = makeFakeChannel();
+    channel._setAck({ currentSeq: 1 });
+    let snapshots = 0;
+    const fetchImpl = async (url) => ({
+      ok: true,
+      json: async () => {
+        if (String(url).includes('/events')) return { resync: 'stale', reason: 'test' };
+        snapshots += 1;
+        return snapshots === 1
+          ? { snapshot: { title: 'old' }, seq: 1 }
+          : { snapshot: { title: 'fresh' }, seq: 2 };
+      },
+    });
+    const list = new LiveList({ entity: 'ticket', id: '1', channel, fetchImpl, snapshotUrl, eventsSinceUrl });
+    const statuses = [];
+    const changes = [];
+    const renders = [];
+    list.onStatusChange((status) => statuses.push(status));
+    list.onChange((change) => changes.push(change));
+    list.onRender((state) => renders.push(state));
+    await list.subscribe();
+
+    channel.checkpoint('ticket', '1', 2);
+    await waitFor(() => list.cursor === 2 && list.status === 'idle');
+    assert.ok(statuses.includes('resyncing'));
+    assert.ok(statuses.includes('stale'));
+    assert.ok(changes.some((change) => change.kind === 'resync' && change.seq === 2 && change.state.title === 'fresh'));
+
+    channel.emit({ type: 'event', entity: 'ticket', id: '1', seq: 3, seqSpan: [3, 3], event: { type: 'ticket.removed' } });
+    assert.equal(list.cursor, 3);
+    assert.equal(list.state, null);
+    assert.equal(list.status, 'removed');
+    assert.equal(changes.at(-1).kind, 'remove');
+    assert.equal(changes.at(-1).seq, 3);
+    assert.equal(renders.at(-1), null);
+    await list.close();
+  });
+
+  it('rejects an initial snapshot failure without turning bootstrap into a retry loop', async () => {
+    const channel = makeFakeChannel();
+    let snapshots = 0;
+    const list = new LiveList({
+      entity: 'ticket', id: '1', channel,
+      fetchImpl: async () => { snapshots += 1; return { ok: false, status: 503 }; },
+      snapshotUrl, eventsSinceUrl,
+      resyncBackoffBase: 1,
+    });
+    await assert.rejects(list.subscribe(), /http 503/);
+    assert.equal(snapshots, 1);
+    assert.equal(list.status, 'stale');
     await list.close();
   });
 

@@ -45,7 +45,10 @@ S.reconnect = async function reconnect()  {
         } while (S.reconnectRequested && !S.closed && S.status !== 'revoked');
         if (!S.reconnectRequested && !S.closed && S.status === 'live') S.settleAdmissions(true);
       } catch (error) {
-        if (!S.closed && S.status !== 'revoked') S.becomeUnavailable();
+        if (!S.closed && S.status !== 'revoked') {
+          if (S.recoverableStale) S.markStale();
+          else S.becomeUnavailable();
+        }
         throw error;
       } finally {
         S.reconnecting = false;

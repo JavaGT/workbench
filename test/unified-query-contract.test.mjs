@@ -1063,7 +1063,7 @@ test('B21 aggregate rows, total groups and revision share one SQLite snapshot', 
   }
 });
 
-test('B21 quoted aliases support SQL keywords without changing sort meaning', () => {
+test('B21 quoted and camelCase aliases preserve measure sort meaning', () => {
   const { db, CodeApplication } = setupAnalytics();
   try {
     const compiled = compileQueryAggregate({
@@ -1077,6 +1077,19 @@ test('B21 quoted aliases support SQL keywords without changing sort meaning', ()
       { codeId: 'codeC', order: 1 },
       { codeId: 'codeA', order: 2 },
       { codeId: 'codeB', order: 2 },
+    ]);
+
+    const camelCase = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: ['codeId'],
+      measures: [{ op: 'count', alias: 'totalMs' }],
+      sort: [{ key: 'totalMs', direction: 'desc' }],
+      limit: 10,
+    }, CodeApplication);
+    assert.deepEqual(executeQueryAggregate(db, CodeApplication, alice, camelCase).rows, [
+      { codeId: 'codeA', totalMs: 2 },
+      { codeId: 'codeB', totalMs: 2 },
+      { codeId: 'codeC', totalMs: 1 },
     ]);
   } finally {
     db.close();
@@ -1100,6 +1113,7 @@ test('B21 aggregate contracts fail closed on unsafe fields, measures, aliases an
   assert.throws(() => compileQueryAggregate({ ...base, measures: [{ op: 'count', alias: 'CODEID' }] }, CodeApplication), /collides with a group field/);
   assert.throws(() => compileQueryAggregate({ ...base, measures: [{ op: 'count', alias: 'n' }, { op: 'count', alias: 'N' }] }, CodeApplication), /duplicate measure alias/);
   assert.throws(() => compileQueryAggregate({ ...base, sort: [{ key: 'missing', direction: 'asc' }] }, CodeApplication), /unknown group field or measure alias/);
+  assert.throws(() => compileQueryAggregate({ ...base, sort: [{ key: 'n', direction: 'asc' }, { key: 'N', direction: 'desc' }] }, CodeApplication), /duplicate sort key/);
   assert.throws(() => compileQueryAggregate({ ...base, groupBy: Array(5).fill('codeId') }, CodeApplication), /at most 4/);
   assert.throws(() => compileQueryAggregate({ ...base, limit: 501 }, CodeApplication), /1 through 500/);
 });

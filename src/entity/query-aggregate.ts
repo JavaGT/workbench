@@ -159,14 +159,16 @@ function parseSort(value: unknown, keys: ReadonlySet<string>): readonly QueryAgg
   if (value === undefined) return Object.freeze([]);
   const entries = arrayValue(value, 'sort');
   if (entries.length > QUERY_AGGREGATE_MAX_SORTS) fail(`sort may contain at most ${QUERY_AGGREGATE_MAX_SORTS} entries.`);
+  const normalizedKeys = new Set([...keys].map((key) => key.toLowerCase()));
   const seen = new Set<string>();
   const sort = entries.map((entry) => {
     const item = objectValue(entry, 'sort entry');
     assertKeys(item, SORT_KEYS, 'sort entry');
     const key = identifier(item.key, 'sort key');
-    if (!keys.has(key)) fail(`sort references unknown group field or measure alias '${key}'.`);
-    if (seen.has(key)) fail(`duplicate sort key '${key}'.`);
-    seen.add(key);
+    const keyName = key.toLowerCase();
+    if (!normalizedKeys.has(keyName)) fail(`sort references unknown group field or measure alias '${key}'.`);
+    if (seen.has(keyName)) fail(`duplicate sort key '${key}'.`);
+    seen.add(keyName);
     const direction = item.direction ?? 'asc';
     if (direction !== 'asc' && direction !== 'desc') fail('sort direction must be asc or desc.');
     return Object.freeze({ key, direction });
@@ -207,8 +209,9 @@ export function compileQueryAggregate(input: unknown, entity: QueryEntity): Comp
   if (measureEntries.length === 0 || measureEntries.length > QUERY_AGGREGATE_MAX_MEASURES) {
     fail(`measures must contain 1 through ${QUERY_AGGREGATE_MAX_MEASURES} entries.`);
   }
-  const aliases = new Set<string>();
-  const measures = measureEntries.map((entry) => parseMeasure(entry, entity, aliases, dimensionKeys));
+  const aliasKeys = new Set<string>();
+  const measures = measureEntries.map((entry) => parseMeasure(entry, entity, aliasKeys, dimensionKeys));
+  const aliases = new Set(measures.map((measure) => measure.alias));
 
   const limit = contract.limit;
   if (!Number.isSafeInteger(limit) || Number(limit) < 1 || Number(limit) > QUERY_AGGREGATE_MAX_LIMIT) {

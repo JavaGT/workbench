@@ -1053,6 +1053,46 @@ describe('LiveList', () => {
     await list.close();
   });
 
+  it('serializes checkpoint catch-up ahead of live events beyond its fence', async () => {
+    const channel = makeFakeChannel();
+    channel._setAck({ currentSeq: 5 });
+    const catchup = deferred();
+    const fetch = async (url) => String(url).includes('/events')
+      ? catchup.promise
+      : { ok: true, json: async () => ({ snapshot: { title: 'seed' }, seq: 5 }) };
+    const list = new LiveList({
+      entity: 'ticket', id: '1', channel, fetchImpl: fetch,
+      snapshotUrl, eventsSinceUrl,
+    });
+    await list.subscribe();
+
+    channel.checkpoint('ticket', '1', 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    for (let seq = 6; seq <= 11; seq += 1) {
+      channel.emit({
+        type: 'event', entity: 'ticket', id: '1', seq, seqSpan: [seq, seq],
+        event: { type: 'ticket.updated', data: { title: `live-${seq}` } },
+      });
+    }
+    catchup.resolve({
+      ok: true,
+      json: async () => ({
+        events: Array.from({ length: 5 }, (_, index) => ({
+          seq: index + 6,
+          type: 'ticket.updated',
+          data: { title: `replay-${index + 6}` },
+        })),
+      }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assert.equal(list.cursor, 11);
+    assert.equal(list.state.title, 'live-11');
+    assert.equal(list.status, 'idle');
+    assert.equal(list._session.status, 'live');
+    await list.close();
+  });
+
   it('close during a deferred snapshot prevents subscription and rejects readiness', async () => {
     const snapshot = deferred();
     let subscribeCalls = 0;

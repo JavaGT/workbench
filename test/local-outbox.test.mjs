@@ -669,13 +669,14 @@ describe('per-kind conflict behavior on resend', () => {
     const bump = store.action('Todo.bump', { method: 'POST', path: '/todos/bump' });
     transport.gate.online = false;
 
-    const result = await bump({ value: 1 });
+    const result = await bump({ id: '1', value: 1 });
     assert.equal(result.status, 'queued');
     const [row] = store.outbox();
     assert.equal(row.kind, 'action');
     assert.equal(row.method, 'POST');
     assert.equal(row.url, 'http://test/todos/bump');
-    assert.deepEqual(JSON.parse(row.body), { value: 1 });
+    assert.equal(row.targetScope, 'Todo:1');
+    assert.deepEqual(JSON.parse(row.body), { id: '1', value: 1 });
     store.close();
   });
 
@@ -767,6 +768,28 @@ describe('reload durability', () => {
 // ---------------------------------------------------------------------------
 
 describe('outbox rows in the local log', () => {
+  it('reload sweeps a committed row orphaned by a leader crash', async () => {
+    const db = freshDbName();
+    const log = await openLocalLog(db);
+    await log.outboxAppend({
+      actionId: 'committed-1', opId: 'op_1', entity: 'Todo', rowId: '1', kind: 'update',
+      payload: { title: 'x' }, body: '{"title":"x"}', targetScope: 'Todo:1',
+      status: 'committed', committedSeq: 4, resultRow: { id: '1', title: 'x' },
+      attempts: 1, createdAt: 1, updatedAt: 1, timestamp: 1,
+    });
+    log.close();
+
+    const { make } = makeStore({ db });
+    const store = await make();
+    await waitFor(async () => {
+      const check = await openLocalLog(db);
+      const rows = await check.outboxEntries(0);
+      check.close();
+      return rows.length === 0;
+    });
+    store.close();
+  });
+
   it('prune never drops outbox rows — they are live mutations, not history', async () => {
     const db = freshDbName();
     const log = await openLocalLog(db);

@@ -799,6 +799,121 @@ test('dynamic property sort orders with element authz, deterministic id ASC tie-
   }
 });
 
+test('B5 corpus: saved-list and Insights boolean forms execute as typed authorized pages', () => {
+  const { db, StudyItem } = setupStudyItems();
+  try {
+    const savedList = compileQueryContract({
+      entity: 'StudyItem',
+      filters: [
+        { field: 'projectId', op: 'eq', value: 'p1' },
+        { field: 'status', op: 'in', value: ['open', 'review'] },
+        { field: 'archived', op: 'eq', value: false },
+      ],
+      sort: { field: 'createdAt', direction: 'desc' },
+      pageSize: 1,
+    }, StudyItem);
+    const first = executeQueryPage(db, StudyItem, alice, savedList, {
+      includeCount: true,
+      includeTotal: true,
+    });
+    assert.deepEqual(first.rows.map((row) => row.id), ['s2']);
+    assert.equal(first.filteredTotal, 2);
+    assert.equal(first.total, 5, 'the unfiltered total remains grant-scoped');
+    const second = executeQueryPage(db, StudyItem, alice, savedList, { cursor: first.nextCursor });
+    assert.deepEqual(second.rows.map((row) => row.id), ['s1']);
+    assert.equal(second.nextCursor, null);
+
+    const insightsBoolean = compileQueryContract({
+      entity: 'StudyItem',
+      where: {
+        kind: 'and',
+        children: [
+          {
+            kind: 'or',
+            children: [
+              { kind: 'term', field: 'status', op: 'eq', value: 'open' },
+              { kind: 'term', field: 'status', op: 'eq', value: 'review' },
+            ],
+          },
+          { kind: 'not', child: { kind: 'term', field: 'archived', op: 'eq', value: true } },
+        ],
+      },
+      sort: { field: 'priority', direction: 'asc' },
+      pageSize: 10,
+    }, StudyItem);
+    const insights = executeQueryPage(db, StudyItem, alice, insightsBoolean, { includeCount: true });
+    assert.deepEqual(insights.rows.map((row) => row.id), ['s1', 's2']);
+    assert.equal(insights.filteredTotal, 2);
+    assert.deepEqual(executeQueryPage(db, StudyItem, bob, insightsBoolean).rows.map((row) => row.id), ['s6']);
+  } finally {
+    db.close();
+  }
+});
+
+test('B5 corpus: DataTable families combine host and dynamic predicates with dynamic sort', () => {
+  const { db, registry } = setupFamily();
+  try {
+    const page = registry.execute('studyArtefacts', db, alice, {
+      filters: [{ field: 'status', op: 'in', value: ['active', 'draft'] }],
+      dynamicFilters: [
+        { fieldId: 'f-region', op: 'contains', value: 'north' },
+        { fieldId: 'f-score', op: 'gte', value: 10 },
+      ],
+      sortByDynamicField: { fieldId: 'f-score', direction: 'desc' },
+      pageSize: 10,
+      includeCount: true,
+      includeTotal: true,
+    });
+    assert.deepEqual(page.rows.map((row) => row.id), ['a1', 'a3']);
+    assert.equal(page.filteredTotal, 2);
+    assert.equal(page.total, 4);
+    assert.ok(page.rows.every((row) => row.projectId === 'p1'), 'foreign host and element rows stay invisible');
+  } finally {
+    db.close();
+  }
+});
+
+test('B5 boundary: grouped analytics and facet requests fail closed until B21', () => {
+  const StudyItem = makeRecordEntity();
+  const base = {
+    entity: 'StudyItem',
+    sort: { field: 'id', direction: 'asc' },
+    pageSize: 10,
+  };
+  for (const key of ['groupBy', 'facets', 'aggregate']) {
+    assert.throws(
+      () => compileQueryContract({ ...base, [key]: ['status'] }, StudyItem),
+      (error) => error instanceof QueryScopedReadError && /unknown property/.test(error.message),
+      `${key} must not be mistaken for a supported row-page feature`,
+    );
+  }
+  assert.throws(
+    () => compileQueryContract({
+      ...base,
+      sort: [
+        { field: 'status', direction: 'asc' },
+        { field: 'priority', direction: 'desc' },
+      ],
+    }, StudyItem),
+    QueryScopedReadError,
+    'secondary sort belongs to the B21 grouped/aggregate contract, not this row page',
+  );
+
+  const { db, registry } = setupFamily();
+  try {
+    assert.throws(
+      () => registry.execute('studyArtefacts', db, alice, {
+        groupBy: ['status'],
+        sort: { field: 'id', direction: 'asc' },
+        pageSize: 10,
+      }),
+      /unknown property/,
+    );
+  } finally {
+    db.close();
+  }
+});
+
 test('concurrent writes during query execution do not cause QueryContentionError and see one atomic WAL snapshot', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wb-unified-query-wal-'));
   const file = join(dir, 'wal.sqlite');

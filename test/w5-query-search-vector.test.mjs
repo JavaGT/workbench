@@ -76,15 +76,15 @@ test('sanitizeFts5Query rejects malformed operator/quote/wildcard grammar', () =
   assert.throws(() => sanitizeFts5Query('x'.repeat(5000)), /characters/);
 });
 
-async function ftsKit(t) {
+async function ftsKit(t, scopeField) {
   const db = new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE Note (id TEXT PRIMARY KEY, title TEXT, body TEXT);');
+  db.exec('CREATE TABLE Note (id TEXT PRIMARY KEY, title TEXT, body TEXT, projectId TEXT);');
   const registry = createSearchPluginRegistry();
   const plugin = createFts5Plugin({
     id: 'note-fts',
     version: '1.0.0',
     tokenizer: 'porter',
-    source: { entity: 'Note', fields: ['title', 'body'] },
+    source: { entity: 'Note', fields: ['title', 'body'], ...(scopeField ? { scopeField } : {}) },
     admission: { entity: {}, adapter: ALLOW },
   });
   registry.register(plugin);
@@ -102,7 +102,8 @@ async function ftsKit(t) {
     await queue.close();
     db.close();
   });
-  const insert = db.prepare('INSERT INTO Note (id, title, body) VALUES (?, ?, ?)');
+  const statement = db.prepare('INSERT INTO Note (id, title, body, projectId) VALUES (?, ?, ?, ?)');
+  const insert = { run: (id, title, body, projectId = 'p1') => statement.run(id, title, body, projectId) };
   return { db, registry, insert };
 }
 
@@ -123,6 +124,30 @@ test('FTS5 search never leaks a SQLite syntax error for punctuation or stray ope
     assert.match(outcome.lastError.message, /FTS5 query/);
     assert.doesNotMatch(outcome.lastError.message, /fts5: syntax error/, 'sanitizer rejects before SQLite parses');
   }
+});
+
+test('B5 multimodal boundary: FTS accepts its typed scope but rejects extra structured filters', async (t) => {
+  const kit = await ftsKit(t, 'projectId');
+  kit.insert.run('own', 'needle in own project', 'body', 'p1');
+  kit.insert.run('foreign', 'needle in foreign project', 'body', 'p2');
+  assert.equal((await kit.registry.rebuild('note-fts')).ok, true);
+
+  const scoped = await kit.registry.search('note-fts', {
+    query: { text: 'needle', scope: { projectId: 'p1' } },
+    principal: alice,
+    limit: 10,
+  });
+  assert.equal(scoped.ok, true, scoped.lastError?.message);
+  assert.deepEqual(scoped.result.hits.map((hit) => hit.id), ['own']);
+
+  const structured = await kit.registry.search('note-fts', {
+    query: { text: 'needle', scope: { projectId: 'p1', status: 'open' } },
+    principal: alice,
+    limit: 10,
+  });
+  assert.equal(structured.ok, false);
+  assert.equal(structured.result, null);
+  assert.match(structured.lastError.message, /exactly 'projectId'/);
 });
 
 // ---- Bounded search windows --------------------------------------------------
@@ -179,7 +204,7 @@ test('cosine scoring treats length mismatches and NaNs as non-matches', () => {
 
 async function vectorKit(t) {
   const db = new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE Note (id TEXT PRIMARY KEY, embedding TEXT, embedding_model TEXT);');
+  db.exec('CREATE TABLE Note (id TEXT PRIMARY KEY, embedding TEXT, embedding_model TEXT, projectId TEXT NOT NULL);');
   const registry = createSearchPluginRegistry();
   const plugin = createVectorPlugin({
     id: 'note-vec',
@@ -205,10 +230,10 @@ async function vectorKit(t) {
     await queue.close();
     db.close();
   });
-  const insert = db.prepare('INSERT INTO Note (id, embedding, embedding_model) VALUES (?, ?, ?)');
+  const insert = db.prepare('INSERT INTO Note (id, embedding, embedding_model, projectId) VALUES (?, ?, ?, ?)');
   return {
     db, registry, plugin,
-    insert: (id, embedding) => insert.run(id, JSON.stringify(embedding), 'embed-v1'),
+    insert: (id, embedding, projectId = 'p1') => insert.run(id, JSON.stringify(embedding), 'embed-v1', projectId),
     state: () => db.prepare('SELECT active, model, dimensions FROM vec_note_vec_state').get(),
     count: (generation) => db.prepare(`SELECT count(*) AS count FROM vec_note_vec_g${generation}`).get().count,
   };
@@ -260,6 +285,43 @@ test('corrupt BLOBs are skipped in search and refused by validation', async (t) 
   const validated = await kit.registry.validate('note-vec');
   assert.equal(validated.ok, false);
   assert.match(validated.lastError.message, /non-finite/);
+});
+
+test('B5 multimodal boundary: vector equality predicates select candidates before pagination', async (t) => {
+  const kit = await vectorKit(t);
+  kit.insert('foreign-nearest', [1, 0], 'p2');
+  kit.insert('own-nearest', [0.9, 0.1], 'p1');
+  kit.insert('own-other', [0, 1], 'p1');
+  assert.equal((await kit.registry.rebuild('note-vec')).ok, true);
+
+  const first = await kit.registry.search('note-vec', {
+    principal: alice,
+    query: { model: 'embed-v1', vector: [1, 0], scope: { projectId: 'p1' } },
+    limit: 1,
+  });
+  assert.equal(first.ok, true, first.lastError?.message);
+  assert.deepEqual(first.result.hits.map((hit) => hit.id), ['own-nearest']);
+
+  const second = await kit.registry.search('note-vec', {
+    principal: alice,
+    query: { model: 'embed-v1', vector: [1, 0], scope: { projectId: 'p1' } },
+    offset: 1,
+    limit: 1,
+  });
+  assert.equal(second.ok, true, second.lastError?.message);
+  assert.deepEqual(second.result.hits.map((hit) => hit.id), ['own-other']);
+
+  const conjunctive = await kit.registry.search('note-vec', {
+    principal: alice,
+    query: {
+      model: 'embed-v1',
+      vector: [1, 0],
+      scope: { projectId: 'p1', embedding_model: 'embed-v1' },
+    },
+    limit: 10,
+  });
+  assert.equal(conjunctive.ok, true, conjunctive.lastError?.message);
+  assert.deepEqual(conjunctive.result.hits.map((hit) => hit.id), ['own-nearest', 'own-other']);
 });
 
 // ---- Query invalidation ------------------------------------------------------

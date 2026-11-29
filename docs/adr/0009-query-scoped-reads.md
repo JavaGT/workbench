@@ -166,12 +166,12 @@ subscriptions remain the row-patch experiment. Neither is this contract.
 
 `src/query-family.ts` — **registered query families** over a host entity plus a
 typed value catalog and element rows (Scope-style dynamic properties). Clients
-name a registered family and pass a validated field id + operator + value.
-There is no free-form client query program and no raw SQL. Execution reuses
-compiled host grants, the revision fence, keyset pagination, and invalidation
-signals. Dynamic sort-by-property-value and multi-field dynamic AND/OR in one
-request are deferred; phase 2 sorts declared host fields and applies one
-dynamic predicate.
+name a registered family and pass validated host and dynamic predicates, or a
+bounded AND/OR/NOT tree that mixes both. There is no free-form client query
+program and no raw SQL. Execution reuses compiled host/catalog/element grants,
+the revision fence, keyset or bounded offset pagination, counts, and
+invalidation signals. A request may sort by one declared host field or one
+dynamic property value, with the same deterministic `id ASC` tie-break.
 
 ## Resolved decisions (owner, 2026-09-13)
 
@@ -197,12 +197,69 @@ dynamic predicate.
    *definitions* (the compile-time registry) are a small set and are not this
    cap.
 
-## Deferred (not owner-blocking)
+## B5 real-query capability matrix (2026-11-29)
 
-- Sorting a page by a dynamic property value (join order + keyset on the
-  element column).
-- Several dynamic predicates in one family request (AND/OR across properties).
+**Evidence basis.** Workbench `bc0fa29ac4c75991cb32451b0aa57f74fa5ea73e`
+and the read-only Scope checkout at `7e6689a342b65a4d6640b5f96fbd0bfffe75ad0e`.
+The Scope checkout has 50 dirty paths, so the `scope2/...` citations below
+record the observed working tree, not a clean release. The executable proofs use
+synthetic Workbench fixtures; no Scope payload or production data is copied.
+
+**Status meanings.** **Covered** means the existing typed Workbench contract can
+express the required query semantics. **Partial** means the grammar covers a
+subset but Scope modeling/wiring or another Workbench ticket must finish it.
+**Gap** means no typed Workbench read contract exists and the named dependency
+must land before the legacy form can be collapsed.
+
+| # | Real Scope form | Required semantics and source | Workbench coverage at B5 | Status / next owner |
+| --- | --- | --- | --- | --- |
+| 1 | Saved table views and URL-persisted queries | Views persist columns, primary/secondary sort, filters, query text, boolean expression and pins; applying a view resets paging (`scope2/src/state/types.ts:85-111`, `scope2/src/features/tables/slice.ts:87-128`). | The query subset maps to `QueryContract`; names, columns, pins and view ids remain presentation metadata. Secondary sort is not part of the row-page contract. | **Partial.** Keep view storage in Scope; E2/G4 own query parity. |
+| 2 | Ordinary DataTable list queries | Search becomes `contains`; facet terms become `eq`; multi-value facets become OR groups; an explicit AND/OR/NOT expression can shadow flat state. Requests carry one sort, offset/limit, `filteredTotal`, authorized `total` and `hasMore` (`scope2/src/lib/query-request.ts:18-27`, `scope2/src/lib/query-to-sql.ts:54-84`). The ten table schemas are projects, artefacts, transcripts, turns, speakers, codes, cases, notes, jobs and members (`scope2/backend/table-sql-schemas.ts:30-221`). | Scalar filters, boolean trees, one host-field sort, keyset/offset paging, counts, revision and compiled-grant authorization are covered (`src/public/query-contracts.ts:50-75`). `unassigned` maps to `isEmpty`, not a sentinel equality. Secondary, computed and relation-derived sorts are absent. | **Partial.** B21 owns secondary/aggregate sort; E2 owns Scope parity. |
+| 3 | Dynamic artefact/speaker property families | Every dynamic property can be a column/facet/sort; Date is numeric and search includes property values (`scope2/src/components/screens/corpus.tsx:167-235`). Physical values are currently one TEXT column keyed by host + property name (`scope2/backend/schema.ts:37-42,208-213`). | Mixed host/dynamic AND/OR/NOT, multiple dynamic predicates, one dynamic-property sort, counts and element-level grants are covered (`src/public/query-contracts.ts:128-146`). Family pages return host rows, not dynamic property columns. | **Partial.** C3/E1 must declare typed catalog/element entities, grants and projection. |
+| 4 | Insights quote/span boolean and facet queries | Search spans quote text, artefact name, display speaker and code labels; code all/any, artefact and speaker facets combine with parentheses/NOT (`scope2/src/lib/insight-query.ts:23-30`, `scope2/src/lib/insight-rows.ts:87-150`). | The boolean grammar is covered, but Quote/Span host rows, quote-code membership, speaker overrides, derived search fields, distinct quote counts and per-code rail counts are not declared scalar fields or family counts. | **Partial.** C3/E1 model the rows; B21 owns grouped facet counts. |
+| 5 | Project analytics/grouped aggregate DTO | Totals, per-code text/media/artefact/speaker frequencies, co-occurrence, code×speaker/case matrices, coverage and ratios are produced in one project transaction (`scope2/backend/repository/analytics.ts:31-88,135-310`). | `filteredTotal`/`total` are row counts only. There is no grouping, distinct-count, matrix, co-occurrence, ratio or aggregate-result contract. | **Gap — B21.** No service-account or direct-SQL exception. |
+| 6 | Multimodal index-status grouped read | Active/staging generation, readiness, modality counts, stale-source count and the latest 20 indexing jobs (`scope2/backend/multimodal-index/status.ts:37-89`). | The bounded jobs list is an ordinary entity query; readiness and `GROUP BY modality` counts are not. | **Gap — B21** for grouped status; B17/B23 own typed search/index seams. |
+| 7 | Passage FTS search | Literal quoted terms combined by FTS5 AND; project/code/case/`includeUncoded` filters; rank then passage id; bounded limit (`scope2/backend/passage-search/filter.ts:17-25,42-95`, `scope2/backend/passage-search/effects.ts:88-135`). | Workbench has a separate FTS/vector/hybrid search contract (`src/public/client-query.ts:66-129`), but not Scope's code/case/uncoded predicates combined with query revision, counts and invalidation. The FTS plugin accepts only its configured scope predicate. | **Partial — B6.** Choose one index path and define field-predicate consumption. |
+| 8 | Multimodal hybrid/semantic/visual search | Text/image/similar-segment input, hybrid/lexical/semantic modes, modality/artefact/code/speaker/case filters, context neighbors, neighbour bonus, grouped hits and paging (`scope2/backend/contract/multimodal.ts:128-160`, `scope2/backend/multimodal-search/validation.ts:77-147`, `scope2/backend/multimodal-search/service.ts:199-281`). | Separate Workbench search plugins do not provide this query/result vocabulary. Image input, similar-to exclusion, modality quotas, context expansion and grouped output are outside query/family. | **Gap — B6/B23.** Preserve the legacy path until parity is proven. |
+| 9 | Workbench derived-vector search bridge | Model + raw vector within a project scope, with membership revocation, parent-revision fencing and purge (`scope2/backend/workbench-runtime.ts:216-251`). | Vector ranking, exact-match candidate predicates, current-parent admission and pagination are covered as search. Domain filters, grouped output and a shared query revision/invalidation identity are not. | **Partial — B6.** Keep search distinct until the unified contract is proven. |
+
+### Scope-side gaps exposed by the matrix
+
+- `executeWorkbenchTableQuery` is an adapter helper, not the production table
+  read path. It lacks transcripts, turns and members, does not accept/inject the
+  current `projectId`, and silently substitutes a default for unknown sort fields
+  (`scope2/backend/workbench-query.ts:25-81,110-160`).
+- Scope's parser does not enforce Workbench's expression depth, leaf or flat
+  filter bounds, so a saved/user expression can compile in Scope and then fail at
+  the Workbench boundary.
+- One TEXT property-value column cannot satisfy the family contract's typed
+  text/number/epoch/boolean/option columns, and family pages do not project the
+  dynamic property columns the current tables display.
+
+### Retirement decision and executable proof
+
+B5 removes **no legacy query form**. The covered subsets may be collapsed only
+after the Scope entities, grants, families and parity corpus exist. Secondary
+sort, grouped/facet analytics, derived Insights fields and multimodal filters
+remain explicit B6/B21/E2/E4/G4 work; they are not silently downgraded to client
+filtering or direct SQL.
+
+The proof suites are:
+
+- `test/unified-query-contract.test.mjs` — saved-list and Insights boolean pages,
+  dynamic DataTable predicates/sort, and fail-closed B21 boundaries for grouping,
+  facets, aggregates and secondary sort.
+- `test/w5-query-search-vector.test.mjs` — FTS scope versus extra structured
+  filters, and vector equality predicates applied before pagination.
+- The focused query suite passes 82/82 on the B5 candidate.
+
+## Still deferred
+
 - Empty-scope subscribe (zero visible rows at register time).
+- Grouped/aggregate analytics and facet matrices (B21); row-page counts are not
+  a grouped-query contract.
+- Typed structured predicates inside FTS/vector candidate selection (B6); the
+  current search plugins expose narrower query-specific filter shapes.
 
 ## Consequences
 

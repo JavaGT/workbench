@@ -39,6 +39,24 @@ The current outbox behavior is covered by [local-outbox.test.mjs](../test/local-
 value replacement, map merge, ordered coexistence, stale live revision rejection,
 and the separation between CRUD outbox entries and native CRDT text operations.
 
+## Two durable lanes, one coordinator
+
+The client coordinator schedules mutations but owns no persistence. The two
+existing IndexedDB databases remain distinct:
+
+- **Action/CRUD lane:** rows live in `workbench:local:${name}`. Web Locks elect
+  one sending tab; every tab may append, and per-target-scope chains preserve
+  enqueue order. Retries resend the persisted body with the same `actionId`.
+- **CRDT-text lane:** heads live in `workbench-text-replicas`. A document-level
+  readwrite transaction reserves actor/counter/Lamport/frontier and the exact
+  operation body. Tabs do not elect a text leader; any tab may attempt the same
+  reserved head and server dedupe makes that safe. Later counters stay blocked
+  behind an unknown or rejected head.
+
+Suspension stops new sends and ignores late positive results without deleting
+pending rows or blocked heads. Resume retries the same durable identities. There
+is no third durable queue and no merged IndexedDB schema.
+
 ## CRUD handler authority (current)
 
 `src/entity/compile.ts` and `src/entity/crud.ts` are the single CRUD

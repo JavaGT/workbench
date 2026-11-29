@@ -42,7 +42,7 @@ function readSeqSpan(
   return target;
 }
 
-/** Normalize a seq or [lo, hi] span to a frozen [lo, hi] pair. */
+/** Normalize a seq or [lo, hi] span to a [lo, hi] pair. */
 export function normalizeSeqSpan(
   seqOrSpan                                               ,
 )          {
@@ -61,7 +61,10 @@ export function normalizeSeqSpan(
  * `Infinity` cursor previously made every finite event a `duplicate`
  * indefinitely — a poisoned persisted cursor wedged replay recovery instead
  * of taking the ordinary gap → resync path. Coercing to 0 keeps recovery
- * reachable (seq 1 applies as `next`, later seqs read as `gap`).
+ * reachable (seq 1 applies as `next`, later seqs read as `gap`). This
+ * coercion is load-bearing: the generated browser block shares it verbatim
+ * (scripts/emit-ts.mjs CLIENT_GRAMMAR_TARGET) and the SDK contract test
+ * checks it.
  */
 export function decideReplay(
   cursor        ,

@@ -4,12 +4,17 @@
 # from src/ by `pnpm build` and at pack time via package.json prepack),
 # so it is never committed and never checked here. The generated
 # public/ browser leaves ARE committed and shipped, so they stay
-# guarded: re-emit and refuse when the index would ship stale leaves.
+# guarded: check freshness before emit, re-emit, and refuse when the
+# index would ship stale leaves. The pre-emit freshness check means
+# this workflow cannot silently repair a stale commit.
 #
 # Install once per clone: `pnpm setup:hooks` (sets git config core.hooksPath).
 # Bypass with `git push --no-verify` only when you know public/ is current.
 
 set -e
+
+echo "pre-push: checking generated public/ freshness..."
+pnpm check:emit-fresh
 
 echo "pre-push: regenerating emitted trees via emit:ts..."
 pnpm emit:ts

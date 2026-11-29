@@ -27,6 +27,9 @@ S.dispatch = async function dispatch(type, payload)  {
       if (!fieldName || typeof payload?.id !== 'string' || !Object.hasOwn(payload, 'operation')) {
         return { ok: false, status: 'failed-rolled-back', opId, failure: clientFailure('invalid-input', 'text operation requires { id, operation }') };
       }
+      if (S.resolvedOutbox) {
+        return { ok: false, status: 'failed-rolled-back', opId, failure: clientFailure('invalid-input', 'durable text writes use store.text() reservations') };
+      }
       let requestAttempted = false;
       let body;
       try {
@@ -118,9 +121,11 @@ S.dispatch = async function dispatch(type, payload)  {
     // per-scope seq evidence instead of a bare transport ack.
     let sender;
     try {
-      sender = S.sendMutation
-        ? S.sendMutation({ entity: S.name, opId, kind, id, payload, method, url, body })
-        : S.directMutationSend({ method, url, body });
+      sender = S.resolvedOutbox
+        ? S.resolvedOutbox.send({ entity: S.name, opId, kind, id, payload, method, url, body })
+        : S.sendMutation
+          ? S.sendMutation({ entity: S.name, opId, kind, id, payload, method, url, body })
+          : S.directMutationSend({ method, url, body });
     } catch (err) {
       // The transport refused before any transmission — a known rollback.
       S._overlay.delete(opId);
@@ -251,6 +256,7 @@ S.text = function text(id, field)  {
     };
   };
 S.retryText = async function retryText(id, field)  {
+    if (S.resolvedOutbox) return S.resolvedOutbox.text.retry(`${S.name}\0${id}\0${field}`, id, field);
     const document = `${S.name}\0${id}\0${field}`;
     return S._serializeTextSend(document, async () => {
       const head = await S.resolvedReplicaState.head(document);
@@ -273,6 +279,40 @@ S.action = function action(actionType, { method, path: actionPath })  {
           opId,
           failure: clientFailure('unknown-action', `Unknown action: ${actionType}`),
         };
+      }
+
+      if (S.resolvedOutbox) {
+        let serialized;
+        try {
+          serialized = body === undefined ? null : JSON.stringify(body);
+        } catch (error) {
+          return { ok: false, status: 'failed-rolled-back', opId, failure: clientFailure('invalid-input', error?.message ?? String(error)) };
+        }
+        let sender;
+        try {
+          sender = S.resolvedOutbox.send({
+            entity: S.name,
+            opId,
+            kind: 'action',
+            payload: body ?? null,
+            method: route.method,
+            url: `${S.baseUrl}${route.path}`,
+            body: serialized,
+            targetScope: `action:${actionType}`,
+          });
+        } catch (error) {
+          return { ok: false, status: 'failed-rolled-back', opId, failure: clientFailure('invalid-input', error?.message ?? String(error)) };
+        }
+        let first;
+        try {
+          first = await sender.settlement;
+        } catch (error) {
+          return { ok: false, status: 'failed-rolled-back', opId, failure: clientFailure('invalid-input', error?.message ?? String(error)) };
+        }
+        if (first.status === 'committed') return { ok: true, status: 'committed', opId, value: first.row };
+        if (first.status === 'rejected') return { ok: false, status: 'failed-rolled-back', opId, failure: first.failure };
+        if (first.status === 'outcome-unknown') return { ok: false, status: 'outcome-unknown', opId, deliveryError: first.deliveryError };
+        return { ok: false, status: 'queued', opId, actionId: first.actionId };
       }
 
       let requestAttempted = false;
@@ -346,6 +386,7 @@ S.close = function close()  {
       list.close().catch(() => {});
     }
     S.resolvedChannel.close();
+    S.resolvedOutbox?.close();
 
     S._listCache.clear();
     S._listOptions.clear();
@@ -360,6 +401,7 @@ S.close = function close()  {
 S.resolvedChannel = S.channel ?? new LiveChannel(S.baseUrl);
 S.resolvedFetch = S.fetchImpl ?? globalThis.fetch;
 S.resolvedReplicaState = S.replicaState ?? createIndexedDbReplicaState();
+S.resolvedOutbox = S.outbox ?? null;
 S._opIdCounter = 0;
 S._listCache = new Map();
 S._listOptions = new Map();

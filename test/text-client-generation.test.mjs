@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createLiveStore } from '../public/workbench-client.mjs';
 import { applyTextOp, createTextState, textCheckpoint } from '../build/annotated-text.mjs';
 import { deleteText, insertText } from '../public/workbench-text-edit.mjs';
+import { createTextOutbox } from '../public/workbench-client-text-outbox.mjs';
 
 const ACTOR = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
@@ -312,4 +313,31 @@ test('text sender holds later counters behind an unknown head and blocks the rep
   assert.equal((await store.retryText('d1', 'body')).status, 'blocked');
   assert.equal(calls.length, 2, 'blocked head prevents all future sends');
   store.close();
+});
+
+test('text lane suspension sends nothing and retains the durable head for resume', async () => {
+  const storage = replica();
+  const state = createTextState();
+  const document = 'Doc\0d1\0body';
+  const reservation = await storage.reserve(document, (identity) => insertText(state, identity, 0, 'a'));
+  let sends = 0;
+  const text = createTextOutbox({
+    replicaState: storage,
+    baseUrl: 'http://test',
+    path: '/docs',
+    fetchImpl: async () => {
+      sends += 1;
+      return { ok: true, status: 200, json: async () => ({ id: 'd1', body: 'a' }) };
+    },
+  });
+
+  text.setSuspended(true);
+  assert.equal((await text.send(document, 'd1', 'body', reservation.counter)).status, 'outcome-unknown');
+  assert.equal(sends, 0);
+  assert.equal((await text.head(document)).actionId, reservation.actionId);
+
+  text.setSuspended(false);
+  assert.equal((await text.send(document, 'd1', 'body', reservation.counter)).status, 'committed');
+  assert.equal(sends, 1);
+  assert.equal(await text.head(document), null);
 });

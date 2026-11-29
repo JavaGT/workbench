@@ -13,7 +13,7 @@
 
 set -e
 
-echo "pre-push: checking generated public/ freshness..."
+echo "pre-push: checking generated build/ and public/ freshness..."
 pnpm check:emit-fresh
 
 echo "pre-push: regenerating emitted trees via emit:ts..."

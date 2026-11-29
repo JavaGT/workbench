@@ -43,7 +43,7 @@
 		"lanes": "bun scripts/lane.mjs",
 		"check:heavy": "bun scripts/heavy-command.mjs",
 		"emit:ts": "bun scripts/emit-ts.mjs",
-		"check:emit-fresh": "bun test test/emit-ts-fresh.test.mjs",
+		"check:emit-fresh": "bun scripts/emit-ts.mjs --check",
 		"build": "bun scripts/emit-ts.mjs",
 		"prepack": "bun scripts/emit-ts.mjs",
 		"prepare": "bun scripts/pack-packages.mjs --core-only",

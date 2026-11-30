@@ -82,6 +82,18 @@ function targetInsert(target                        )                           
   return insertFromV14(target);
 }
 
+/**
+ * A v16 `text.kind: 'none'` target changed no text (the planner emits it when
+ * replacement equals the covered text). It has no insert scalars to locate, so
+ * it must not be mistaken for a delete-only target: the inverse of a text no-op
+ * is another text no-op, never a re-insert at the recorded gap.
+ */
+function targetTextNoopWindow(target                        )                                      {
+  return target.kind === 'region.edit' && target.text.kind === 'none'
+    ? { from: target.from, to: target.to }
+    : null;
+}
+
 function offsetForAnchor(family                      , anchor        )                {
   if (anchor[0] === 'root') return 0;
   const key = `${anchor[1][0][0]}:${anchor[1][0][1]}:${anchor[1][1]}`;
@@ -188,9 +200,22 @@ function validateNativePrerequisites({
   const currentById = new Map(context.annotations.map((image) => [image.id, image]));
   const capturedById = new Map(origin.deleteFact.contribution.annotations.map((image) => [image.id, image]));
   const declarationByName = new Map(context.declarations.map((declaration) => [declaration.annotationName, declaration]));
+  // Prerequisites are generated only from declared annotation ref fields. Probe
+  // exactly that allowlist — a fact must not turn this into a table existence
+  // oracle for arbitrary framework tables.
+  const allowedPrerequisiteEntities = new Set        ();
+  for (const declaration of context.declarations) {
+    for (const field of Object.values(declaration.fields ?? {})) {
+      const descriptor = field                                                           ;
+      if (descriptor?.type !== 'ref') continue;
+      const target = descriptor.target;
+      const name = typeof target === 'string' ? target : (target                             )?.name;
+      if (typeof name === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) allowedPrerequisiteEntities.add(name);
+    }
+  }
   for (const image of origin.deleteFact.contribution.annotations) {
     for (const prerequisite of image.prerequisites) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(prerequisite.entity)) return `invalid prerequisite entity '${prerequisite.entity}'`;
+      if (!allowedPrerequisiteEntities.has(prerequisite.entity)) return `prerequisite entity '${prerequisite.entity}' is not a declared annotation ref target`;
       const table = `"${prerequisite.entity}"`;
       if (!db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(prerequisite.id)) return `prerequisite ${prerequisite.entity}:${prerequisite.id} is missing`;
     }
@@ -231,9 +256,19 @@ export function planNativeTextCompensation({
   const { family, annotations, declarations } = context;
   const text = materializeText(family);
   const insert = targetInsert(target);
+  const textNoop = targetTextNoopWindow(target);
   let from        ;
   let to        ;
-  if (insert) {
+  if (textNoop) {
+    // A recorded text no-op has no live insert scalars; reverse it over the
+    // same recorded region so the planner emits another no-op instead of
+    // mistaking it for a delete-only gap and re-inserting the covered text.
+    if (textNoop.from < 0 || textNoop.from >= textNoop.to || textNoop.to > text.length) {
+      return noop('target-moved', 'the recorded text no-op region is outside the live document');
+    }
+    from = textNoop.from;
+    to = textNoop.to;
+  } else if (insert) {
     const window = liveInsertWindow(family, insert.opId, insert.text);
     if (!window) return noop('insert-partially-deleted', 'target insert scalars are no longer live in the document');
     from = window.from;
@@ -249,9 +284,11 @@ export function planNativeTextCompensation({
   if (!currentMatchesSource({ origin, context, transitions: sourceTransitions, from, direction })) {
     return noop('target-moved', 'affected annotation state no longer matches the expected history witness');
   }
-  const replacement = direction === 'undo'
-    ? origin.deleteFact.contribution.text
-    : origin.insertContribution?.text ?? '';
+  const replacement = textNoop
+    ? text.slice(from, to)
+    : direction === 'undo'
+      ? origin.deleteFact.contribution.text
+      : origin.insertContribution?.text ?? '';
   const transitions                                  = (direction === 'undo'
     ? origin.beforeTransitions
     : origin.afterTransitions).filter((transition) => !(transition.kind === 'range.set' && transition.ranges.length === 0));

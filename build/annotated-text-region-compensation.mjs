@@ -299,6 +299,8 @@ export function buildRegionCompensationEvent({
     const message = (error         ).message ?? '';
     if (typeof message === 'string' && (
       message.includes('affected closure digest') || message.includes('covered text digest')
+      || message.includes('expected covered annotation ids are stale')
+      || message.includes('document id does not match the live family')
       || message.includes('family basis is stale') || message === REGION_POSTIMAGE_DISAGREES
       || message.includes('range is outside the live document'))) {
       return Object.freeze({ outcome: 'noop', code: 'target-moved', reason: `target region is no longer safely compensable: ${message}` });
@@ -334,16 +336,11 @@ export function planRegionCompensation({
   const insert = targetInsertFromEvent(target);
   let from        ;
   let to        ;
-  let covered = '';
   if (insert) {
     const window = liveInsertWindow(family, insert.opId, insert.text);
     if (!window) return noop('insert-partially-deleted', 'target insert scalars are no longer live in the document');
     from = window.from;
     to = window.to;
-    covered = window.to - window.from >= 0 ? text.slice(window.from, window.to) : '';
-    // Live-window verification already checks the exact covered text; keep the
-    // descriptor digest consistent with the window.
-    void covered;
   } else {
     if (target.from < 0 || target.from > text.length) return noop('target-moved', 'target window is outside the live document');
     from = target.from;

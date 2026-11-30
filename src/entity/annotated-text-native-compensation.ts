@@ -346,20 +346,24 @@ export function compensateNativeTextHistory({
     direction,
     outcome: 'noop' as const,
   };
-  const noop = (): NativeCompensationApplication => ({
+  const noop = (code: string, reason: string): NativeCompensationApplication => ({
     events: Object.freeze([]),
     privateFact: Object.freeze({
       version: NATIVE_COMPENSATION_VERSION,
       kind: NATIVE_COMPENSATION_KIND,
       documentId: payload.id,
       linkage,
+      noop: Object.freeze({ code, reason }),
       origin: nativeOrigin,
     }),
     historyOutcome: 'noop',
   });
   if (direction === 'redo' && origin?.kind === NATIVE_COMPENSATION_KIND && origin.linkage && typeof origin.linkage === 'object') {
     const priorLinkage = Object.fromEntries(Object.entries(origin.linkage));
-    if (priorLinkage.outcome === 'noop') return noop();
+    const prior = parseNativeCompensationFact(origin);
+    if (priorLinkage.outcome === 'noop') {
+      return noop(prior.noop?.code ?? 'prior-noop', prior.noop?.reason ?? 'redo of an already no-opped native compensation');
+    }
   }
   const operatedType = eventHandles.native(name, fieldName, 'operated').type;
   const targetRow = db.prepare('SELECT * FROM _Log WHERE scope = ? AND actionId = ? AND eventType = ? ORDER BY seq LIMIT 1')
@@ -379,7 +383,7 @@ export function compensateNativeTextHistory({
     actionId,
   );
   const planned = planNativeTextCompensation({ origin: nativeOrigin, target, context, actionId, direction, db });
-  if (planned.outcome === 'noop') return noop();
+  if (planned.outcome === 'noop') return noop(planned.code, planned.reason);
   const operatedHandle = eventHandles.native(name, fieldName, 'operated');
   return Object.freeze({
     events: Object.freeze([Object.freeze({
@@ -393,6 +397,7 @@ export function compensateNativeTextHistory({
       kind: NATIVE_COMPENSATION_KIND,
       documentId: payload.id,
       linkage: Object.freeze({ ...linkage, outcome: 'applied' as const }),
+      noop: null,
       origin: nativeOrigin,
     }),
     historyOutcome: 'applied',

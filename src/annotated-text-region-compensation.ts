@@ -38,6 +38,7 @@ import {
   type DeleteFact,
   type StoredAnnotationImage,
 } from './annotated-text-delete-history.ts';
+import { canonicalAnnotationDeclaration } from './annotated-text-delete-history-shared.ts';
 import { sha256Utf8 } from './annotated-text-region-limits.ts';
 import {
   computeAffectedClosure,
@@ -113,22 +114,19 @@ function annotationDeclarationsForLoad(compiledMeta: any, descriptor: any) {
 function buildRegionDeclarations(compiledMeta: any, descriptor: any): RegionDeclaration[] {
   return Object.values(compiledMeta.annotationHandles ?? {}).map((meta: any) => {
     const annConfig: any = descriptor.annotations?.find((a: any) => a.annotationName === meta.annotationName);
-    const isProtecting = typeof (annConfig?.protects ?? null) === 'string';
+    const protects = typeof annConfig?.protects === 'string' ? annConfig.protects : null;
     const access = compiledMeta.protectingFamilies?.[meta.annotationName]?.access;
-    return Object.freeze({
+    return canonicalAnnotationDeclaration({
       annotationName: meta.annotationName,
       fields: annConfig?.fields ?? {},
-      empty: annConfig?.empty ?? 'delete',
-      cardinality: meta.cardinality ?? 'many',
-      kind: 'annotation',
-      protects: typeof annConfig?.protects === 'string' ? annConfig.protects : null,
-      placeholder: typeof compiledMeta.protectingFamilies?.[meta.annotationName]?.placeholder === 'string'
-        ? compiledMeta.protectingFamilies[meta.annotationName].placeholder
+      empty: annConfig?.empty,
+      cardinality: meta.cardinality,
+      protects,
+      placeholder: compiledMeta.protectingFamilies?.[meta.annotationName]?.placeholder,
+      accessPolicySource: protects !== null && typeof access === 'function'
+        ? Function.prototype.toString.call(access)
         : null,
-      accessPolicySource: isProtecting
-        ? (typeof access === 'function' ? Function.prototype.toString.call(access) : null)
-        : null,
-    });
+    }) as RegionDeclaration;
   });
 }
 

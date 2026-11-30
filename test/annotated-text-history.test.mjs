@@ -1,21 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import workbench, { annotatedText, annotation, durableHistory, entity, executeDDL, executeFrameworkDDL, grant, ref, read, scope, write, everyone } from '../build/internal.mjs';
+import workbench, { annotatedText, annotation, protectingAnnotation, durableHistory, entity, executeDDL, executeFrameworkDDL, grant, ref, read, scope, write, everyone } from '../build/internal.mjs';
 import { materializeText, restoreTextFamily } from '../build/annotated-text-continuous.mjs';
 import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 
-function declaration(fieldAccess = () => grant(read, write)) {
+function declaration(fieldAccess = () => grant(read, write), annotations) {
   const Project = entity('Project', { owner: ref('User'), grant: [scope(() => everyone()).can(() => grant(read, write))] });
-  const Document = entity('HistoryDocument', { project: ref('Project'), owner: ref('User'), body: annotatedText({ project: 'project', owner: 'owner', annotations: [annotation('comment', { empty: 'delete' }), annotation('memo', { empty: 'orphan' })] }).can(fieldAccess), grant: [scope(() => everyone()).can(() => grant(read, write))] });
+  const families = annotations ?? [annotation('comment', { empty: 'delete' }), annotation('memo', { empty: 'orphan' })];
+  const Document = entity('HistoryDocument', { project: ref('Project'), owner: ref('User'), body: annotatedText({ project: 'project', owner: 'owner', annotations: families }).can(fieldAccess), grant: [scope(() => everyone()).can(() => grant(read, write))] });
   return { Project, Document };
 }
 
-async function setup(fieldAccess, source = { text: 'hello' }) {
-  const db = new DatabaseSync(':memory:'); const { Project, Document } = declaration(fieldAccess);
+async function setup(fieldAccess, source = { text: 'hello' }, annotations) {
+  const db = new DatabaseSync(':memory:'); const { Project, Document } = declaration(fieldAccess, annotations);
   executeFrameworkDDL(db); db.exec("CREATE TABLE User (id TEXT PRIMARY KEY); INSERT INTO User VALUES ('alice'), ('bob')"); executeDDL(Project, db); db.exec("INSERT INTO Project VALUES ('p1', 'alice')"); executeDDL(Document, db);
   const app = workbench({ db, entities: [Project, Document], history: durableHistory({ authorize: () => true, actions: {} }) }); await app.start();
-  await app.dispatch({ actionId: 'create', type: 'HistoryDocument.create', principal: { type: 'user', id: 'alice' }, payload: { id: 'd1', project: 'p1', owner: 'alice', body: { version: 1, blocks: [{ text: source.text }], ...(source.ranges ? { ranges: source.ranges } : {}) } } });
+  const created = await app.dispatch({ actionId: 'create', type: 'HistoryDocument.create', principal: { type: 'user', id: 'alice' }, payload: { id: 'd1', project: 'p1', owner: 'alice', body: { version: 1, blocks: [{ text: source.text }], ...(source.ranges ? { ranges: source.ranges } : {}) } } });
+  assert.equal(created.ok, true, created.failure?.message);
   return { app, db, Document: app.entities.get('HistoryDocument') };
 }
 
@@ -35,6 +37,12 @@ async function deleteRange(ctx, actionId, principal, session, from, to) {
   const row = ctx.db.prepare('SELECT * FROM HistoryDocument WHERE id = ?').get('d1');
   const binding = await withAuthoringBinding({ db: ctx.db, entity: ctx.Document, Document: ctx.Document, row, principal, fieldName: 'body', descriptor: ctx.Document.fields.body });
   return ctx.app.dispatch({ actionId, principal, scope: 'Project:p1', history: { session }, type: 'HistoryDocument.body.operation', payload: { version: 9, id: 'd1', authoring: { version: 1, stream: binding.streamToken, lease: binding.leaseToken, mutationId: actionId }, edit: { kind: 'text.delete', from: { positionToken: binding.documentPositionToken, offset: from, affinity: 'right' }, to: { positionToken: binding.documentPositionToken, offset: to, affinity: 'right' } } } });
+}
+
+async function applyAnnotation(ctx, actionId, principal, session, annotation, from, to) {
+  const row = ctx.db.prepare('SELECT * FROM HistoryDocument WHERE id = ?').get('d1');
+  const binding = await withAuthoringBinding({ db: ctx.db, entity: ctx.Document, Document: ctx.Document, row, principal, fieldName: 'body', descriptor: ctx.Document.fields.body });
+  return ctx.app.dispatch({ actionId, principal, scope: 'Project:p1', history: { session }, type: 'HistoryDocument.body.operation', payload: { version: 9, id: 'd1', authoring: { version: 1, stream: binding.streamToken, lease: binding.leaseToken, mutationId: actionId }, edit: { kind: 'annotation.apply', annotation, from: { positionToken: binding.documentPositionToken, offset: from, affinity: 'left' }, to: { positionToken: binding.documentPositionToken, offset: to, affinity: 'right' } } } });
 }
 
 async function move(ctx, operation, actionId, principal = { type: 'user', id: 'alice' }, session = 'tab-a') {
@@ -137,6 +145,51 @@ test('native delete/replace restores deleted and orphaned annotation identities 
   assert.deepEqual(annotationState('memo-1'), { row: 1, memberships: 0, orphans: 1 });
 });
 
+test('native delete/replace undo restores a protecting family and its protected edge', async (t) => {
+  const annotations = [
+    annotation('coding'),
+    protectingAnnotation('confidential', { protects: 'coding', placeholder: '[REDACTED]', access: () => grant(read) }),
+  ];
+  const c = await setup(undefined, {
+    text: 'hello world',
+    ranges: [{ annotationId: 'coding-1', family: 'coding', start: 0, end: 11, fields: {} }],
+  }, annotations);
+  t.after(() => { c.app.shutdown(); c.db.close(); });
+  const alice = { type: 'user', id: 'alice' };
+  const edges = () => c.db.prepare('SELECT annotation_id, target_annotation_id FROM HistoryDocument_body_annotation_protected_target ORDER BY annotation_id').all()
+    .map((row) => ({ annotation_id: row.annotation_id, target_annotation_id: row.target_annotation_id }));
+  const rowCount = (id) => c.db.prepare('SELECT COUNT(*) AS n FROM HistoryDocument_body_annotation WHERE id = ?').get(id).n;
+  const protectedEdge = [{ annotation_id: 'secret-1', target_annotation_id: 'coding-1' }];
+
+  const protectedAction = await applyAnnotation(c, 'apply-protection', alice, 'tab-a', { id: 'secret-1', family: 'confidential', fields: {}, protectedTargetIds: ['coding-1'] }, 0, 11);
+  assert.equal(protectedAction.ok, true, protectedAction.failure?.message);
+  assert.deepEqual(edges(), protectedEdge);
+
+  assert.equal((await deleteRange(c, 'delete-protected', alice, 'tab-a', 0, 11)).ok, true);
+  assert.equal(text(c), '');
+  assert.deepEqual(edges(), []);
+
+  const undone = await move(c, 'undo', 'delete-protected-undo');
+  assert.equal(undone.ok, true, JSON.stringify(undone));
+  assert.equal(text(c), 'hello world');
+  assert.equal(rowCount('coding-1'), 1);
+  assert.equal(rowCount('secret-1'), 1);
+  assert.deepEqual(edges(), protectedEdge);
+  const fact = JSON.parse(c.db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'delete-protected-undo'").get().fact);
+  assert.equal(fact.linkage.outcome, 'applied');
+  assert.equal(fact.noop, null, JSON.stringify(fact));
+
+  const redone = await move(c, 'redo', 'delete-protected-redo');
+  assert.equal(redone.ok, true, JSON.stringify(redone));
+  assert.equal(text(c), '');
+  assert.deepEqual(edges(), []);
+
+  const undoneAgain = await move(c, 'undo', 'delete-protected-undo-again');
+  assert.equal(undoneAgain.ok, true, JSON.stringify(undoneAgain));
+  assert.equal(text(c), 'hello world');
+  assert.deepEqual(edges(), protectedEdge);
+});
+
 test('native replace undo is a durable no-op when a collaborator deletes its replacement', async (t) => {
   const c = await setup(); t.after(() => { c.app.shutdown(); c.db.close(); });
   const alice = { type: 'user', id: 'alice' };
@@ -148,6 +201,10 @@ test('native replace undo is a durable no-op when a collaborator deletes its rep
   assert.equal(undone.ok, true, JSON.stringify(undone));
   assert.deepEqual(undone.events, []);
   assert.equal(text(c), 'hllo');
+  const noopFact = JSON.parse(c.db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'replace-noop-undo'").get().fact);
+  assert.equal(noopFact.linkage.outcome, 'noop');
+  assert.equal(typeof noopFact.noop.code, 'string');
+  assert.match(noopFact.noop.reason, /.+/);
   const redone = await move(c, 'redo', 'replace-noop-redo');
   assert.equal(redone.ok, true, JSON.stringify(redone));
   assert.deepEqual(redone.events, []);

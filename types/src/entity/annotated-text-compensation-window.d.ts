@@ -1,5 +1,5 @@
 import { type ContinuousTextFamily } from '../annotated-text-continuous.js';
-import type { CanonicalRegionEdit } from '../annotated-text-operated-event.js';
+import type { CanonicalOperatedEvent, CanonicalRegionEdit } from '../annotated-text-operated-event.js';
 interface TargetInsert {
     opId: readonly [string, number];
     text: string;
@@ -7,6 +7,15 @@ interface TargetInsert {
 }
 /** Extract the target's inserted text + opId from its operated text operations. */
 export declare function targetInsertFromEvent(event: CanonicalRegionEdit): TargetInsert | null;
+/**
+ * A v16 `text.kind: 'none'` target changed no text (its replacement equalled the
+ * covered text). It has no insert scalars to locate, so neither planner may
+ * mistake it for a delete-only gap. Both reverse it over its recorded region.
+ */
+export declare function targetTextNoopWindow(target: CanonicalOperatedEvent): {
+    from: number;
+    to: number;
+} | null;
 /**
  * Locate the live scalars of the target's inserted run in the CURRENT family,
  * in RGA order. Returns the UTF-16 [from, to) window they occupy, or null when

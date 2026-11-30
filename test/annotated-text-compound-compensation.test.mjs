@@ -201,6 +201,16 @@ function buildApp(db) {
             applicationTransition: { before: null, after: { correctionId: payload.actionRef } },
           };
         }
+        if (payload.variant === 'origin-identity') {
+          // A legal region edit whose replacement equals its covered text: the
+          // planner emits text.kind 'none' (no insert scalars to locate).
+          const descriptor = currentDescriptor(db, { from: 0, to: 5, replacement: 'hello', transitions: [] });
+          return {
+            events: [{ type: 'correction.recorded', scope: 'Project:p1', data: { id: payload.actionRef } }],
+            annotatedText: [region.region(descriptor)],
+            applicationTransition: { before: null, after: { correctionId: payload.actionRef } },
+          };
+        }
         if (payload.variant === 'origin-swap') {
           const descriptor = currentDescriptor(db, {
             from: 0, to: 5, replacement: 'hallo',
@@ -335,6 +345,25 @@ test('undo removes created annotations and recreates removed ones; redo reverses
   assert.equal(liveText(db), 'hallo world');
   assert.equal(liveMemberships(db, 'note-1'), null, 'redo removes note-1 again');
   assert.deepEqual(liveMemberships(db, 'note-2'), [[0, 5]], 'redo recreates note-2 again');
+  db.close();
+});
+
+test('a compound text no-op undo/redo stays a no-op instead of throwing or duplicating text', async () => {
+  const db = setupDoc({ withNote: true });
+  const app = buildApp(db);
+  await app.start();
+
+  await dispatch(app, ALICE, 'tab-a', 'origin', 'origin-identity');
+  assert.equal(liveText(db), 'hello world');
+
+  await move(app, 'undo', ALICE, 'tab-a', 'alice-undo');
+  assert.equal(liveText(db), 'hello world', 'undo of an identity region edit keeps the text');
+  const undoFact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-undo'").get().fact);
+  assert.equal(undoFact.linkage.outcome, 'applied');
+
+  await move(app, 'redo', ALICE, 'tab-a', 'alice-redo');
+  assert.equal(liveText(db), 'hello world', 'redo of the recorded text no-op does not duplicate text');
+  assert.deepEqual(liveMemberships(db, 'note-1'), [[0, 5]]);
   db.close();
 });
 

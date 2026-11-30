@@ -6,6 +6,7 @@ import type { DbHandle } from './driver.ts';
 import { writeQueueForDatabase } from './pipeline-write-queue.ts';
 import { recordFactDependencies } from './private-action-fact-dependency.ts';
 import { isDeleteFact } from './annotated-text-delete-history.ts';
+import { isNativeCompensationFact, isNativeTextHistoryFact } from './entity/annotated-text-native-history.ts';
 import { parseAnnotationTransition } from './annotation-transition.ts';
 import { decodeLogRowData } from './committed-log.ts';
 import {
@@ -63,38 +64,28 @@ function exactKeys(value: object, keys: string[]): boolean {
 }
 
 function annotatedContribution(value: unknown): boolean {
-  // Blockless (issue #33): a contribution is one document-scoped text.insert
-  // operation — no blockId. A block-era contribution (with blockId) is still
-  // recognized so stored history remains readable until migration.
+  // Blockless (issue #33): one document-scoped text.insert operation. Retired
+  // blockId contributions are not admitted as new durable facts.
   const record = value as ({
     kind?: unknown;
     opId?: unknown;
     anchor?: unknown;
     text?: unknown;
     scalarCount?: unknown;
-    blockId?: unknown;
     overlapRemovals?: unknown;
     overlapPatches?: unknown;
     createdAnnotation?: unknown;
   } & Record<string, unknown>) | null | undefined;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  if (!record) return false;
-  const keys = Object.keys(record as object);
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !record) return false;
   const required = ['kind', 'opId', 'anchor', 'text', 'scalarCount'];
-  const legacyRequired = ['kind', 'blockId', 'opId', 'anchor', 'text', 'scalarCount'];
-  const base = exactKeys(record as object, required) || exactKeys(record as object, legacyRequired);
-  if (!base) {
-    const allowed = new Set([...required, 'blockId', 'overlapRemovals', 'overlapPatches', 'createdAnnotation']);
-    if (keys.some((key) => !allowed.has(key)) || !required.every((key) => Object.hasOwn(record as object, key))) return false;
-  }
-  if (Object.hasOwn(record as object, 'overlapRemovals') && !annotationEffectImages(record.overlapRemovals, 'annotationId')) return false;
-  if (Object.hasOwn(record as object, 'createdAnnotation') && !annotationEffectImage(record.createdAnnotation, 'id')) return false;
-  if (Object.hasOwn(record as object, 'overlapPatches') && !annotationPatches(record.overlapPatches)) return false;
-  return (exactKeys(record as object, required) || exactKeys(record as object, legacyRequired)
-    || keys.every((key) => [...required, 'blockId', 'overlapRemovals', 'overlapPatches', 'createdAnnotation'].includes(key)))
-    && record?.kind === 'text.insert' && (!Object.hasOwn(record as object, 'blockId') || (typeof record?.blockId === 'string' && record.blockId.length > 0))
-    && Array.isArray(record?.opId) && Array.isArray(record?.anchor) && typeof record?.text === 'string'
-    && Number.isSafeInteger(record?.scalarCount) && (record?.scalarCount as number) > 0;
+  const allowed = new Set([...required, 'overlapRemovals', 'overlapPatches', 'createdAnnotation']);
+  if (Object.keys(record).some((key) => !allowed.has(key)) || !required.every((key) => Object.hasOwn(record, key))) return false;
+  if (Object.hasOwn(record, 'overlapRemovals') && !annotationEffectImages(record.overlapRemovals, 'annotationId')) return false;
+  if (Object.hasOwn(record, 'createdAnnotation') && !annotationEffectImage(record.createdAnnotation, 'id')) return false;
+  if (Object.hasOwn(record, 'overlapPatches') && !annotationPatches(record.overlapPatches)) return false;
+  return record.kind === 'text.insert'
+    && Array.isArray(record.opId) && Array.isArray(record.anchor) && typeof record.text === 'string'
+    && Number.isSafeInteger(record.scalarCount) && Number(record.scalarCount) > 0;
 }
 
 function plainJsonObject(value: unknown): value is Record<string, unknown> {
@@ -168,6 +159,8 @@ function annotatedPrivateFact(fact: PrivateFactLike): boolean {
   // this gate can never drift from the algebra module. Checked BEFORE the v2
   // gate because v3 facts carry their own version contract.
   if (fact.kind === 'annotated-text.delete-contribution') return isDeleteFact(fact as unknown);
+  if (fact.kind === 'annotated-text.native-text-history') return isNativeTextHistoryFact(fact);
+  if (fact.kind === 'annotated-text.native-compensation') return isNativeCompensationFact(fact);
   if (fact.version !== 2 || typeof fact.documentId !== 'string' || fact.documentId.length === 0) return false;
   if (fact.kind === 'annotated-text.contribution') {
     const contributionKeys = ['version', 'kind', 'documentId', 'contribution',

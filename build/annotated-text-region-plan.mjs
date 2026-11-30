@@ -204,6 +204,7 @@ export function planRegionEdit({
       toUtf16: descriptor.to,
       annotations: annotations                           ,
       declarations: declarations                                ,
+      postDeleteMemberships: new Map(postimage.annotations.map((image) => [image.id, image.memberships])),
     });
   }
 

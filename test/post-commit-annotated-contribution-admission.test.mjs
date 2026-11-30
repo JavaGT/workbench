@@ -77,12 +77,12 @@ async function dispatchFact(t, fact, actionId = 'fact') {
   });
 }
 
-test('annotated contribution admission accepts v2 and legacy blockId facts at both history gates', async (t) => {
+test('annotated contribution admission accepts v2 and rejects legacy blockId facts', async (t) => {
   const v2 = await dispatchFact(t, privateFact(contribution()), 'v2-origin');
   assert.equal(v2.ok, true, JSON.stringify(v2));
 
   const legacy = await dispatchFact(t, privateFact(contribution({ blockId: 'block-1' })), 'legacy-origin');
-  assert.equal(legacy.ok, true, legacy.failure?.message);
+  assert.equal(legacy.ok, false);
 
   const compensation = await dispatchFact(t, compensationFact(contribution()), 'compensation');
   assert.equal(compensation.ok, true, compensation.failure?.message);

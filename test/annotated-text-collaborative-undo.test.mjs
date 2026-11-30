@@ -24,11 +24,9 @@
 //   - Malformed or erased inverse facts fail closed with no partial write.
 //   - No annotated-text undo/redo action stores a whole document-table image.
 //
-//   Scope: the tested slice is the text CRDT insert/undo/redo algebra. Delete
-//   undo (undoing a deletion) and annotation/structural barrier semantics are
-//   designed in docs/annotated-text-undo-algebra.md §3.2-3.4 and currently fail
-//   closed; landing delete-undo is tracked against the compensation handler
-//   (`src/entity/crud.mjs`, issue #55) and is out of scope here.
+//   Native delete/replace undo and redo use the v16 region witness and recover
+//   real browser-engine clients through covering snapshots. Insert-only history
+//   retains the existing v14 fold path.
 
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -115,10 +113,11 @@ async function insert(ctx, actionId, principal, session, offset, textValue) {
   });
 }
 
-async function deleteRange(ctx, actionId, principal, fromOffset, toOffset) {
+async function deleteRange(ctx, actionId, principal, fromOffset, toOffset, session) {
   const binding = await bindingFor(ctx, principal);
   return ctx.app.dispatch({
     actionId, principal, scope: SCOPE,
+    ...(session ? { history: { session } } : {}),
     type: 'CollabDoc.body.operation',
     payload: {
       version: 9, id: 'd1',
@@ -127,6 +126,25 @@ async function deleteRange(ctx, actionId, principal, fromOffset, toOffset) {
         kind: 'text.delete',
         from: { positionToken: binding.documentPositionToken, offset: fromOffset, affinity: 'left' },
         to: { positionToken: binding.documentPositionToken, offset: toOffset, affinity: 'right' },
+      },
+    },
+  });
+}
+
+async function replace(ctx, actionId, principal, fromOffset, toOffset, textValue, session) {
+  const binding = await bindingFor(ctx, principal);
+  return ctx.app.dispatch({
+    actionId, principal, scope: SCOPE,
+    ...(session ? { history: { session } } : {}),
+    type: 'CollabDoc.body.operation',
+    payload: {
+      version: 9, id: 'd1',
+      authoring: { version: 1, stream: binding.streamToken, lease: binding.leaseToken, mutationId: actionId },
+      edit: {
+        kind: 'text.replace',
+        from: { positionToken: binding.documentPositionToken, offset: fromOffset, affinity: 'left' },
+        to: { positionToken: binding.documentPositionToken, offset: toOffset, affinity: 'right' },
+        text: textValue,
       },
     },
   });
@@ -223,6 +241,14 @@ async function spawnClientSession(ctx, principal, t) {
     push: async (event) => {
       const envelope = await foldEnvelope(ctx, event, clientNonce, principal);
       assert.equal(envelope[0].type, 'event', `expected a foldable envelope for ${event.actionId}`);
+      sources[0].onmessage({ data: JSON.stringify(envelope) });
+      return envelope;
+    },
+    pushRecovery: async (event) => {
+      const envelope = [{
+        type: 'resync', entity: 'CollabDoc', id: 'd1', seq: event.seq,
+        reason: 'annotated-text-snapshot-required',
+      }];
       sources[0].onmessage({ data: JSON.stringify(envelope) });
       return envelope;
     },
@@ -443,6 +469,49 @@ test('two client replicas converge through the normal fold/ingest path across in
   assert.notDeepEqual(folds[3][0].fold.text.operations[0][2], JSON.parse(events[0].eventData).operation.operation[2]);
   assert.equal(JSON.stringify(folds[2][0].fold.text.operations[0][4]), JSON.stringify(seedReplica(checkpoints[1]).family.checkpoint.frontier));
   assert.equal(JSON.stringify(folds[3][0].fold.text.operations[0][4]), JSON.stringify(seedReplica(checkpoints[2]).family.checkpoint.frontier));
+});
+
+test('two client replicas recover through snapshots across native delete/replace undo and redo', async (t) => {
+  const c = await setup(':memory:');
+  t.after(async () => { await c.app.shutdown(); c.db.close(); });
+  const alice = await spawnClientSession(c, ALICE, t);
+  const bob = await spawnClientSession(c, BOB, t);
+
+  const deliver = async (recovery = false) => {
+    const event = operatedEvents(c.db).at(-1);
+    if (recovery) {
+      await alice.pushRecovery(event);
+      await bob.pushRecovery(event);
+    } else {
+      await alice.push(event);
+      await bob.push(event);
+    }
+    await waitForText(alice.session, durableText(c));
+    await waitForText(bob.session, durableText(c));
+  };
+
+  assert.equal((await deleteRange(c, 'alice-delete', ALICE, 0, 1, 'tab-a')).ok, true);
+  await deliver();
+  assert.equal((await insert(c, 'bob-insert', BOB, 'tab-b', 4, '!')).ok, true);
+  await deliver();
+  assert.equal((await move(c, 'undo', 'delete-undo')).ok, true);
+  await deliver(true);
+  assert.equal((await move(c, 'redo', 'delete-redo')).ok, true);
+  await deliver(true);
+
+  assert.equal((await replace(c, 'alice-replace', ALICE, 0, 5, 'hallo', 'tab-a')).ok, true);
+  await deliver();
+  assert.equal((await insert(c, 'bob-insert-2', BOB, 'tab-b', 5, '?')).ok, true);
+  await deliver();
+  assert.equal((await move(c, 'undo', 'replace-undo')).ok, true);
+  await deliver(true);
+  assert.equal((await move(c, 'redo', 'replace-redo')).ok, true);
+  await deliver(true);
+
+  assert.equal(alice.session.document.text, 'hallo?');
+  assert.equal(bob.session.document.text, 'hallo?');
+  assert.ok(alice.bootstrapGets() > 1, 'v16 compensation uses covering snapshot recovery');
+  assert.ok(bob.bootstrapGets() > 1, 'both replicas recover through the public client path');
 });
 
 test('malformed or erased inverse facts fail closed with no partial write', async (t) => {

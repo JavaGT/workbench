@@ -57,6 +57,8 @@ Action → authorize → handler → `_Log` append → projection (+ in-txn effe
 | `blob-lifecycle.mjs` (in-txn adopt) | Blob adopt atomic with commit |
 | `post-commit-effects.mjs` (declaration) | Immutable private fact + ordered external-work declarations atomic with commit |
 | `action-authorization.mjs` | Multi-row action admission through existing row grants/check registry |
+| `entity/annotated-text-native-history.mjs` | Native delete/replace provenance and before/after annotation witness facts |
+| `entity/annotated-text-native-compensation.mjs` | Current-state CAS and replay-safe v16 compensation planning for native delete/replace |
 
 ## Deliver loop
 

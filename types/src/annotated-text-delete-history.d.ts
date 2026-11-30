@@ -24,7 +24,7 @@ export type RelativeRange = Readonly<{
     startScalar: number;
     endScalar: number;
 }>;
-export type AnnotationDisposition = 'deleted' | 'retained';
+export type AnnotationDisposition = 'deleted' | 'retained' | 'orphaned';
 export type AnnotationPrerequisite = Readonly<{
     entity: string;
     id: string;
@@ -149,13 +149,14 @@ export declare function deleteScalarSpans(family: ContinuousTextFamily, fromUtf1
  *
  * Pure: reads the family and the provided images only; emits no operations.
  */
-export declare function captureDeleteContribution({ documentId, family, fromUtf16, toUtf16, annotations, declarations, limits }: {
+export declare function captureDeleteContribution({ documentId, family, fromUtf16, toUtf16, annotations, declarations, postDeleteMemberships, limits }: {
     documentId: string;
     family: ContinuousTextFamily;
     fromUtf16: number;
     toUtf16: number;
     annotations?: readonly StoredAnnotationImage[];
     declarations?: Iterable<AnnotationDeclarationShape>;
+    postDeleteMemberships?: ReadonlyMap<string, readonly StoredMembershipEntry[]>;
     limits?: DeleteFactLimits;
 }): DeleteFact;
 /**

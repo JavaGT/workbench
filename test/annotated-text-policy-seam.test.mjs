@@ -42,7 +42,7 @@ function validV9Insert(id = 'd1') {
   };
 }
 
-test('MAJOR 1: only a shape-complete v9 text.insert payload classifies as eligible', () => {
+test('MAJOR 1: only shape-complete native text payloads classify as eligible', () => {
   const registry = strictRegistry();
   assert.equal(registry.classify({ type: 'Doc.body.operation', payload: validV9Insert() }), 'eligible', 'a valid insert is eligible');
 
@@ -62,9 +62,11 @@ test('MAJOR 1: only a shape-complete v9 text.insert payload classifies as eligib
   for (const [label, payload] of malformed) {
     assert.equal(registry.classify({ type: 'Doc.body.operation', payload }), 'barrier', `${label} must classify as barrier, never eligible`);
   }
-  // A valid but NON-insert native action is the barrier law, never eligible.
   const deletePayload = { ...validV9Insert(), edit: { kind: 'text.delete', from: { positionToken: 'p', offset: 0, affinity: 'right' }, to: { positionToken: 'p', offset: 1, affinity: 'right' } } };
-  assert.equal(registry.classify({ type: 'Doc.body.operation', payload: deletePayload }), 'barrier');
+  assert.equal(registry.classify({ type: 'Doc.body.operation', payload: deletePayload }), 'eligible');
+  const replacePayload = { ...validV9Insert(), edit: { kind: 'text.replace', from: { positionToken: 'p', offset: 0, affinity: 'right' }, to: { positionToken: 'p', offset: 1, affinity: 'right' }, text: 'x' } };
+  assert.equal(registry.classify({ type: 'Doc.body.operation', payload: replacePayload }), 'eligible');
+  assert.equal(registry.classify({ type: 'Doc.body.operation', payload: { ...deletePayload, edit: { kind: 'text.delete', from: deletePayload.edit.from } } }), 'barrier');
 });
 
 test('MAJOR 1: a malformed persisted receipt never reconstructs as an eligible history frame', async () => {

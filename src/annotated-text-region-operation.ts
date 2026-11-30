@@ -19,6 +19,7 @@ import { rawRow } from './entity/query.ts';
 import { resolveAnnotatedTextOwningScope, getAnnotatedTextCompiledMetadata } from './annotated-text-field.ts';
 import { restoreTextFamilySerialized } from './annotated-text-continuous.ts';
 import { coveredAnnotationIds } from './entity/annotated-text-covered-ids.ts';
+import { annotationDeclarationsForLoad, regionDeclarationsFor } from './entity/annotated-text-region-declarations.ts';
 import { loadAnnotationImages } from './annotated-text-storage.ts';
 import { planRegionEdit, type RegionPlan } from './annotated-text-region-plan.ts';
 import { constructV16RegionEvent } from './annotated-text-operated-event.ts';
@@ -157,31 +158,11 @@ function loadPlanContext(dbInTxn: DbHandle, prefix: string, documentId: string, 
   const annotations = loadAnnotationImages(dbInTxn, {
     prefix,
     documentId,
-    declarations: compiledMeta.annotationHandles
-      ? Object.values(compiledMeta.annotationHandles).map((meta: any) => ({ annotationName: meta.annotationName, fields: descriptor.annotations?.find((a: any) => a.annotationName === meta.annotationName)?.fields ?? {} }))
-      : [],
+    declarations: annotationDeclarationsForLoad(compiledMeta, descriptor),
   });
   // Declarations carry placeholder + authorization-policy source so the v16
   // fingerprint covers the full ratified declaration contract (Finding 4).
-  const regionDeclarations = Object.values(compiledMeta.annotationHandles ?? {}).map((meta: any) => {
-    const annConfig: any = descriptor.annotations?.find((a: any) => a.annotationName === meta.annotationName);
-    const isProtecting = typeof (annConfig?.protects ?? null) === 'string';
-    const access = compiledMeta.protectingFamilies?.[meta.annotationName]?.access;
-    return {
-      annotationName: meta.annotationName,
-      fields: annConfig?.fields ?? {},
-      empty: annConfig?.empty ?? 'delete',
-      cardinality: meta.cardinality ?? 'many',
-      kind: 'annotation',
-      protects: typeof annConfig?.protects === 'string' ? annConfig.protects : null,
-      placeholder: typeof compiledMeta.protectingFamilies?.[meta.annotationName]?.placeholder === 'string'
-        ? compiledMeta.protectingFamilies[meta.annotationName].placeholder
-        : null,
-      accessPolicySource: isProtecting
-        ? (typeof access === 'function' ? Function.prototype.toString.call(access) : null)
-        : null,
-    };
-  });
+  const regionDeclarations = regionDeclarationsFor(compiledMeta, descriptor);
   const storedAsRegion = annotations.map((image) => ({
     id: image.id,
     family: image.family,

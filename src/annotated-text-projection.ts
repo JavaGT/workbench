@@ -34,6 +34,7 @@ import { invalidateAnnotatedTextSnapshotCache } from './annotated-text-snapshot.
 import { frozenJsonSnapshot } from './frozen-json.ts';
 import type { DbHandle } from './driver.ts';
 import { rawRow } from './entity/query.ts';
+import { regionDeclarationsFromAuthored } from './entity/annotated-text-region-declarations.ts';
 
 type Row = Record<string, unknown>;
 type Db = DbHandle;
@@ -959,32 +960,7 @@ function projectBlocklessAnnotationRemove({ name, handle, db, data }: { name: st
 }
 
 function regionDeclarations(descriptor: AnnotatedTextFieldDescriptor): RegionDeclaration[] {
-  return (descriptor.annotations ?? []).map((entry) => {
-    const record = entry as {
-      annotationName?: unknown;
-      fields: Readonly<Record<string, unknown>>;
-      empty?: string;
-      cardinality?: string;
-      kind?: unknown;
-      protects?: unknown;
-      placeholder?: unknown;
-      access?: unknown;
-    };
-    const access = record.access;
-    const isProtecting = typeof record.protects === 'string';
-    return {
-      annotationName: String(record.annotationName ?? ''),
-      fields: record.fields,
-      empty: record.empty,
-      cardinality: record.cardinality,
-      kind: typeof record.kind === 'string' ? record.kind : undefined,
-      protects: typeof record.protects === 'string' ? record.protects : null,
-      placeholder: typeof record.placeholder === 'string' ? record.placeholder : null,
-      accessPolicySource: isProtecting
-        ? (typeof access === 'function' ? Function.prototype.toString.call(access) : null)
-        : null,
-    };
-  });
+  return regionDeclarationsFromAuthored(descriptor);
 }
 
 function applyRegionTextOperations(family: ReturnType<typeof restoreTextFamilySerialized>, text: CanonicalRegionEdit['text']) {

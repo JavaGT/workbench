@@ -27,6 +27,24 @@ export function annotationDeclarationsForLoad(compiledMeta     , descriptor     
   }));
 }
 
+/**
+ * Replay has only the persisted authored descriptor, no compiled metadata.
+ * It canonicalizes the same authored entries; the region reducer's fingerprint
+ * normalizes `kind`, so the two sources produce one declaration identity.
+ */
+export function regionDeclarationsFromAuthored(descriptor     )                      {
+  const authored = Array.isArray(descriptor?.annotations) ? descriptor.annotations : [];
+  return authored.map((record     ) => canonicalAnnotationDeclaration({
+    annotationName: record.annotationName,
+    fields: record.fields ?? {},
+    empty: record.empty,
+    cardinality: record.cardinality,
+    protects: record.protects,
+    placeholder: record.placeholder,
+    accessPolicySource: typeof record.access === 'function' ? Function.prototype.toString.call(record.access) : null,
+  })                     );
+}
+
 /** Full region declarations, including placeholder and policy-source identity. */
 export function regionDeclarationsFor(compiledMeta     , descriptor     )                      {
   return authoredDeclarations(compiledMeta, descriptor).map((annConfig     ) => {

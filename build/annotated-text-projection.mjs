@@ -16,7 +16,7 @@ import {
   restoreTextFamilySerialized,
   serializeCompactTextFamilyCheckpoint,
 } from './annotated-text-continuous.mjs';
-import { resolveDeclarationMeasurementExtension } from './annotated-text-field.mjs';
+import { getAnnotatedTextCompiledMetadata, resolveDeclarationMeasurementExtension } from './annotated-text-field.mjs';
 import { annotationRangeRows, attachAnnotationRange, canonicalEndpointJSON, loadAnnotationImages } from './annotated-text-storage.mjs';
 import { normalizeOperatedEvent,                                                       } from './annotated-text-operated-event.mjs';
 import {
@@ -34,7 +34,7 @@ import { invalidateAnnotatedTextSnapshotCache } from './annotated-text-snapshot.
 import { frozenJsonSnapshot } from './frozen-json.mjs';
 
 import { rawRow } from './entity/query.mjs';
-import { regionDeclarationsFromAuthored } from './entity/annotated-text-region-declarations.mjs';
+import { regionDeclarationsFor } from './entity/annotated-text-region-declarations.mjs';
 
 
 
@@ -960,7 +960,9 @@ function projectBlocklessAnnotationRemove({ name, handle, db, data }            
 }
 
 function regionDeclarations(descriptor                              )                      {
-  return regionDeclarationsFromAuthored(descriptor);
+  // Replay resolves the same compiled declaration identity as emission; the
+  // authored descriptor alone omits protecting access-policy sources.
+  return regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor);
 }
 
 function applyRegionTextOperations(family                                                , text                             ) {

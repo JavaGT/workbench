@@ -16,7 +16,7 @@ import {
   restoreTextFamilySerialized,
   serializeCompactTextFamilyCheckpoint,
 } from './annotated-text-continuous.ts';
-import { resolveDeclarationMeasurementExtension } from './annotated-text-field.ts';
+import { getAnnotatedTextCompiledMetadata, resolveDeclarationMeasurementExtension } from './annotated-text-field.ts';
 import { annotationRangeRows, attachAnnotationRange, canonicalEndpointJSON, loadAnnotationImages } from './annotated-text-storage.ts';
 import { normalizeOperatedEvent, type CanonicalOperatedEvent, type CanonicalRegionEdit } from './annotated-text-operated-event.ts';
 import {
@@ -34,7 +34,7 @@ import { invalidateAnnotatedTextSnapshotCache } from './annotated-text-snapshot.
 import { frozenJsonSnapshot } from './frozen-json.ts';
 import type { DbHandle } from './driver.ts';
 import { rawRow } from './entity/query.ts';
-import { regionDeclarationsFromAuthored } from './entity/annotated-text-region-declarations.ts';
+import { regionDeclarationsFor } from './entity/annotated-text-region-declarations.ts';
 
 type Row = Record<string, unknown>;
 type Db = DbHandle;
@@ -960,7 +960,9 @@ function projectBlocklessAnnotationRemove({ name, handle, db, data }: { name: st
 }
 
 function regionDeclarations(descriptor: AnnotatedTextFieldDescriptor): RegionDeclaration[] {
-  return regionDeclarationsFromAuthored(descriptor);
+  // Replay resolves the same compiled declaration identity as emission; the
+  // authored descriptor alone omits protecting access-policy sources.
+  return regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor);
 }
 
 function applyRegionTextOperations(family: ReturnType<typeof restoreTextFamilySerialized>, text: CanonicalRegionEdit['text']) {

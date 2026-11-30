@@ -222,10 +222,13 @@ function capturedReversalImages({
           start: projectEndpointToOffset(family, membership.start) - from,
           end: projectEndpointToOffset(family, membership.end) - from,
         }));
-      } catch {
-        // A lost endpoint basis is unsafe provenance: make the whole move a
-        // durable noop instead of surfacing an internal projection failure.
-        return null;
+      } catch (error) {
+        // Only a genuinely lost anchor is recoverable target drift. Other
+        // projection failures (a broken derived index, an untrusted family)
+        // are internal bugs and must keep throwing.
+        const message = (error         ).message ?? '';
+        if (message.includes('anchor is lost') || message.includes('anchor element no longer exists') || message.includes('anchor element not found in checkpoint')) return null;
+        throw error;
       }
       captured.set(image.id, {
         id: image.id,

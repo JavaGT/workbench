@@ -197,14 +197,12 @@ function capturedReversalImages({
   deletedText,
   family,
   from,
-  to,
 }: {
   target: CanonicalRegionEdit;
   contribution: DeleteFact | null;
   deletedText: string;
   family: ContinuousTextFamily;
   from: number;
-  to: number;
 }): Map<string, ReversalImage> | null {
   const captured = new Map<string, ReversalImage>();
   for (const image of contribution?.contribution.annotations ?? []) {
@@ -218,11 +216,17 @@ function capturedReversalImages({
   }
   if (target.text.kind === 'none') {
     for (const image of target.witnessBefore ?? []) {
-      const ranges = image.memberships.map((membership) => Object.freeze({
-        start: projectEndpointToOffset(family, membership.start) - from,
-        end: projectEndpointToOffset(family, membership.end) - from,
-      }));
-      if (ranges.some((range) => range.start < 0 || range.start >= range.end || range.end > to - from)) return null;
+      let ranges: ReadonlyArray<Readonly<{ start: number; end: number }>>;
+      try {
+        ranges = image.memberships.map((membership) => Object.freeze({
+          start: projectEndpointToOffset(family, membership.start) - from,
+          end: projectEndpointToOffset(family, membership.end) - from,
+        }));
+      } catch {
+        // A lost endpoint basis is unsafe provenance: make the whole move a
+        // durable noop instead of surfacing an internal projection failure.
+        return null;
+      }
       captured.set(image.id, {
         id: image.id,
         family: image.family,
@@ -388,8 +392,8 @@ export function planRegionCompensation({
   // empty (pure delete).
   const inverseReplacement = textNoop ? covered : deletedText;
 
-  const captured = capturedReversalImages({ target, contribution, deletedText, family, from, to });
-  if (!captured) return noop('target-moved', 'a text no-op target has preimage ranges outside its recorded region');
+  const captured = capturedReversalImages({ target, contribution, deletedText, family, from });
+  if (!captured) return noop('target-moved', 'a text no-op target has unprojectable preimage ranges');
   const reversed = reverseTransitions(target, captured);
   if (reversed.noop) return noop('missing-contribution-capture', reversed.noop);
 

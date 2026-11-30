@@ -34,6 +34,7 @@ import { invalidateAnnotatedTextSnapshotCache } from './annotated-text-snapshot.
 import { frozenJsonSnapshot } from './frozen-json.mjs';
 
 import { rawRow } from './entity/query.mjs';
+import { regionDeclarationsFromAuthored } from './entity/annotated-text-region-declarations.mjs';
 
 
 
@@ -959,32 +960,7 @@ function projectBlocklessAnnotationRemove({ name, handle, db, data }            
 }
 
 function regionDeclarations(descriptor                              )                      {
-  return (descriptor.annotations ?? []).map((entry) => {
-    const record = entry
-
-
-
-
-
-
-
-
-     ;
-    const access = record.access;
-    const isProtecting = typeof record.protects === 'string';
-    return {
-      annotationName: String(record.annotationName ?? ''),
-      fields: record.fields,
-      empty: record.empty,
-      cardinality: record.cardinality,
-      kind: typeof record.kind === 'string' ? record.kind : undefined,
-      protects: typeof record.protects === 'string' ? record.protects : null,
-      placeholder: typeof record.placeholder === 'string' ? record.placeholder : null,
-      accessPolicySource: isProtecting
-        ? (typeof access === 'function' ? Function.prototype.toString.call(access) : null)
-        : null,
-    };
-  });
+  return regionDeclarationsFromAuthored(descriptor);
 }
 
 function applyRegionTextOperations(family                                                , text                             ) {

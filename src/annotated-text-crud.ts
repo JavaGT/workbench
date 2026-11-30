@@ -43,11 +43,10 @@ import { annotationRangeRows, attachAnnotationRange, loadAnnotationImages } from
 import { canonicalEndpointJSON } from './annotated-text-delete-history-shared.ts';
 import { rgaTraversal } from './annotated-text-family.ts';
 import { rawRow } from './entity/query.ts';
-import {
-  captureDeleteContribution,
-  type StoredAnnotationImage,
-} from './annotated-text-delete-history.ts';
+import { type StoredAnnotationImage } from './annotated-text-delete-history.ts';
 import { applyOverlapSideEffects, captureOverlapPreImages } from './annotated-text-overlap.ts';
+import { captureNativeDeleteReplaceHistory } from './entity/annotated-text-native-history.ts';
+import { compensateNativeTextHistory } from './entity/annotated-text-native-compensation.ts';
 
 /**
  * History-move compensation input discriminator. The retired
@@ -147,9 +146,11 @@ function historyAnnotationDeclarations(descriptor: any): Array<{
 }> {
   return ((descriptor.annotations ?? []) as Array<any>).map((annotation: any) => ({
     annotationName: annotation.annotationName,
+    kind: 'annotation',
     fields: annotation.fields ?? {},
     ...(annotation.empty === undefined ? {} : { empty: annotation.empty }),
     ...(annotation.cardinality === undefined ? {} : { cardinality: annotation.cardinality }),
+    ...(annotation.protects === undefined ? {} : { protects: annotation.protects }),
   }));
 }
 
@@ -299,25 +300,19 @@ function captureNativeTextHistory({
   beforeFamily: ReturnType<typeof restoreTextFamilySerialized> | null;
   beforeImages: readonly StoredAnnotationImage[] | null;
   descriptor: any;
-}): Record<string, unknown> {
+}): unknown {
   const data = events[0]?.data;
   if (!data) throw new ValidationError('annotated text operation did not emit an event');
   const edit = command.edit as any;
   if (edit.kind === 'text.delete' || edit.kind === 'text.replace') {
     if (!beforeFamily || !beforeImages) throw new ValidationError('annotated text delete history has no preimage');
-    const marker = data.facts?.result;
-    const from = marker?.from;
-    const to = marker?.to;
-    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || to <= from) {
-      throw new ValidationError('annotated text delete history has no valid edit window');
-    }
-    if (edit.kind === 'text.replace' && canonicalTextOp(data.operation?.operations?.[1])[5][0] !== 'insert') {
-      throw new ValidationError('annotated text replacement history has no insert contribution');
-    }
-    const beforePrepared = beforeImages.map((image) => historyImageWithOffsets(image, beforeFamily));
-    return captureDeleteContribution({
-      documentId: command.id, family: beforeFamily, fromUtf16: from, toUtf16: to,
-      annotations: beforePrepared, declarations: historyAnnotationDeclarations(descriptor),
+    return captureNativeDeleteReplaceHistory({
+      documentId: command.id,
+      editKind: edit.kind,
+      data,
+      beforeFamily,
+      beforeImages,
+      declarations: historyAnnotationDeclarations(descriptor),
     });
   }
 
@@ -595,17 +590,11 @@ export function assertV9AnnotatedTextOffsetEditPayload(name: string, fieldName: 
   } else if (e.kind === 'text.replace' && Object.keys(e).length === 4 && typeof e.text === 'string' && e.text.length > 0) {
     try { assertWellFormedText(e.text); } catch (error: any) { throw new ValidationError(`${name}.${fieldName}.operation replacement text ${error.message}`); }
     edit = Object.freeze({ kind: 'text.replace', from: pToken(e.from, 'replace start'), to: pToken(e.to, 'replace end'), text: e.text });
-  } else if (e.kind === 'block.split' && Object.keys(e).length === 3 && typeof e.temporaryBlock === 'string' && e.temporaryBlock.length > 0) {
-    edit = Object.freeze({ kind: 'block.split', at: pToken(e.at, 'split position'), temporaryBlock: e.temporaryBlock });
-  } else if (e.kind === 'block.merge' && Object.keys(e).length === 3 && typeof e.leftPositionToken === 'string' && e.leftPositionToken && typeof e.rightPositionToken === 'string' && e.rightPositionToken) {
-    edit = Object.freeze({ kind: 'block.merge', leftPositionToken: e.leftPositionToken, rightPositionToken: e.rightPositionToken });
   } else if (e.kind === 'annotation.apply' && Object.keys(e).length === 4 && e.annotation && typeof e.annotation === 'object') {
     edit = Object.freeze({ kind: 'annotation.apply', annotation: frozenJsonSnapshot(e.annotation), from: pToken(e.from, 'annotation start'), to: pToken(e.to, 'annotation end') });
   } else if (e.kind === 'annotation.paste' && Object.keys(e).length === 4 && e.annotation && typeof e.annotation === 'object' && typeof e.text === 'string' && e.text.length > 0) {
     try { assertWellFormedText(e.text); } catch (error: any) { throw new ValidationError(`${name}.${fieldName}.operation pasted text ${error.message}`); }
     edit = Object.freeze({ kind: 'annotation.paste', annotation: frozenJsonSnapshot(e.annotation), at: pToken(e.at, 'paste position'), text: e.text });
-  } else if (e.kind === 'annotation.detach' && Object.keys(e).length === 3 && typeof e.annotationId === 'string' && e.annotationId && typeof e.positionToken === 'string' && e.positionToken) {
-    edit = Object.freeze({ kind: 'annotation.detach', annotationId: e.annotationId, positionToken: e.positionToken });
   } else if (e.kind === 'annotation.remove' && Object.keys(e).length === 2 && typeof e.annotationId === 'string' && e.annotationId) {
     edit = Object.freeze({ kind: 'annotation.remove', annotationId: e.annotationId });
   } else if (e.kind === 'annotation.update' && typeof e.annotationId === 'string' && e.annotationId
@@ -619,26 +608,10 @@ export function assertV9AnnotatedTextOffsetEditPayload(name: string, fieldName: 
       ...(Object.hasOwn(e, 'fields') ? { fields: frozenJsonSnapshot(e.fields) } : {}),
       ...(Object.hasOwn(e, 'from') ? { from: pToken(e.from, 'update start'), to: pToken(e.to, 'update end') } : {}),
     });
-  } else if (e.kind === 'block.continue' && Object.keys(e).length === 3 && typeof e.temporaryBlock === 'string' && e.temporaryBlock.length > 0) {
-    edit = Object.freeze({ kind: 'block.continue', at: pToken(e.at, 'continue position'), temporaryBlock: e.temporaryBlock });
-  } else if (e.kind === 'block.split-and-assign' && Object.keys(e).length === 4 && typeof e.temporaryBlock === 'string' && e.temporaryBlock.length > 0) {
-    edit = Object.freeze({ kind: 'block.split-and-assign', at: pToken(e.at, 'split position'), temporaryBlock: e.temporaryBlock, annotation: frozenJsonSnapshot(e.annotation) });
-  } else if (e.kind === 'block-group.assignment.set' && Object.keys(e).length === 3) {
-    edit = Object.freeze({ kind: 'block-group.assignment.set', selection: assertV9GroupSelection(name, fieldName, e.selection), annotation: frozenJsonSnapshot(e.annotation) });
-  } else if (e.kind === 'block-group.assignment.clear' && Object.keys(e).length === 3) {
-    if (typeof e.family !== 'string' || e.family.length === 0) throw new ValidationError(`${name}.${fieldName}.operation invalid clear assignment`);
-    edit = Object.freeze({ kind: 'block-group.assignment.clear', selection: assertV9GroupSelection(name, fieldName, e.selection), family: e.family });
   } else {
     throw new ValidationError(`${name}.${fieldName}.operation v9 edit is not supported`);
   }
   return Object.freeze({ version: 9, id: payload.id, authoring: Object.freeze({ version: 1, stream: payload.authoring.stream, lease: payload.authoring.lease, mutationId: payload.authoring.mutationId }), edit });
-}
-
-function assertV9GroupSelection(name: string, fieldName: string, value: any): any {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ValidationError(`${name}.${fieldName}.operation selection is invalid`);
-  if (value.kind === 'one' && Object.keys(value).length === 2 && typeof value.groupToken === 'string' && value.groupToken) return Object.freeze({ kind: 'one', groupToken: value.groupToken });
-  if ((value.kind === 'consecutive' || value.kind === 'listed') && Object.keys(value).length === 2 && Array.isArray(value.groupTokens) && value.groupTokens.length && value.groupTokens.every((token: any) => typeof token === 'string' && token) && new Set(value.groupTokens).size === value.groupTokens.length) return Object.freeze({ kind: value.kind, groupTokens: Object.freeze([...value.groupTokens]) });
-  throw new ValidationError(`${name}.${fieldName}.operation selection is invalid`);
 }
 
 export function assertAnnotatedTextImportPayload(name: string, fieldName: string, descriptor: any, value: any) {
@@ -938,6 +911,18 @@ export function registerAnnotatedTextCrudHandlers({
         if (payload.version !== 1 || !payload.history || payload.history.version !== 1
           || !['undo', 'redo'].includes(payload.history.direction)) throw new ValidationError('invalid annotated text compensation');
         const sourceFact = history.input.targetFact;
+        const nativeCompensation = compensateNativeTextHistory({
+          db,
+          name,
+          fieldName,
+          descriptor,
+          scope,
+          principal,
+          actionId,
+          payload,
+          sourceFact,
+        });
+        if (nativeCompensation) return nativeCompensation;
         if (!sourceFact || sourceFact.version !== 2 || sourceFact.documentId !== payload.id) throw new ValidationError('invalid annotated text compensation fact');
         const state = db.prepare(`SELECT structure_version, family_checkpoint FROM ${prefix}_state WHERE document_id = ?`).get(payload.id);
         if (!state) throw new ValidationError(`${name}.${fieldName}.operation document does not exist`);
@@ -1043,7 +1028,7 @@ export function registerAnnotatedTextCrudHandlers({
       if (payload.version === 1) throw new ValidationError('annotated text compensation is history-authored only');
       let beforeFamily: ReturnType<typeof restoreTextFamilySerialized> | null = null;
       let beforeImages: StoredAnnotationImage[] | null = null;
-      if (command && command.edit.kind === 'annotation.paste') {
+      if (command && ['annotation.paste', 'text.delete', 'text.replace'].includes(command.edit.kind)) {
         try {
           const beforeState = db.prepare(`SELECT family_checkpoint FROM ${prefix}_state WHERE document_id = ?`).get(command.id) as { family_checkpoint: string } | undefined;
           if (beforeState) {
@@ -1093,8 +1078,13 @@ export function registerAnnotatedTextCrudHandlers({
             }
             return fact;
           })()
-          : command.edit.kind === 'annotation.update'
+          : command.edit.kind === 'text.delete' || command.edit.kind === 'text.replace'
             ? (() => {
+                if (!beforeFamily || !beforeImages) throw new ValidationError('annotated text delete/replace history has no preimage');
+                return captureNativeTextHistory({ command, events, beforeFamily, beforeImages, descriptor });
+              })()
+            : command.edit.kind === 'annotation.update'
+              ? (() => {
               const declarations = (descriptor.annotations ?? []) as Array<{ annotationName: string; fields: Record<string, unknown> }>;
               const captured = captureAnnotationUpdateImage(db, { prefix, documentId: command.id, annotationsDeclarations: declarations, annotationId: command.edit.annotationId });
               if (!captured || !Array.isArray(events[0]?.data?.facts?.ranges)) throw new ValidationError(`${name}.${fieldName}.operation annotation not found`);

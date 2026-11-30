@@ -241,18 +241,19 @@ test('capture distinguishes deleted vs retained annotations and digests complete
     // Window covers scalars 2..6: 'kill-1' ([2,4)) is fully consumed while
     // 'keep-1' ([0,6)) only loses its middle — retained, not emptied.
     documentId: 'd', family, fromUtf16: 2, toUtf16: 6, annotations: [retained, emptied], declarations: BASE_DECLARATIONS,
+    postDeleteMemberships: new Map([['keep-1', [{ ordinal: 0, start: mkEndpoint(B, 0), end: mkEndpoint(B, 1, 'right') }]]]),
   });
   const keepImage = fact.contribution.annotations.find((entry) => entry.id === 'keep-1');
   const killImage = fact.contribution.annotations.find((entry) => entry.id === 'kill-1');
   assert.equal(keepImage.disposition, 'retained');
   assert.equal(killImage.disposition, 'deleted');
   assert.equal(killImage.expectedPostDelete, null);
-  assert.equal(keepImage.expectedPostDelete, membershipDigest([retained.memberships[0]]), 'retained digest covers the COMPLETE post-delete set');
+  assert.equal(keepImage.expectedPostDelete, membershipDigest([{ ordinal: 0, start: mkEndpoint(B, 0), end: mkEndpoint(B, 1, 'right') }]), 'retained digest covers the COMPLETE post-delete set');
   // Retained range is the PREIMAGE clipped into the window, in window-relative
   // scalar coordinates: keep-1 intersects every deleted scalar ('cdef'), so
   // its affected range spans the whole window [0, 4).
   assert.deepEqual(keepImage.ranges, [{ ordinal: 0, startScalar: 0, endScalar: 4 }]);
-  assert.deepEqual(annotationMembershipDigest([{ ordinal: 0, start: mkEndpoint(B, 0), end: mkEndpoint(B, 5, 'right') }]), keepImage.expectedPostDelete);
+  assert.deepEqual(annotationMembershipDigest([{ ordinal: 0, start: mkEndpoint(B, 0), end: mkEndpoint(B, 1, 'right') }]), keepImage.expectedPostDelete);
 });
 
 test('canonical ordering and malformed/oversized facts fail closed', () => {
@@ -314,7 +315,10 @@ test('applicability: same-ID collision, changed annotation, missing prerequisite
       id: 'part-1', family: 'codes', fields: {}, protectedTargetIds: [],
       memberships: [{ ordinal: 0, start: mkEndpoint(0), end: mkEndpoint(3, 'right') }], prerequisites: [],
     };
-    return captureDeleteContribution({ documentId: 'd', family, fromUtf16: 3, toUtf16: 6, annotations: [partial], declarations: BASE_DECLARATIONS });
+    return captureDeleteContribution({
+      documentId: 'd', family, fromUtf16: 3, toUtf16: 6, annotations: [partial], declarations: BASE_DECLARATIONS,
+      postDeleteMemberships: new Map([['part-1', partial.memberships]]),
+    });
   })();
   const moved = planDeleteUndo({
     fact: retainedFact, family: post, declarations: BASE_DECLARATIONS,

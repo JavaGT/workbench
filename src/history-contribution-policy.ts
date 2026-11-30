@@ -105,9 +105,9 @@ export interface NativeInsertPolicyOptions {
   readonly fieldName: string;
 }
 
-/** Compile a native annotated text-insert contribution policy. */
-export function compileNativeInsertContributionPolicy(handle: NativeInsertPolicyOptions, actionType: string): HistoryContributionPolicy {
-  return compilePolicy({ actionType, handle, nativeInsert: true });
+/** Compile a native annotated text contribution policy. */
+export function compileNativeInsertContributionPolicy(handle: NativeInsertPolicyOptions, actionType: string, fieldDeclaration?: unknown): HistoryContributionPolicy {
+  return compilePolicy({ actionType, handle, nativeInsert: true, fieldDeclaration });
 }
 
 /** Compile a registered compound action's contribution policy. */
@@ -152,13 +152,13 @@ function compilePolicy(opts: { actionType: string; handle: ContributionHandle; n
           // where the pipeline converts the throw into a resolved failure
           // object instead of the fail-closed rejection the undo contract
           // requires (malformed/erased inverse facts fail closed).
-          // Eligible native origins only: v2 contribution (text.insert,
-          // annotation.paste) and v2 annotation-update, bound to the origin
-          // document. Delete/barrier origins never reach selection (barriers
-          // cleave the cursor); anything else fails closed here.
+          // Eligible native origins: v2 insert/paste/update contributions and
+          // v1 native delete/replace history facts, all bound to the origin
+          // document. Anything else fails closed here.
           const of = originFact as { version?: unknown; kind?: unknown; documentId?: unknown };
-          if ((of?.kind !== 'annotated-text.contribution' && of?.kind !== 'annotated-text.annotation-update')
-            || of?.version !== 2
+          const nativeHistory = of?.kind === 'annotated-text.native-text-history' && of?.version === 1;
+          const legacyContribution = (of?.kind === 'annotated-text.contribution' || of?.kind === 'annotated-text.annotation-update') && of?.version === 2;
+          if ((!nativeHistory && !legacyContribution)
             || of?.documentId !== (origin.payload as { id?: unknown } | null | undefined)?.id) throw forbidden();
         }
         return originFact;
@@ -170,7 +170,9 @@ function compilePolicy(opts: { actionType: string; handle: ContributionHandle; n
         : null;
       if (nativeInsert) {
         const tf = targetFact as { version?: unknown; kind?: unknown; documentId?: unknown };
-        if (tf?.version !== 2 || tf.kind !== 'annotated-text.compensation'
+        const nativeCompensation = tf?.version === 1 && tf.kind === 'annotated-text.native-compensation';
+        const legacyCompensation = tf?.version === 2 && tf.kind === 'annotated-text.compensation';
+        if ((!nativeCompensation && !legacyCompensation)
           || tf.documentId !== (origin.payload as { id?: unknown } | null | undefined)?.id
           || linkage?.rootActionId !== rootActionId
           || linkage?.targetActionId !== target.historyTargetActionId
@@ -248,6 +250,9 @@ function classifyNativeInsert(handle: ContributionHandle, payload: unknown): Con
     return 'eligible';
   }
   if (command.edit.kind === 'annotation.update') {
+    return 'eligible';
+  }
+  if (command.edit.kind === 'text.delete' || command.edit.kind === 'text.replace') {
     return 'eligible';
   }
   return 'barrier';

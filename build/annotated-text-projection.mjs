@@ -1112,12 +1112,12 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }
       db.prepare(`INSERT INTO ${prefix}_annotation_protected_target (annotation_id, target_annotation_id) VALUES (?, ?)`).run(image.id, targetId);
     }
     db.prepare(`DELETE FROM ${prefix}_membership WHERE annotation_id = ?`).run(image.id);
+    if (image.memberships.length > 0) db.prepare(`DELETE FROM ${prefix}_annotation_orphan_state WHERE annotation_id = ?`).run(image.id);
     for (const membership of image.memberships) {
       attachAnnotationRange(db, prefix, canonical.id, image.id, membership.start, membership.end, membership.ordinal);
     }
   }
 }
-
 function deleteAnnotatedTextAnnotation(db    , prefix        , annotationId        ) {
   db.prepare(`DELETE FROM ${prefix}_annotation_protected_target WHERE annotation_id = ? OR target_annotation_id = ?`).run(annotationId, annotationId);
   db.prepare(`DELETE FROM ${prefix}_annotation WHERE id = ?`).run(annotationId);

@@ -22,6 +22,7 @@
 
 
 import { parseDeleteFact } from './annotated-text-delete-history.mjs';
+import { parseNativeCompensationFact, parseNativeTextHistoryFact } from './entity/annotated-text-native-history.mjs';
 import { compoundKindOf, parseCompoundContributionFact } from './compound-contribution-fact.mjs';
 
 
@@ -71,6 +72,24 @@ export function factDependencies(canonicalFact         )                        
       }
       byKey.set(`document\u0000${fact.documentId}`, { entity: 'document', entityId: fact.documentId });
     }
+    return [...byKey.values()].sort(dependencyOrder);
+  }
+  // Native history and native compensation facts carry the same resurrection
+  // prerequisites as their nested delete algebra.
+  if (record.kind === 'annotated-text.native-text-history') {
+    const fact = parseNativeTextHistoryFact(record).deleteFact;
+    for (const image of fact.contribution.annotations) for (const prerequisite of image.prerequisites) {
+      byKey.set(`${prerequisite.entity}\u0000${prerequisite.id}`, { entity: prerequisite.entity, entityId: prerequisite.id });
+    }
+    byKey.set(`document\u0000${fact.documentId}`, { entity: 'document', entityId: fact.documentId });
+    return [...byKey.values()].sort(dependencyOrder);
+  }
+  if (record.kind === 'annotated-text.native-compensation') {
+    const fact = parseNativeCompensationFact(record).origin.deleteFact;
+    for (const image of fact.contribution.annotations) for (const prerequisite of image.prerequisites) {
+      byKey.set(`${prerequisite.entity}\u0000${prerequisite.id}`, { entity: prerequisite.entity, entityId: prerequisite.id });
+    }
+    byKey.set(`document\u0000${fact.documentId}`, { entity: 'document', entityId: fact.documentId });
     return [...byKey.values()].sort(dependencyOrder);
   }
   // Only delete-contribution facts carry dependencies; anything CLAIMING that

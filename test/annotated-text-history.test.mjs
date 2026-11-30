@@ -303,3 +303,40 @@ test('identity replace undo/redo stays a text no-op across repeated cycles', asy
   assert.equal(text(c), 'hello');
   assert.equal(undoneAgain.events[0].data.operation.text.kind, 'none');
 });
+
+test('native undo verifies declared ref prerequisites and rejects a forged table probe', async (t) => {
+  const annotations = [annotation('link', { fields: { target: ref('Project') } })];
+  const c = await setup(undefined, {
+    text: 'hello world',
+    ranges: [{ annotationId: 'link-1', family: 'link', start: 0, end: 5, fields: { target: 'p1' } }],
+  }, annotations);
+  t.after(() => { c.app.shutdown(); c.db.close(); });
+  const alice = { type: 'user', id: 'alice' };
+  const linkRows = () => c.db.prepare('SELECT annotation_id, target FROM HistoryDocument_body_annotation_link').all()
+    .map((row) => ({ annotation_id: row.annotation_id, target: row.target }));
+
+  assert.deepEqual(linkRows(), [{ annotation_id: 'link-1', target: 'p1' }]);
+  assert.equal((await deleteRange(c, 'delete-link', alice, 'tab-a', 0, 5)).ok, true);
+  assert.deepEqual(linkRows(), []);
+  const origin = JSON.parse(c.db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'delete-link'").get().fact);
+  assert.deepEqual(origin.deleteFact.contribution.annotations[0].prerequisites, [{ entity: 'Project', id: 'p1' }]);
+
+  const undone = await move(c, 'undo', 'delete-link-undo');
+  assert.equal(undone.ok, true, JSON.stringify(undone));
+  assert.equal(text(c), 'hello world');
+  assert.deepEqual(linkRows(), [{ annotation_id: 'link-1', target: 'p1' }]);
+
+  // A durable fact may not turn the prerequisite check into a probe of an
+  // arbitrary (framework) table.
+  assert.equal((await deleteRange(c, 'delete-link-forged', alice, 'tab-a', 0, 5)).ok, true);
+  const forged = JSON.parse(c.db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'delete-link-forged'").get().fact);
+  forged.deleteFact.contribution.annotations[0].prerequisites = [{ entity: '_ActionReceipt', id: 'p1' }];
+  c.db.prepare('UPDATE _PrivateActionFact SET fact = ? WHERE actionId = ?').run(JSON.stringify(forged), 'delete-link-forged');
+  const noopUndo = await move(c, 'undo', 'delete-link-forged-undo');
+  assert.equal(noopUndo.ok, true, JSON.stringify(noopUndo));
+  assert.deepEqual(noopUndo.events, []);
+  assert.equal(text(c), ' world');
+  const noopFact = JSON.parse(c.db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'delete-link-forged-undo'").get().fact);
+  assert.equal(noopFact.linkage.outcome, 'noop');
+  assert.match(noopFact.noop.reason, /not a declared annotation ref target/);
+});

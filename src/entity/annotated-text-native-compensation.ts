@@ -13,6 +13,7 @@ import {
 } from '../annotated-text-continuous.ts';
 import { canonicalTextOp, type Anchor, type OpId } from '../annotated-text.ts';
 import { rgaTraversal } from '../annotated-text-family.ts';
+import { coveredAnnotationIds } from './annotated-text-covered-ids.ts';
 import type { DbHandle } from '../driver.ts';
 import * as eventHandles from '../event-handle.ts';
 import { decodeLogRowData, type LogRowLike } from '../committed-log.ts';
@@ -30,7 +31,7 @@ import {
   type RegionCompensationContext,
   type RegionCompensationEvent,
 } from '../annotated-text-region-compensation.ts';
-import { liveInsertWindow, targetInsertFromEvent } from './annotated-text-compensation-window.ts';
+import { liveInsertWindow, targetInsertFromEvent, targetTextNoopWindow } from './annotated-text-compensation-window.ts';
 import {
   normalizeOperatedEvent,
   type CanonicalOperatedEvent,
@@ -80,18 +81,6 @@ function insertFromV14(target: CanonicalOperatedEvent): { opId: OpId; text: stri
 function targetInsert(target: CanonicalOperatedEvent): { opId: OpId; text: string } | null {
   if (target.kind === 'region.edit') return targetInsertFromEvent(target);
   return insertFromV14(target);
-}
-
-/**
- * A v16 `text.kind: 'none'` target changed no text (the planner emits it when
- * replacement equals the covered text). It has no insert scalars to locate, so
- * it must not be mistaken for a delete-only target: the inverse of a text no-op
- * is another text no-op, never a re-insert at the recorded gap.
- */
-function targetTextNoopWindow(target: CanonicalOperatedEvent): { from: number; to: number } | null {
-  return target.kind === 'region.edit' && target.text.kind === 'none'
-    ? { from: target.from, to: target.to }
-    : null;
 }
 
 function offsetForAnchor(family: ContinuousTextFamily, anchor: Anchor): number | null {
@@ -156,26 +145,6 @@ function currentMatchesSource({
     if (expectedRanges.length > 0 && current.orphan != null) return false;
   }
   return true;
-}
-
-function coveredIds(
-  annotations: RegionCompensationContext['annotations'],
-  family: ContinuousTextFamily,
-  from: number,
-  to: number,
-): string[] {
-  const ids = new Set<string>();
-  for (const image of annotations) {
-    for (const membership of image.memberships) {
-      const start = projectEndpointToOffset(family, membership.start);
-      const end = projectEndpointToOffset(family, membership.end);
-      if (Math.min(end, to) - Math.max(start, from) > 0) {
-        ids.add(image.id);
-        break;
-      }
-    }
-  }
-  return [...ids].sort();
 }
 
 function validateNativePrerequisites({
@@ -307,7 +276,7 @@ export function planNativeTextCompensation({
     to,
     coveredTextDigest: sha256Utf8(text.slice(from, to)),
     affectedClosureDigest: digestAffectedClosure(closure),
-    expectedCoveredAnnotationIds: coveredIds(annotations, family, from, to),
+    expectedCoveredAnnotationIds: coveredAnnotationIds(annotations, family, from, to),
     replacement,
     transitions,
   });

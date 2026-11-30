@@ -6,7 +6,7 @@
 import { scalarCount } from '../annotated-text.ts';
 import { materializeText, type ContinuousTextFamily } from '../annotated-text-continuous.ts';
 import { rgaTraversal } from '../annotated-text-family.ts';
-import type { CanonicalRegionEdit } from '../annotated-text-operated-event.ts';
+import type { CanonicalOperatedEvent, CanonicalRegionEdit } from '../annotated-text-operated-event.ts';
 
 interface TargetInsert {
   opId: readonly [string, number];
@@ -27,6 +27,17 @@ export function targetInsertFromEvent(event: CanonicalRegionEdit): TargetInsert 
     return Object.freeze({ opId: op[2], text: insertPayload[2], anchor: insertPayload[1] });
   }
   return null;
+}
+
+/**
+ * A v16 `text.kind: 'none'` target changed no text (its replacement equalled the
+ * covered text). It has no insert scalars to locate, so neither planner may
+ * mistake it for a delete-only gap. Both reverse it over its recorded region.
+ */
+export function targetTextNoopWindow(target: CanonicalOperatedEvent): { from: number; to: number } | null {
+  return target.kind === 'region.edit' && target.text.kind === 'none'
+    ? { from: target.from, to: target.to }
+    : null;
 }
 
 /**

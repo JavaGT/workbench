@@ -4,13 +4,13 @@
 // builds one complete bounded witness via the shared postimage reducer and
 // proves it with assertCompleteRegionWitness BEFORE any commit. No DB writes.
 
+import { coveredAnnotationIds } from './entity/annotated-text-covered-ids.ts';
 import { canonicalTextOp } from './annotated-text.ts';
 import type { Frontier } from './annotated-text.ts';
 import {
   applyTextOperation,
   insertAnchorForOffset,
   materializeText,
-  projectEndpointToOffset,
   textOperationForOffsetEdit,
   type ContinuousTextFamily,
 } from './annotated-text-continuous.ts';
@@ -160,7 +160,7 @@ export function planRegionEdit({
   if (digestAffectedClosure(closure) !== descriptor.affectedClosureDigest) {
     throw regionStaleError('region.edit affected closure digest is stale');
   }
-  const liveCoveredIds = collectCoveredIds(closure, family, descriptor.from, descriptor.to);
+  const liveCoveredIds = coveredAnnotationIds(closure, family, descriptor.from, descriptor.to);
   if (JSON.stringify(liveCoveredIds) !== JSON.stringify(descriptor.expectedCoveredAnnotationIds)) {
     throw regionStaleError('region.edit expected covered annotation ids are stale');
   }
@@ -222,24 +222,4 @@ export function planRegionEdit({
     contribution,
     declarationFingerprint,
   });
-}
-
-function collectCoveredIds(
-  closure: readonly RegionAnnotationImage[],
-  family: ContinuousTextFamily,
-  from: number,
-  to: number,
-): string[] {
-  const ids: string[] = [];
-  for (const image of closure) {
-    for (const membership of image.memberships) {
-      const start = projectEndpointToOffset(family, membership.start);
-      const end = projectEndpointToOffset(family, membership.end);
-      if (Math.min(end, to) - Math.max(start, from) > 0) {
-        ids.push(image.id);
-        break;
-      }
-    }
-  }
-  return ids.sort();
 }

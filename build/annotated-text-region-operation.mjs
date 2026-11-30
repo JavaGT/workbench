@@ -18,6 +18,7 @@ import { write } from './grant.mjs';
 import { rawRow } from './entity/query.mjs';
 import { resolveAnnotatedTextOwningScope, getAnnotatedTextCompiledMetadata } from './annotated-text-field.mjs';
 import { restoreTextFamilySerialized } from './annotated-text-continuous.mjs';
+import { coveredAnnotationIds } from './entity/annotated-text-covered-ids.mjs';
 import { loadAnnotationImages } from './annotated-text-storage.mjs';
 import { planRegionEdit,                 } from './annotated-text-region-plan.mjs';
 import { constructV16RegionEvent } from './annotated-text-operated-event.mjs';
@@ -28,9 +29,8 @@ import {
   digestAffectedClosure,
   namedTransitionIds,
   regionImageFromStored,
-
 } from './annotated-text-region-reducer.mjs';
-import { materializeText, projectEndpointToOffset, textFamilyBasis } from './annotated-text-continuous.mjs';
+import { materializeText, textFamilyBasis } from './annotated-text-continuous.mjs';
 import { sha256Utf8, regionStaleError } from './annotated-text-region-limits.mjs';
 
 
@@ -193,23 +193,6 @@ function loadPlanContext(dbInTxn          , prefix        , documentId        , 
   const declarationByName = new Map(regionDeclarations.map((entry     ) => [entry.annotationName, entry]));
   const images = storedAsRegion.map((image) => regionImageFromStored(image, declarationByName.get(image.family)));
   return { state, family, annotations: storedAsRegion, images, regionDeclarations, structureVersion: state.structure_version };
-}
-
-function coveredAnnotationIds(
-  closure                                  ,
-  family                                                ,
-  from        ,
-  to        ,
-)           {
-  const ids           = [];
-  for (const image of closure) {
-    if (image.memberships.some((membership) => {
-      const start = projectEndpointToOffset(family, membership.start);
-      const end = projectEndpointToOffset(family, membership.end);
-      return Math.min(end, to) - Math.max(start, from) > 0;
-    })) ids.push(image.id);
-  }
-  return ids.sort();
 }
 
 function buildRegionEditDescriptor({

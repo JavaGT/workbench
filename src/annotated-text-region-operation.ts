@@ -18,6 +18,7 @@ import { write } from './grant.ts';
 import { rawRow } from './entity/query.ts';
 import { resolveAnnotatedTextOwningScope, getAnnotatedTextCompiledMetadata } from './annotated-text-field.ts';
 import { restoreTextFamilySerialized } from './annotated-text-continuous.ts';
+import { coveredAnnotationIds } from './entity/annotated-text-covered-ids.ts';
 import { loadAnnotationImages } from './annotated-text-storage.ts';
 import { planRegionEdit, type RegionPlan } from './annotated-text-region-plan.ts';
 import { constructV16RegionEvent } from './annotated-text-operated-event.ts';
@@ -28,9 +29,8 @@ import {
   digestAffectedClosure,
   namedTransitionIds,
   regionImageFromStored,
-  type RegionAnnotationImage,
 } from './annotated-text-region-reducer.ts';
-import { materializeText, projectEndpointToOffset, textFamilyBasis } from './annotated-text-continuous.ts';
+import { materializeText, textFamilyBasis } from './annotated-text-continuous.ts';
 import { sha256Utf8, regionStaleError } from './annotated-text-region-limits.ts';
 import type { DeleteFact, StoredAnnotationImage } from './annotated-text-delete-history.ts';
 
@@ -193,23 +193,6 @@ function loadPlanContext(dbInTxn: DbHandle, prefix: string, documentId: string, 
   const declarationByName = new Map(regionDeclarations.map((entry: any) => [entry.annotationName, entry]));
   const images = storedAsRegion.map((image) => regionImageFromStored(image, declarationByName.get(image.family)));
   return { state, family, annotations: storedAsRegion, images, regionDeclarations, structureVersion: state.structure_version };
-}
-
-function coveredAnnotationIds(
-  closure: readonly RegionAnnotationImage[],
-  family: ReturnType<typeof restoreTextFamilySerialized>,
-  from: number,
-  to: number,
-): string[] {
-  const ids: string[] = [];
-  for (const image of closure) {
-    if (image.memberships.some((membership) => {
-      const start = projectEndpointToOffset(family, membership.start);
-      const end = projectEndpointToOffset(family, membership.end);
-      return Math.min(end, to) - Math.max(start, from) > 0;
-    })) ids.push(image.id);
-  }
-  return ids.sort();
 }
 
 function buildRegionEditDescriptor({

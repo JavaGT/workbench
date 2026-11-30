@@ -25,13 +25,13 @@
 import type { DbHandle } from './driver.ts';
 import {
   materializeText,
-  projectEndpointToOffset,
   restoreTextFamilySerialized,
   textFamilyBasis,
   type ContinuousTextFamily,
 } from './annotated-text-continuous.ts';
 import { loadAnnotationImages } from './annotated-text-storage.ts';
-import { liveInsertWindow, targetInsertFromEvent } from './entity/annotated-text-compensation-window.ts';
+import { coveredAnnotationIds } from './entity/annotated-text-covered-ids.ts';
+import { liveInsertWindow, targetInsertFromEvent, targetTextNoopWindow } from './entity/annotated-text-compensation-window.ts';
 import {
   scalarIndexToUtf16Offset,
   type AnnotationImage,
@@ -102,27 +102,36 @@ export interface RegionCompensationContext {
   field: string;
 }
 
-function annotationDeclarationsForLoad(compiledMeta: any, descriptor: any) {
-  return compiledMeta.annotationHandles
-    ? Object.values(compiledMeta.annotationHandles).map((meta: any) => ({
-        annotationName: meta.annotationName,
-        fields: descriptor.annotations?.find((a: any) => a.annotationName === meta.annotationName)?.fields ?? {},
-      }))
-    : [];
+function authoredDeclarations(descriptor: any): any[] {
+  return Array.isArray(descriptor.annotations) ? descriptor.annotations : [];
 }
 
+function annotationDeclarationsForLoad(_compiledMeta: any, descriptor: any) {
+  return authoredDeclarations(descriptor).map((annConfig: any) => ({
+    annotationName: annConfig.annotationName,
+    fields: annConfig.fields ?? {},
+  }));
+}
+
+/**
+ * Declaration identity starts from the SAME authored `descriptor.annotations`
+ * input the delete-capture path canonicalizes. Compiled metadata is used only
+ * for the fields the authored descriptor genuinely lacks (cardinality, the
+ * protecting placeholder and the authorization-policy source).
+ */
 function buildRegionDeclarations(compiledMeta: any, descriptor: any): RegionDeclaration[] {
-  return Object.values(compiledMeta.annotationHandles ?? {}).map((meta: any) => {
-    const annConfig: any = descriptor.annotations?.find((a: any) => a.annotationName === meta.annotationName);
-    const protects = typeof annConfig?.protects === 'string' ? annConfig.protects : null;
-    const access = compiledMeta.protectingFamilies?.[meta.annotationName]?.access;
+  return authoredDeclarations(descriptor).map((annConfig: any) => {
+    const family: string = annConfig.annotationName;
+    const meta: any = compiledMeta.annotationHandles?.[family];
+    const protects = typeof annConfig.protects === 'string' ? annConfig.protects : null;
+    const access = compiledMeta.protectingFamilies?.[family]?.access;
     return canonicalAnnotationDeclaration({
-      annotationName: meta.annotationName,
-      fields: annConfig?.fields ?? {},
-      empty: annConfig?.empty,
-      cardinality: meta.cardinality,
+      annotationName: family,
+      fields: annConfig.fields ?? {},
+      empty: annConfig.empty,
+      cardinality: meta?.cardinality,
       protects,
-      placeholder: compiledMeta.protectingFamilies?.[meta.annotationName]?.placeholder,
+      placeholder: compiledMeta.protectingFamilies?.[family]?.placeholder,
       accessPolicySource: protects !== null && typeof access === 'function'
         ? Function.prototype.toString.call(access)
         : null,
@@ -243,18 +252,6 @@ function reverseTransitions(
   return { transitions, noop: null };
 }
 
-function coveredIdsOf(annotations: readonly (StoredAnnotationImage & { empty?: string; cardinality?: string })[], family: ContinuousTextFamily, from: number, to: number): string[] {
-  const ids: string[] = [];
-  for (const image of annotations) {
-    for (const entry of image.memberships) {
-      const start = projectEndpointToOffset(family, entry.start);
-      const end = projectEndpointToOffset(family, entry.end);
-      if (Math.min(end, to) - Math.max(start, from) > 0) { ids.push(image.id); break; }
-    }
-  }
-  return [...new Set(ids)].sort();
-}
-
 export type RegionCompensationEvent = Extract<RegionCompensationResult, { outcome: 'applied' }>['event'];
 
 export type RegionCompensationBuildResult =
@@ -296,14 +293,13 @@ export function buildRegionCompensationEvent({
     });
     return Object.freeze({ outcome: 'applied', plan, event: built.event, eventDataText: built.eventDataText });
   } catch (error) {
-    const message = (error as Error).message ?? '';
-    if (typeof message === 'string' && (
-      message.includes('affected closure digest') || message.includes('covered text digest')
-      || message.includes('expected covered annotation ids are stale')
-      || message.includes('document id does not match the live family')
-      || message.includes('family basis is stale') || message === REGION_POSTIMAGE_DISAGREES
-      || message.includes('range is outside the live document'))) {
-      return Object.freeze({ outcome: 'noop', code: 'target-moved', reason: `target region is no longer safely compensable: ${message}` });
+    // Only an actual postimage disagreement is a recoverable "target moved"
+    // outcome. The other regionStaleError cases compare a descriptor built in
+    // THIS transaction against the SAME context, so they signal an internal
+    // bug, not collaborator interference — map them to a noop and they become
+    // permanently invisible. Let them throw (and roll the move back) instead.
+    if ((error as Error).message === REGION_POSTIMAGE_DISAGREES) {
+      return Object.freeze({ outcome: 'noop', code: 'target-moved', reason: `target region is no longer safely compensable: ${REGION_POSTIMAGE_DISAGREES}` });
     }
     throw error;
   }
@@ -334,9 +330,21 @@ export function planRegionCompensation({
   // stale offsets). Delete-only targets have no insert: their inverse is a pure
   // re-insert at the target's recorded window start.
   const insert = targetInsertFromEvent(target);
+  const textNoop = targetTextNoopWindow(target);
+  if (textNoop && target.transitions.length > 0) {
+    return noop('unsupported-target', 'a text no-op target with annotation transitions has no captured contribution to reverse');
+  }
   let from: number;
   let to: number;
-  if (insert) {
+  if (textNoop) {
+    // A recorded no-op has no insert scalars; reverse it over its own region so
+    // the planner emits another no-op rather than an empty-region insert.
+    if (textNoop.from < 0 || textNoop.from >= textNoop.to || textNoop.to > text.length) {
+      return noop('target-moved', 'the recorded text no-op region is outside the live document');
+    }
+    from = textNoop.from;
+    to = textNoop.to;
+  } else if (insert) {
     const window = liveInsertWindow(family, insert.opId, insert.text);
     if (!window) return noop('insert-partially-deleted', 'target insert scalars are no longer live in the document');
     from = window.from;
@@ -347,10 +355,13 @@ export function planRegionCompensation({
     to = target.from;
   }
 
-  const deletedText = contribution?.contribution.text ?? '';
+  const covered = text.slice(from, to);
+  const deletedText = textNoop ? covered : contribution?.contribution.text ?? '';
   // The inverse replaces the target's inserted text with the text the target
-  // removed. For an insert-only target the removed text is empty (pure delete).
-  const inverseReplacement = deletedText;
+  // removed. For a text no-op the replacement equals the covered text, so the
+  // planner emits another no-op. For an insert-only target the removed text is
+  // empty (pure delete).
+  const inverseReplacement = textNoop ? covered : deletedText;
 
   const reversed = reverseTransitions(target, contribution, deletedText);
   if (reversed.noop) return noop('missing-contribution-capture', reversed.noop);
@@ -371,7 +382,7 @@ export function planRegionCompensation({
     to,
     coveredTextDigest: sha256Utf8(existingText),
     affectedClosureDigest: digestAffectedClosure(closure),
-    expectedCoveredAnnotationIds: coveredIdsOf(annotations, family, from, to),
+    expectedCoveredAnnotationIds: coveredAnnotationIds(annotations, family, from, to),
     replacement: inverseReplacement,
     transitions: reversed.transitions,
   });

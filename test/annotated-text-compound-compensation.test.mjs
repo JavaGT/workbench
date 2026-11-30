@@ -211,6 +211,19 @@ function buildApp(db) {
             applicationTransition: { before: null, after: { correctionId: payload.actionRef } },
           };
         }
+        if (payload.variant === 'origin-identity-create') {
+          // Identity text with a create-only transition: the inverse is a
+          // remove and needs no captured delete contribution.
+          const descriptor = currentDescriptor(db, {
+            from: 0, to: 5, replacement: 'hello',
+            transitions: [{ kind: 'create', annotation: { id: 'note-2', family: 'note', fields: {}, protectedTargetIds: [] }, ranges: [{ start: 0, end: 5 }] }],
+          });
+          return {
+            events: [{ type: 'correction.recorded', scope: 'Project:p1', data: { id: payload.actionRef } }],
+            annotatedText: [region.region(descriptor)],
+            applicationTransition: { before: null, after: { correctionId: payload.actionRef } },
+          };
+        }
         if (payload.variant === 'origin-swap') {
           const descriptor = currentDescriptor(db, {
             from: 0, to: 5, replacement: 'hallo',
@@ -364,6 +377,27 @@ test('a compound text no-op undo/redo stays a no-op instead of throwing or dupli
   await move(app, 'redo', ALICE, 'tab-a', 'alice-redo');
   assert.equal(liveText(db), 'hello world', 'redo of the recorded text no-op does not duplicate text');
   assert.deepEqual(liveMemberships(db, 'note-1'), [[0, 5]]);
+  db.close();
+});
+
+test('a compound text no-op that only creates an annotation is reversible', async () => {
+  const db = setupDoc({ withNote: false });
+  const app = buildApp(db);
+  await app.start();
+
+  await dispatch(app, ALICE, 'tab-a', 'origin', 'origin-identity-create');
+  assert.equal(liveText(db), 'hello world');
+  assert.deepEqual(liveMemberships(db, 'note-2'), [[0, 5]]);
+
+  await move(app, 'undo', ALICE, 'tab-a', 'alice-undo');
+  assert.equal(liveText(db), 'hello world', 'the identity text stays unchanged');
+  assert.equal(liveMemberships(db, 'note-2'), null, 'undo removes the created annotation');
+  const undoFact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-undo'").get().fact);
+  assert.equal(undoFact.linkage.outcome, 'applied', 'undo is not a whole-compound noop');
+
+  await move(app, 'redo', ALICE, 'tab-a', 'alice-redo');
+  assert.equal(liveText(db), 'hello world');
+  assert.deepEqual(liveMemberships(db, 'note-2'), [[0, 5]]);
   db.close();
 });
 

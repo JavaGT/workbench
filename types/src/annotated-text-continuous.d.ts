@@ -1,5 +1,4 @@
-import { compactTextCheckpoint } from './annotated-text.js';
-import type { Anchor, Frontier, TextOp, TextState } from './annotated-text.js';
+import { compactTextCheckpoint, type Anchor, type Frontier, type TextOp, type TextState } from './annotated-text.js';
 import type { StructuralEndpoint } from './annotated-text-family.js';
 export interface ContinuousTextFamily {
     id: string;

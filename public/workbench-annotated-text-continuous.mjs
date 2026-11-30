@@ -28,11 +28,10 @@ import {
   textStateMaxLamport,
   applyTextOp,
   compactTextCheckpoint,
+
 } from './workbench-annotated-text.mjs';
 
-
-
-
+import { AnnotatedTextLostAnchorError } from './workbench-annotated-text-lost-anchor.mjs';
 
 const ROOT_ID = 'root';
 const trustedFamilies = new WeakSet        ();
@@ -381,7 +380,7 @@ function endpointVirtualPosition(family                      , endpoint         
   const [op, ordinal] = anchor[1];
   const opKeyStr = `${op[0]}:${op[1]}`;
   const ip = findPieceForElement(derived, opKeyStr, ordinal);
-  if (!ip) fail('anchor element not found in checkpoint');
+  if (!ip) throw new AnnotatedTextLostAnchorError('anchor element not found in checkpoint');
   const anchorIdx = ip.startVirtualPos + (ordinal - ip.piece.startOrdinal);
 
   // Clean boundary semantics for the continuous model:
@@ -394,11 +393,11 @@ function endpointVirtualPosition(family                      , endpoint         
 
 function assertDominatingBasis(family                      , endpoint                    , label        )       {
   if (!frontierDominatesValidated(family.checkpoint.frontier, endpoint.basisFrontier)) {
-    fail(`${label}: current frontier does not dominate endpoint basis — anchor is lost`);
+    throw new AnnotatedTextLostAnchorError(`${label}: current frontier does not dominate endpoint basis — anchor is lost`);
   }
   const anchorKey = anchorKeyStr(endpoint.point[1]);
   if (anchorKey !== ROOT_ID && !hasTextElement(family.checkpoint, anchorKey)) {
-    fail(`${label}: endpoint anchor element no longer exists`);
+    throw new AnnotatedTextLostAnchorError(`${label}: endpoint anchor element no longer exists`);
   }
 }
 

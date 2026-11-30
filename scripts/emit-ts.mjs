@@ -165,6 +165,10 @@ const FAMILY_VALUE_IMPORT = /import\s*\{[^}]*\}\s*from\s*(['"])\.\/annotated-tex
 
 const publicTargets = [
   {
+    source: 'entity/annotated-text-lost-anchor.ts',
+    target: 'workbench-annotated-text-lost-anchor.mjs',
+  },
+  {
     source: 'annotated-text-continuous.ts',
     target: 'workbench-annotated-text-continuous.mjs',
     // Drop the family value import; its endpoint validator is inlined below so

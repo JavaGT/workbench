@@ -54,16 +54,16 @@ const compSchema = defineSqliteSchema({
   ],
 });
 
-function declaredEntity() {
+function declaredEntity({ protecting = false } = {}) {
+  const annotations = [annotation('note', { fields: {} })];
+  if (protecting) annotations.push(protectingAnnotation('secret', { access: () => grant(read) }));
   return entity('CompDoc', {
     project: ref('Project'),
     owner: ref('User', { role: 'owner' }),
     body: annotatedText({
       project: 'project',
       owner: 'owner',
-      annotations: [
-        annotation('note', { fields: {} }),
-      ],
+      annotations,
     }).can(() => grant(read, write)),
     grant: [scope(() => everyone()).can(() => grant(read, write))],
   });
@@ -172,8 +172,8 @@ function currentDescriptor(db, { from, to, replacement, transitions = [] }) {
   };
 }
 
-function buildApp(db) {
-  const Document = declaredEntity();
+function buildApp(db, options) {
+  const Document = declaredEntity(options);
   const region = annotatedTextOperation(Document, { fieldName: 'body' });
   return workbench({
     db,
@@ -232,6 +232,17 @@ function buildApp(db) {
           const descriptor = currentDescriptor(db, {
             from: 0, to: 5, replacement: 'hello',
             transitions: [{ kind: 'create', annotation: { id: 'note-2', family: 'note', fields: {}, protectedTargetIds: [] }, ranges: [{ start: 0, end: 5 }] }],
+          });
+          return {
+            events: [{ type: 'correction.recorded', scope: 'Project:p1', data: { id: payload.actionRef } }],
+            annotatedText: [region.region(descriptor)],
+            applicationTransition: { before: null, after: { correctionId: payload.actionRef } },
+          };
+        }
+        if (payload.variant === 'collab-remove-note2') {
+          const descriptor = currentDescriptor(db, {
+            from: 0, to: 5, replacement: 'hello',
+            transitions: [{ kind: 'remove', annotationId: 'note-2' }],
           });
           return {
             events: [{ type: 'correction.recorded', scope: 'Project:p1', data: { id: payload.actionRef } }],
@@ -463,20 +474,19 @@ test('MAJOR 3: an undo stays APPLIED (not noop) when a deleted collaborator scal
   assert.deepEqual(liveMemberships(db, 'note-1'), [[0, 5]], 'same-ID memberships restored');
   db.close();
 });
-test('emitted and replayed declaration identities agree for an access-only protecting family', () => {
-  const body = annotatedText({
-    project: 'project', owner: 'owner',
-    annotations: [annotation('note', { fields: {} }), protectingAnnotation('secret', { access: () => grant(read) })],
-  });
-  const Doc = entity('ProtectingDeclDoc', {
-    project: ref('Project'), owner: ref('User'), body,
-    grant: [scope(() => everyone()).can(() => grant(read, write))],
-  });
-  const compiled = getAnnotatedTextCompiledMetadata(Doc.fields.body);
-  const emitted = regionDeclarationsFor(compiled, Doc.fields.body);
-  const replayed = regionDeclarationsFor(getAnnotatedTextCompiledMetadata(Doc.fields.body), Doc.fields.body);
-  assert.equal(regionDeclarationFingerprint(emitted), regionDeclarationFingerprint(replayed));
-  assert.match(emitted.find((entry) => entry.annotationName === 'secret').accessPolicySource, /grant\(read\)/);
+test('durable declaration fingerprint matches replay identity for an access-only protecting family', async () => {
+  const db = setupDoc({ withNote: false });
+  const app = buildApp(db, { protecting: true });
+  await app.start();
+  await dispatch(app, ALICE, 'tab-a', 'guard-edit', 'collab-insert');
+
+  const durable = JSON.parse(db.prepare("SELECT eventData FROM _Log WHERE actionId = 'guard-edit' AND eventType = 'CompDoc.body.operated'").get().eventData);
+  const descriptor = app.entities.get('CompDoc').fields.body;
+  const replayed = regionDeclarationFingerprint(regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor));
+  assert.equal(durable.operation.declarationFingerprint, replayed, 'the emitted event and replay resolve one declaration identity');
+  assert.match(regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor)
+    .find((entry) => entry.annotationName === 'secret').accessPolicySource, /grant\(read\)/);
+  db.close();
 });
 
 test('a lost witness anchor becomes a durable noop instead of an internal throw', async () => {
@@ -505,5 +515,22 @@ test('a lost witness anchor becomes a durable noop instead of an internal throw'
   assert.deepEqual(redone.events, []);
   const fact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-redo'").get().fact);
   assert.equal(fact.linkage.outcome, 'noop', 'a lost anchor is a whole-move noop, not an internal throw');
+  db.close();
+});
+
+test('undo of a removed annotation is a durable noop, not an invalid-input throw', async () => {
+  const db = setupDoc({ withNote: false });
+  const app = buildApp(db);
+  await app.start();
+
+  await dispatch(app, ALICE, 'tab-a', 'origin', 'origin-identity-create');
+  await dispatch(app, BOB, 'tab-b', 'bob-remove', 'collab-remove-note2');
+  assert.equal(liveMemberships(db, 'note-2'), null);
+
+  const undone = await move(app, 'undo', ALICE, 'tab-a', 'alice-undo');
+  assert.equal(undone.ok, true, JSON.stringify(undone));
+  assert.deepEqual(undone.events, []);
+  const fact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-undo'").get().fact);
+  assert.equal(fact.linkage.outcome, 'noop');
   db.close();
 });

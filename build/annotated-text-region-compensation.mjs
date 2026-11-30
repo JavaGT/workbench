@@ -25,6 +25,7 @@
 
 import {
   materializeText,
+  projectEndpointToOffset,
   restoreTextFamilySerialized,
   textFamilyBasis,
 
@@ -32,14 +33,14 @@ import {
 import { loadAnnotationImages } from './annotated-text-storage.mjs';
 import { coveredAnnotationIds } from './entity/annotated-text-covered-ids.mjs';
 import { liveInsertWindow, targetInsertFromEvent, targetTextNoopWindow } from './entity/annotated-text-compensation-window.mjs';
+import { annotationDeclarationsForLoad, regionDeclarationsFor } from './entity/annotated-text-region-declarations.mjs';
 import {
   scalarIndexToUtf16Offset,
 
 
 
 } from './annotated-text-delete-history.mjs';
-import { canonicalAnnotationDeclaration } from './annotated-text-delete-history-shared.mjs';
-import { sha256Utf8 } from './annotated-text-region-limits.mjs';
+import { ANNOTATED_TEXT_STALE, sha256Utf8 } from './annotated-text-region-limits.mjs';
 import {
   computeAffectedClosure,
   digestAffectedClosure,
@@ -102,43 +103,6 @@ export function compensationActor(entity        , field        , documentId     
 
 
 
-function authoredDeclarations(descriptor     )        {
-  return Array.isArray(descriptor.annotations) ? descriptor.annotations : [];
-}
-
-function annotationDeclarationsForLoad(_compiledMeta     , descriptor     ) {
-  return authoredDeclarations(descriptor).map((annConfig     ) => ({
-    annotationName: annConfig.annotationName,
-    fields: annConfig.fields ?? {},
-  }));
-}
-
-/**
- * Declaration identity starts from the SAME authored `descriptor.annotations`
- * input the delete-capture path canonicalizes. Compiled metadata is used only
- * for the fields the authored descriptor genuinely lacks (cardinality, the
- * protecting placeholder and the authorization-policy source).
- */
-function buildRegionDeclarations(compiledMeta     , descriptor     )                      {
-  return authoredDeclarations(descriptor).map((annConfig     ) => {
-    const family         = annConfig.annotationName;
-    const meta      = compiledMeta.annotationHandles?.[family];
-    const protects = typeof annConfig.protects === 'string' ? annConfig.protects : null;
-    const access = compiledMeta.protectingFamilies?.[family]?.access;
-    return canonicalAnnotationDeclaration({
-      annotationName: family,
-      fields: annConfig.fields ?? {},
-      empty: annConfig.empty,
-      cardinality: meta?.cardinality,
-      protects,
-      placeholder: compiledMeta.protectingFamilies?.[family]?.placeholder,
-      accessPolicySource: protects !== null && typeof access === 'function'
-        ? Function.prototype.toString.call(access)
-        : null,
-    })                     ;
-  });
-}
-
 /**
  * Load the CURRENT family, affected-annotation views, and compiled declarations
  * for one annotated document inside the move transaction.
@@ -190,7 +154,7 @@ export function loadRegionCompensationContext(
     family,
     structureVersion: state.structure_version          ,
     annotations: stored,
-    declarations: buildRegionDeclarations(compiledMeta, descriptor),
+    declarations: regionDeclarationsFor(compiledMeta, descriptor),
     actor,
     lamport: maxLamport + 1,
     // Composition validated that the declared field's owning scope equals the
@@ -205,6 +169,15 @@ export function loadRegionCompensationContext(
 // Inverse descriptor construction
 // ---------------------------------------------------------------------------
 
+
+
+
+
+
+
+
+
+
 function relativeRangesOf(image                 , deletedText        )                                   {
   return image.ranges.map((range) => Object.freeze({
     start: scalarIndexToUtf16Offset(deletedText, range.startScalar),
@@ -212,20 +185,67 @@ function relativeRangesOf(image                 , deletedText        )          
   }));
 }
 
+/**
+ * The pre-target images needed to reverse `remove`/`range.set` transitions.
+ * Normal targets carry them in the delete contribution; a text no-op has no
+ * contribution, so its own `witnessBefore` is the preimage authority. Both
+ * sources normalize to the same window-relative range shape.
+ */
+function capturedReversalImages({
+  target,
+  contribution,
+  deletedText,
+  family,
+  from,
+  to,
+}
+
+
+
+
+
+
+ )                                    {
+  const captured = new Map                       ();
+  for (const image of contribution?.contribution.annotations ?? []) {
+    captured.set(image.id, {
+      id: image.id,
+      family: image.family,
+      fields: image.fields,
+      protectedTargetIds: image.protectedTargetIds,
+      ranges: relativeRangesOf(image, deletedText),
+    });
+  }
+  if (target.text.kind === 'none') {
+    for (const image of target.witnessBefore ?? []) {
+      const ranges = image.memberships.map((membership) => Object.freeze({
+        start: projectEndpointToOffset(family, membership.start) - from,
+        end: projectEndpointToOffset(family, membership.end) - from,
+      }));
+      if (ranges.some((range) => range.start < 0 || range.start >= range.end || range.end > to - from)) return null;
+      captured.set(image.id, {
+        id: image.id,
+        family: image.family,
+        fields: image.fields,
+        protectedTargetIds: image.protectedTargetIds,
+        ranges,
+      });
+    }
+  }
+  return captured;
+}
+
 function reverseTransitions(
   target                     ,
-  contribution                   ,
-  deletedText        ,
+  captured                                    ,
 )                                                               {
-  const captured = new Map                         ();
-  for (const image of contribution?.contribution.annotations ?? []) captured.set(image.id, image);
   const transitions                         = [];
   for (const transition of target.transitions) {
     if (transition.kind === 'create') {
       transitions.push(Object.freeze({ kind: 'remove', annotationId: transition.annotation.id }));
       continue;
     }
-    const image = captured.get(transition.kind === 'range.set' ? transition.annotationId : transition.annotationId);
+    const image = captured.get(transition.annotationId);
     if (transition.kind === 'remove') {
       if (!image) return { transitions, noop: `removed annotation '${transition.annotationId}' was not captured by the target contribution` };
       transitions.push(Object.freeze({
@@ -236,7 +256,7 @@ function reverseTransitions(
           fields: image.fields,
           protectedTargetIds: image.protectedTargetIds,
         }),
-        ranges: relativeRangesOf(image, deletedText),
+        ranges: image.ranges,
       }));
       continue;
     }
@@ -246,7 +266,7 @@ function reverseTransitions(
     transitions.push(Object.freeze({
       kind: 'range.set',
       annotationId: transition.annotationId,
-      ranges: relativeRangesOf(image, deletedText),
+      ranges: image.ranges,
     }));
   }
   return { transitions, noop: null };
@@ -298,8 +318,16 @@ export function buildRegionCompensationEvent({
     // THIS transaction against the SAME context, so they signal an internal
     // bug, not collaborator interference — map them to a noop and they become
     // permanently invisible. Let them throw (and roll the move back) instead.
-    if ((error         ).message === REGION_POSTIMAGE_DISAGREES) {
+    const message = (error         ).message ?? '';
+    if (message === REGION_POSTIMAGE_DISAGREES) {
       return Object.freeze({ outcome: 'noop', code: 'target-moved', reason: `target region is no longer safely compensable: ${REGION_POSTIMAGE_DISAGREES}` });
+    }
+    if ((error                                    ).failure?.code === ANNOTATED_TEXT_STALE) {
+      // A stale error here means the descriptor built in this transaction
+      // disagrees with the very context it was built from: an internal bug.
+      // Rethrow as a plain error so the pipeline logs it as internal instead
+      // of presenting it to the client as a retryable conflict.
+      throw new Error(`internal region compensation disagreement: ${message}`);
     }
     throw error;
   }
@@ -331,9 +359,6 @@ export function planRegionCompensation({
   // re-insert at the target's recorded window start.
   const insert = targetInsertFromEvent(target);
   const textNoop = targetTextNoopWindow(target);
-  if (textNoop && target.transitions.length > 0) {
-    return noop('unsupported-target', 'a text no-op target with annotation transitions has no captured contribution to reverse');
-  }
   let from        ;
   let to        ;
   if (textNoop) {
@@ -363,7 +388,9 @@ export function planRegionCompensation({
   // empty (pure delete).
   const inverseReplacement = textNoop ? covered : deletedText;
 
-  const reversed = reverseTransitions(target, contribution, deletedText);
+  const captured = capturedReversalImages({ target, contribution, deletedText, family, from, to });
+  if (!captured) return noop('target-moved', 'a text no-op target has preimage ranges outside its recorded region');
+  const reversed = reverseTransitions(target, captured);
   if (reversed.noop) return noop('missing-contribution-capture', reversed.noop);
 
   // Descriptor digests from CURRENT state (mirrors the planner's validation).

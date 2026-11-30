@@ -23,7 +23,6 @@
 // rolling the whole move back in the caller.
 
 import type { DbHandle } from './driver.ts';
-import { scalarCount } from './annotated-text.ts';
 import {
   materializeText,
   projectEndpointToOffset,
@@ -31,8 +30,8 @@ import {
   textFamilyBasis,
   type ContinuousTextFamily,
 } from './annotated-text-continuous.ts';
-import { rgaTraversal } from './annotated-text-family.ts';
 import { loadAnnotationImages } from './annotated-text-storage.ts';
+import { liveInsertWindow, targetInsertFromEvent } from './entity/annotated-text-compensation-window.ts';
 import {
   scalarIndexToUtf16Offset,
   type AnnotationImage,
@@ -172,6 +171,7 @@ export function loadRegionCompensationContext(
       prerequisites: [...image.prerequisites],
       empty: annConfig?.empty ?? 'delete',
       cardinality: meta?.cardinality ?? 'many',
+      orphan: image.orphan ?? null,
     });
   });
   const actor = compensationActor(handle.entity, handle.field, documentId, principal?.id, scope, actionId);
@@ -192,66 +192,6 @@ export function loadRegionCompensationContext(
     entity: handle.entity,
     field: handle.field,
   };
-}
-
-// ---------------------------------------------------------------------------
-// Target provenance extraction
-// ---------------------------------------------------------------------------
-
-interface TargetInsert {
-  opId: readonly [string, number];
-  text: string;
-  anchor: unknown;
-}
-
-/** Extract the target's inserted text + opId from its operated text operations. */
-export function targetInsertFromEvent(event: CanonicalRegionEdit): TargetInsert | null {
-  const ops = event.text;
-  if (ops.kind === 'insert' || ops.kind === 'replace') {
-    const operation = ops.kind === 'insert' ? ops.operation : ops.operations[1];
-    const op = operation as [string, number, [string, number], number, unknown, unknown];
-    if (!Array.isArray(op) || op.length < 6 || op[0] !== 'workbench.text') return null;
-    const payload = op[5];
-    const insertPayload = Array.isArray(payload) && payload[0] === 'insert' ? payload : null;
-    if (!insertPayload || typeof insertPayload[2] !== 'string') return null;
-    return Object.freeze({ opId: op[2], text: insertPayload[2], anchor: insertPayload[1] });
-  }
-  return null;
-}
-
-/**
- * Locate the live scalars of the target's inserted run in the CURRENT family,
- * in RGA order. Returns the UTF-16 [from, to) window they occupy, or null when
- * any of the target's elements were deleted/absent (collaborator interference)
- * — which makes the inverse unsafe and the whole move a noop.
- *
- * The walk stays aligned with the family's TEXT materialization: tombstones
- * (deleted elements) contribute NOTHING to offsets, exactly like
- * `materializeText`, so a live target preceded by a deleted collaborator scalar
- * resolves to the same window the text slice verification uses (MAJOR 3).
- */
-export function liveInsertWindow(family: ContinuousTextFamily, opId: readonly [string, number], text: string): { from: number; to: number } | null {
-  const count = scalarCount(text);
-  const keys = new Set(Array.from({ length: count }, (_, ordinal) => `${opId[0]}:${opId[1]}:${ordinal}`));
-  let offset = 0;
-  let first: number | null = null;
-  let last = 0;
-  let found = 0;
-  for (const [, element] of rgaTraversal(family.checkpoint)) {
-    if (element.deletedBy.length > 0) continue;
-    const width = element.scalar.length;
-    if (keys.has(`${element.op[0]}:${element.op[1]}:${element.ordinal}`)) {
-      if (first === null) first = offset;
-      last = offset + width;
-      found += 1;
-    } else if (first !== null && found === count) {
-      break;
-    }
-    offset += width;
-  }
-  if (first === null || found !== count) return null;
-  if (materializeText(family).slice(first, last) !== text) return null;
-  return { from: first, to: last };
 }
 
 // ---------------------------------------------------------------------------
@@ -317,6 +257,58 @@ function coveredIdsOf(annotations: readonly (StoredAnnotationImage & { empty?: s
   return [...new Set(ids)].sort();
 }
 
+export type RegionCompensationEvent = Extract<RegionCompensationResult, { outcome: 'applied' }>['event'];
+
+export type RegionCompensationBuildResult =
+  | Readonly<{ outcome: 'applied'; plan: RegionPlan; event: RegionCompensationEvent; eventDataText: string }>
+  | Readonly<{ outcome: 'noop'; code: 'target-moved'; reason: string }>;
+
+/**
+ * The single v16 construction seam for history compensation. Both the compound
+ * planner and the native delete/replace planner prepare a v10 descriptor against
+ * CURRENT state and delegate the plan + v16 emit here, so
+ * `constructV16RegionEvent` keeps exactly one owning module (W1b authority gate).
+ */
+export function buildRegionCompensationEvent({
+  descriptor,
+  context,
+  actionId,
+}: {
+  descriptor: unknown;
+  context: RegionCompensationContext;
+  actionId: string;
+}): RegionCompensationBuildResult {
+  const { family, structureVersion, annotations, declarations, actor, lamport } = context;
+  try {
+    const plan = planRegionEdit({
+      descriptor,
+      family,
+      structureVersion,
+      annotations,
+      declarations,
+      actor,
+      lamport,
+    });
+    const built = constructV16RegionEvent(plan, {
+      owningScope: context.owningScope,
+      entity: context.entity ?? '',
+      field: context.field ?? '',
+      documentId: plan.descriptor.id,
+      actionId,
+    });
+    return Object.freeze({ outcome: 'applied', plan, event: built.event, eventDataText: built.eventDataText });
+  } catch (error) {
+    const message = (error as Error).message ?? '';
+    if (typeof message === 'string' && (
+      message.includes('affected closure digest') || message.includes('covered text digest')
+      || message.includes('family basis is stale') || message === REGION_POSTIMAGE_DISAGREES
+      || message.includes('range is outside the live document'))) {
+      return Object.freeze({ outcome: 'noop', code: 'target-moved', reason: `target region is no longer safely compensable: ${message}` });
+    }
+    throw error;
+  }
+}
+
 /**
  * Plan the APPLIED compensation for one compound history move. `target` is the
  * parsed v16 operated event the target receipt applied; `contribution` is that
@@ -335,7 +327,7 @@ export function planRegionCompensation({
   context: RegionCompensationContext;
   actionId: string;
 }): RegionCompensationResult {
-  const { family, structureVersion, annotations, declarations, actor, lamport } = context;
+  const { family, annotations, declarations } = context;
   const text = materializeText(family);
 
   // Locate the target's inserted run in CURRENT coordinates (by opId, not by
@@ -389,40 +381,15 @@ export function planRegionCompensation({
     transitions: reversed.transitions,
   });
 
-  try {
-    const plan = planRegionEdit({
-      descriptor,
-      family,
-      structureVersion,
-      annotations,
-      declarations,
-      actor,
-      lamport,
-    });
-    const built = constructV16RegionEvent(plan, {
-      owningScope: context.owningScope,
-      entity: context.entity ?? '',
-      field: context.field ?? '',
-      documentId: plan.descriptor.id,
-      actionId,
-    });
-    return Object.freeze({
-      outcome: 'applied',
-      plan,
-      event: built.event,
-      eventDataText: built.eventDataText,
-      contribution: plan.contribution,
-    });
-  } catch (error) {
-    const message = (error as Error).message ?? '';
-    if (typeof message === 'string' && (
-      message.includes('affected closure digest') || message.includes('covered text digest')
-      || message.includes('family basis is stale') || message === REGION_POSTIMAGE_DISAGREES
-      || message.includes('range is outside the live document'))) {
-      return noop('target-moved', `target region is no longer safely compensable: ${message}`);
-    }
-    throw error;
-  }
+  const built = buildRegionCompensationEvent({ descriptor, context, actionId });
+  if (built.outcome === 'noop') return built;
+  return Object.freeze({
+    outcome: 'applied',
+    plan: built.plan,
+    event: built.event,
+    eventDataText: built.eventDataText,
+    contribution: built.plan.contribution,
+  });
 }
 
 // ---------------------------------------------------------------------------

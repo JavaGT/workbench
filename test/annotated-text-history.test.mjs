@@ -1,21 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import workbench, { annotatedText, durableHistory, entity, executeDDL, executeFrameworkDDL, grant, ref, read, scope, write, everyone } from '../build/internal.mjs';
+import workbench, { annotatedText, annotation, durableHistory, entity, executeDDL, executeFrameworkDDL, grant, ref, read, scope, write, everyone } from '../build/internal.mjs';
 import { materializeText, restoreTextFamily } from '../build/annotated-text-continuous.mjs';
 import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 
 function declaration(fieldAccess = () => grant(read, write)) {
   const Project = entity('Project', { owner: ref('User'), grant: [scope(() => everyone()).can(() => grant(read, write))] });
-  const Document = entity('HistoryDocument', { project: ref('Project'), owner: ref('User'), body: annotatedText({ project: 'project', owner: 'owner' }).can(fieldAccess), grant: [scope(() => everyone()).can(() => grant(read, write))] });
+  const Document = entity('HistoryDocument', { project: ref('Project'), owner: ref('User'), body: annotatedText({ project: 'project', owner: 'owner', annotations: [annotation('comment', { empty: 'delete' }), annotation('memo', { empty: 'orphan' })] }).can(fieldAccess), grant: [scope(() => everyone()).can(() => grant(read, write))] });
   return { Project, Document };
 }
 
-async function setup(fieldAccess) {
+async function setup(fieldAccess, source = { text: 'hello' }) {
   const db = new DatabaseSync(':memory:'); const { Project, Document } = declaration(fieldAccess);
   executeFrameworkDDL(db); db.exec("CREATE TABLE User (id TEXT PRIMARY KEY); INSERT INTO User VALUES ('alice'), ('bob')"); executeDDL(Project, db); db.exec("INSERT INTO Project VALUES ('p1', 'alice')"); executeDDL(Document, db);
   const app = workbench({ db, entities: [Project, Document], history: durableHistory({ authorize: () => true, actions: {} }) }); await app.start();
-  await app.dispatch({ actionId: 'create', type: 'HistoryDocument.create', principal: { type: 'user', id: 'alice' }, payload: { id: 'd1', project: 'p1', owner: 'alice', body: { version: 1, blocks: [{ text: 'hello' }] } } });
+  await app.dispatch({ actionId: 'create', type: 'HistoryDocument.create', principal: { type: 'user', id: 'alice' }, payload: { id: 'd1', project: 'p1', owner: 'alice', body: { version: 1, blocks: [{ text: source.text }], ...(source.ranges ? { ranges: source.ranges } : {}) } } });
   return { app, db, Document: app.entities.get('HistoryDocument') };
 }
 
@@ -23,6 +23,18 @@ async function insert(ctx, actionId, principal, session, offset, text) {
   const row = ctx.db.prepare('SELECT * FROM HistoryDocument WHERE id = ?').get('d1');
   const binding = await withAuthoringBinding({ db: ctx.db, entity: ctx.Document, Document: ctx.Document, row, principal, fieldName: 'body', descriptor: ctx.Document.fields.body });
   return ctx.app.dispatch({ actionId, principal, scope: 'Project:p1', history: { session }, type: 'HistoryDocument.body.operation', payload: { version: 9, id: 'd1', authoring: { version: 1, stream: binding.streamToken, lease: binding.leaseToken, mutationId: actionId }, edit: { kind: 'text.insert', at: { positionToken: binding.documentPositionToken, offset, affinity: 'right' }, text } } });
+}
+
+async function replace(ctx, actionId, principal, session, from, to, text) {
+  const row = ctx.db.prepare('SELECT * FROM HistoryDocument WHERE id = ?').get('d1');
+  const binding = await withAuthoringBinding({ db: ctx.db, entity: ctx.Document, Document: ctx.Document, row, principal, fieldName: 'body', descriptor: ctx.Document.fields.body });
+  return ctx.app.dispatch({ actionId, principal, scope: 'Project:p1', history: { session }, type: 'HistoryDocument.body.operation', payload: { version: 9, id: 'd1', authoring: { version: 1, stream: binding.streamToken, lease: binding.leaseToken, mutationId: actionId }, edit: { kind: 'text.replace', from: { positionToken: binding.documentPositionToken, offset: from, affinity: 'right' }, to: { positionToken: binding.documentPositionToken, offset: to, affinity: 'right' }, text } } });
+}
+
+async function deleteRange(ctx, actionId, principal, session, from, to) {
+  const row = ctx.db.prepare('SELECT * FROM HistoryDocument WHERE id = ?').get('d1');
+  const binding = await withAuthoringBinding({ db: ctx.db, entity: ctx.Document, Document: ctx.Document, row, principal, fieldName: 'body', descriptor: ctx.Document.fields.body });
+  return ctx.app.dispatch({ actionId, principal, scope: 'Project:p1', history: { session }, type: 'HistoryDocument.body.operation', payload: { version: 9, id: 'd1', authoring: { version: 1, stream: binding.streamToken, lease: binding.leaseToken, mutationId: actionId }, edit: { kind: 'text.delete', from: { positionToken: binding.documentPositionToken, offset: from, affinity: 'right' }, to: { positionToken: binding.documentPositionToken, offset: to, affinity: 'right' } } } });
 }
 
 async function move(ctx, operation, actionId, principal = { type: 'user', id: 'alice' }, session = 'tab-a') {
@@ -52,18 +64,94 @@ test('undo and redo compensate only Alice insertion after Bob edits', async (t) 
   assert.deepEqual((await c.app.history.cursor({ scope: 'Project:p1', principal: { type: 'user', id: 'alice' }, session: 'tab-a' })).undo, 0);
 });
 
-test('history is isolated and an unsupported annotated action is a barrier', async (t) => {
+test('native delete is eligible and undo/redo restores only its contribution', async (t) => {
   const c = await setup(); t.after(() => { c.app.shutdown(); c.db.close(); });
   await insert(c, 'alice-insert', { type: 'user', id: 'alice' }, 'tab-a', 5, '!');
   assert.equal((await c.app.history.cursor({ scope: 'Project:p1', principal: { type: 'user', id: 'bob' }, session: 'tab-a' })).undo, 0);
   assert.equal((await c.app.history.cursor({ scope: 'Project:p1', principal: { type: 'user', id: 'alice' }, session: 'other' })).undo, 0);
-  // A delete is not modeled in Landing 1. It clears Alice's cursor rather than exposing an older insert across it.
   const row = c.db.prepare('SELECT * FROM HistoryDocument WHERE id = ?').get('d1'); const principal = { type: 'user', id: 'alice' };
   const binding = await withAuthoringBinding({ db: c.db, entity: c.Document, Document: c.Document, row, principal, fieldName: 'body', descriptor: c.Document.fields.body });
   const token = binding.documentPositionToken;
   const deleted = await c.app.dispatch({ actionId: 'delete', principal, scope: 'Project:p1', history: { session: 'tab-a' }, type: 'HistoryDocument.body.operation', payload: { version: 9, id: 'd1', authoring: { version: 1, stream: binding.streamToken, lease: binding.leaseToken, mutationId: 'delete' }, edit: { kind: 'text.delete', from: { positionToken: token, offset: 0, affinity: 'right' }, to: { positionToken: token, offset: 1, affinity: 'right' } } } });
   assert.equal(deleted.ok, true, deleted.failure?.message);
-  assert.equal((await c.app.history.cursor({ scope: 'Project:p1', principal, session: 'tab-a' })).undo, 0);
+  assert.equal(text(c), 'ello!');
+  assert.equal((await c.app.history.cursor({ scope: 'Project:p1', principal, session: 'tab-a' })).undo, 2);
+  const undone = await move(c, 'undo', 'delete-undo');
+  assert.equal(undone.ok, true, JSON.stringify(undone));
+  assert.equal(text(c), 'hello!');
+  const redone = await move(c, 'redo', 'delete-redo');
+  assert.equal(redone.ok, true, JSON.stringify(redone));
+  assert.equal(text(c), 'ello!');
+});
+
+test('native replace undo/redo preserves collaborator edits across a fresh-identity chain', async (t) => {
+  const c = await setup(); t.after(() => { c.app.shutdown(); c.db.close(); });
+  const alice = { type: 'user', id: 'alice' };
+  const bob = { type: 'user', id: 'bob' };
+  assert.equal((await replace(c, 'alice-replace', alice, 'tab-a', 0, 5, 'hallo')).ok, true);
+  assert.equal(text(c), 'hallo');
+  assert.equal((await insert(c, 'bob-insert', bob, 'tab-b', 5, '!')).ok, true);
+  assert.equal(text(c), 'hallo!');
+
+  const undone = await move(c, 'undo', 'replace-undo');
+  assert.equal(undone.ok, true, JSON.stringify(undone));
+  assert.equal(text(c), 'hello!');
+  const redone = await move(c, 'redo', 'replace-redo');
+  assert.equal(redone.ok, true, JSON.stringify(redone));
+  assert.equal(text(c), 'hallo!');
+  const undoneAgain = await move(c, 'undo', 'replace-undo-again');
+  assert.equal(undoneAgain.ok, true, JSON.stringify(undoneAgain));
+  assert.equal(text(c), 'hello!');
+});
+
+test('native delete/replace restores deleted and orphaned annotation identities atomically', async (t) => {
+  const c = await setup(undefined, {
+    text: 'hello world',
+    ranges: [
+      { annotationId: 'comment-1', family: 'comment', start: 6, end: 11, fields: {} },
+      { annotationId: 'memo-1', family: 'memo', start: 0, end: 5, fields: {} },
+    ],
+  });
+  t.after(() => { c.app.shutdown(); c.db.close(); });
+  const alice = { type: 'user', id: 'alice' };
+  const annotationState = (id) => ({
+    row: c.db.prepare('SELECT COUNT(*) AS n FROM HistoryDocument_body_annotation WHERE id = ?').get(id).n,
+    memberships: c.db.prepare('SELECT COUNT(*) AS n FROM HistoryDocument_body_membership WHERE annotation_id = ?').get(id).n,
+    orphans: c.db.prepare('SELECT COUNT(*) AS n FROM HistoryDocument_body_annotation_orphan_state WHERE annotation_id = ?').get(id).n,
+  });
+
+  assert.equal((await deleteRange(c, 'delete-world', alice, 'tab-a', 6, 11)).ok, true);
+  assert.deepEqual(annotationState('comment-1'), { row: 0, memberships: 0, orphans: 0 });
+  assert.equal((await move(c, 'undo', 'delete-world-undo')).ok, true);
+  assert.equal(text(c), 'hello world');
+  assert.deepEqual(annotationState('comment-1'), { row: 1, memberships: 1, orphans: 0 });
+  assert.equal((await move(c, 'redo', 'delete-world-redo')).ok, true);
+  assert.deepEqual(annotationState('comment-1'), { row: 0, memberships: 0, orphans: 0 });
+
+  assert.equal((await deleteRange(c, 'delete-hello', alice, 'tab-a', 0, 5)).ok, true);
+  assert.deepEqual(annotationState('memo-1'), { row: 1, memberships: 0, orphans: 1 });
+  assert.equal((await move(c, 'undo', 'delete-hello-undo')).ok, true);
+  assert.equal(text(c), 'hello ');
+  assert.deepEqual(annotationState('memo-1'), { row: 1, memberships: 1, orphans: 0 });
+  assert.equal((await move(c, 'redo', 'delete-hello-redo')).ok, true);
+  assert.deepEqual(annotationState('memo-1'), { row: 1, memberships: 0, orphans: 1 });
+});
+
+test('native replace undo is a durable no-op when a collaborator deletes its replacement', async (t) => {
+  const c = await setup(); t.after(() => { c.app.shutdown(); c.db.close(); });
+  const alice = { type: 'user', id: 'alice' };
+  const bob = { type: 'user', id: 'bob' };
+  assert.equal((await replace(c, 'alice-replace', alice, 'tab-a', 0, 5, 'hallo')).ok, true);
+  assert.equal((await deleteRange(c, 'bob-delete', bob, 'tab-b', 1, 2)).ok, true);
+  assert.equal(text(c), 'hllo');
+  const undone = await move(c, 'undo', 'replace-noop-undo');
+  assert.equal(undone.ok, true, JSON.stringify(undone));
+  assert.deepEqual(undone.events, []);
+  assert.equal(text(c), 'hllo');
+  const redone = await move(c, 'redo', 'replace-noop-redo');
+  assert.equal(redone.ok, true, JSON.stringify(redone));
+  assert.deepEqual(redone.events, []);
+  assert.equal(text(c), 'hllo');
 });
 
 test('compensation is not a public action', async (t) => {

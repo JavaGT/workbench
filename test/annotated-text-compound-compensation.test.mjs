@@ -224,6 +224,19 @@ function buildApp(db) {
             applicationTransition: { before: null, after: { correctionId: payload.actionRef } },
           };
         }
+        if (payload.variant === 'origin-identity-create-wide') {
+          // The before-closure also contains a wide pre-existing annotation;
+          // only the created id is reversed, so its range must not gate the move.
+          const descriptor = currentDescriptor(db, {
+            from: 0, to: 5, replacement: 'hello',
+            transitions: [{ kind: 'create', annotation: { id: 'note-2', family: 'note', fields: {}, protectedTargetIds: [] }, ranges: [{ start: 0, end: 5 }] }],
+          });
+          return {
+            events: [{ type: 'correction.recorded', scope: 'Project:p1', data: { id: payload.actionRef } }],
+            annotatedText: [region.region(descriptor)],
+            applicationTransition: { before: null, after: { correctionId: payload.actionRef } },
+          };
+        }
         if (payload.variant === 'origin-swap') {
           const descriptor = currentDescriptor(db, {
             from: 0, to: 5, replacement: 'hallo',
@@ -398,6 +411,27 @@ test('a compound text no-op that only creates an annotation is reversible', asyn
   await move(app, 'redo', ALICE, 'tab-a', 'alice-redo');
   assert.equal(liveText(db), 'hello world');
   assert.deepEqual(liveMemberships(db, 'note-2'), [[0, 5]]);
+  db.close();
+});
+
+test('a wide unrelated witness does not noop a create-only identity undo', async () => {
+  const db = setupDoc({ withNote: true });
+  const app = buildApp(db);
+  await app.start();
+
+  await dispatch(app, ALICE, 'tab-a', 'origin', 'origin-identity-create-wide');
+  assert.ok(liveMemberships(db, 'note-1'), 'the wide pre-existing annotation survives the identity edit');
+  assert.deepEqual(liveMemberships(db, 'note-2'), [[0, 5]]);
+
+  await move(app, 'undo', ALICE, 'tab-a', 'alice-undo');
+  const undoFact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-undo'").get().fact);
+  assert.equal(undoFact.linkage.outcome, 'applied', 'a wide preimage must not turn the move into a noop');
+  assert.equal(liveMemberships(db, 'note-2'), null);
+  assert.ok(liveMemberships(db, 'note-1'), 'the unrelated witness is untouched');
+
+  await move(app, 'redo', ALICE, 'tab-a', 'alice-redo');
+  assert.deepEqual(liveMemberships(db, 'note-2'), [[0, 5]]);
+  assert.ok(liveMemberships(db, 'note-1'));
   db.close();
 });
 

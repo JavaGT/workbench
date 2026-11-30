@@ -40,7 +40,7 @@ import { evaluateAnnotatedTextVisibility, invalidateAnnotatedTextSnapshotCache }
 import { mapVisibleOffsetToCanonical } from './annotated-text-recipient-projection.mjs';
 import { planAnnotationRemove, planTextRangeApply } from './annotated-text-plan.mjs';
 import { annotationRangeRows, attachAnnotationRange, loadAnnotationImages } from './annotated-text-storage.mjs';
-import { canonicalEndpointJSON } from './annotated-text-delete-history-shared.mjs';
+import { canonicalAnnotationDeclaration, canonicalEndpointJSON } from './annotated-text-delete-history-shared.mjs';
 import { rgaTraversal } from './annotated-text-family.mjs';
 import { rawRow } from './entity/query.mjs';
 import {                            } from './annotated-text-delete-history.mjs';
@@ -137,20 +137,8 @@ function liveStateMatchesAnnotationUpdateImage(db     , options                 
 
 
 
-function historyAnnotationDeclarations(descriptor     )
-
-
-
-
-   {
-  return ((descriptor.annotations ?? [])              ).map((annotation     ) => ({
-    annotationName: annotation.annotationName,
-    kind: 'annotation',
-    fields: annotation.fields ?? {},
-    ...(annotation.empty === undefined ? {} : { empty: annotation.empty }),
-    ...(annotation.cardinality === undefined ? {} : { cardinality: annotation.cardinality }),
-    ...(annotation.protects === undefined ? {} : { protects: annotation.protects }),
-  }));
+function historyAnnotationDeclarations(descriptor     ) {
+  return ((descriptor.annotations ?? [])              ).map((annotation     ) => canonicalAnnotationDeclaration(annotation));
 }
 
 /** Add the absolute text offsets needed to re-anchor a historical range. */

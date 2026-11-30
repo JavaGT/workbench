@@ -90,7 +90,7 @@ export interface NativeInsertPolicyOptions {
     readonly fieldName: string;
 }
 /** Compile a native annotated text contribution policy. */
-export declare function compileNativeInsertContributionPolicy(handle: NativeInsertPolicyOptions, actionType: string, fieldDeclaration?: unknown): HistoryContributionPolicy;
+export declare function compileNativeInsertContributionPolicy(handle: NativeInsertPolicyOptions, actionType: string): HistoryContributionPolicy;
 /** Compile a registered compound action's contribution policy. */
 export declare function compileCompoundContributionPolicy(handle: ContributionHandle, actionType: string, fieldDeclaration?: unknown): HistoryContributionPolicy;
 export interface HistoryContributionPolicyRegistry {

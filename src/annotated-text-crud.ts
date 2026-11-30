@@ -40,7 +40,7 @@ import { evaluateAnnotatedTextVisibility, invalidateAnnotatedTextSnapshotCache }
 import { mapVisibleOffsetToCanonical } from './annotated-text-recipient-projection.ts';
 import { planAnnotationRemove, planTextRangeApply } from './annotated-text-plan.ts';
 import { annotationRangeRows, attachAnnotationRange, loadAnnotationImages } from './annotated-text-storage.ts';
-import { canonicalEndpointJSON } from './annotated-text-delete-history-shared.ts';
+import { canonicalAnnotationDeclaration, canonicalEndpointJSON } from './annotated-text-delete-history-shared.ts';
 import { rgaTraversal } from './annotated-text-family.ts';
 import { rawRow } from './entity/query.ts';
 import { type StoredAnnotationImage } from './annotated-text-delete-history.ts';
@@ -137,20 +137,8 @@ type HistoryAnnotationTransition = Readonly<{
   after: readonly StoredAnnotationImage[];
 }>;
 
-function historyAnnotationDeclarations(descriptor: any): Array<{
-  annotationName: string;
-  fields: Record<string, unknown>;
-  empty?: string;
-  cardinality?: string;
-}> {
-  return ((descriptor.annotations ?? []) as Array<any>).map((annotation: any) => ({
-    annotationName: annotation.annotationName,
-    kind: 'annotation',
-    fields: annotation.fields ?? {},
-    ...(annotation.empty === undefined ? {} : { empty: annotation.empty }),
-    ...(annotation.cardinality === undefined ? {} : { cardinality: annotation.cardinality }),
-    ...(annotation.protects === undefined ? {} : { protects: annotation.protects }),
-  }));
+function historyAnnotationDeclarations(descriptor: any) {
+  return ((descriptor.annotations ?? []) as Array<any>).map((annotation: any) => canonicalAnnotationDeclaration(annotation));
 }
 
 /** Add the absolute text offsets needed to re-anchor a historical range. */

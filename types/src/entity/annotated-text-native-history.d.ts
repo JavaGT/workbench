@@ -36,6 +36,11 @@ export interface NativeCompensationFact {
         direction: 'undo' | 'redo';
         outcome: 'applied' | 'noop';
     }>;
+    /** Why a whole move no-op'd; null exactly when the compensation applied. */
+    readonly noop: Readonly<{
+        code: string;
+        reason: string;
+    }> | null;
     readonly origin: NativeTextHistoryFact;
 }
 export declare function nativeBeforeTransitions(deleteFact: DeleteFact): readonly RegionEditTransition[];

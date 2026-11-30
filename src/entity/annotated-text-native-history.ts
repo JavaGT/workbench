@@ -69,6 +69,8 @@ export interface NativeCompensationFact {
     direction: 'undo' | 'redo';
     outcome: 'applied' | 'noop';
   }>;
+  /** Why a whole move no-op'd; null exactly when the compensation applied. */
+  readonly noop: Readonly<{ code: string; reason: string }> | null;
   readonly origin: NativeTextHistoryFact;
 }
 
@@ -76,7 +78,8 @@ const HISTORY_KEYS = Object.freeze([
   'version', 'kind', 'documentId', 'editKind', 'from', 'to', 'deleteFact',
   'insertContribution', 'beforeTransitions', 'afterTransitions', 'unsupportedOverlap',
 ]);
-const COMPENSATION_KEYS = Object.freeze(['version', 'kind', 'documentId', 'linkage', 'origin']);
+const COMPENSATION_KEYS = Object.freeze(['version', 'kind', 'documentId', 'linkage', 'noop', 'origin']);
+const NOOP_KEYS = Object.freeze(['code', 'reason']);
 const LINKAGE_KEYS = Object.freeze(['rootActionId', 'targetActionId', 'direction', 'outcome']);
 const INSERT_KEYS = Object.freeze(['kind', 'opId', 'anchor', 'text', 'scalarCount']);
 const RANGE_KEYS = Object.freeze(['start', 'end']);
@@ -432,6 +435,17 @@ export function parseNativeCompensationFact(value: unknown): NativeCompensationF
   const origin = parseNativeTextHistoryFact(fact.origin);
   const documentId = nonEmptyString(fact.documentId, 'documentId');
   if (origin.documentId !== documentId) fail('native compensation origin documentId does not match.');
+  let noop: Readonly<{ code: string; reason: string }> | null = null;
+  if (outcome === 'noop') {
+    const stored = objectValue(fact.noop, 'noop diagnostic');
+    if (!exactKeys(stored, NOOP_KEYS)) fail('native compensation noop diagnostic has invalid keys.');
+    noop = Object.freeze({
+      code: nonEmptyString(stored.code, 'noop.code'),
+      reason: nonEmptyString(stored.reason, 'noop.reason'),
+    });
+  } else if (fact.noop !== null) {
+    fail('an applied native compensation cannot carry a noop diagnostic.');
+  }
   return Object.freeze({
     version: NATIVE_COMPENSATION_VERSION,
     kind: NATIVE_COMPENSATION_KIND,
@@ -442,6 +456,7 @@ export function parseNativeCompensationFact(value: unknown): NativeCompensationF
       direction,
       outcome,
     }),
+    noop,
     origin,
   });
 }

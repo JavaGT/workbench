@@ -302,7 +302,6 @@ export function createAnnotatedTextKernelSeam(entities                  )       
       compileNativeInsertContributionPolicy(
         { entity: annotatedActionDetails.get(actionType).entity.name, fieldName: annotatedActionDetails.get(actionType).fieldName },
         actionType,
-        annotatedActionDetails.get(actionType).field,
       )),
   );
   // Declaration-derived read-privacy scope set. Used ONLY by the history

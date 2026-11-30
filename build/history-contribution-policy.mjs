@@ -106,8 +106,8 @@ import { forbidden } from './outcome.mjs';
 
 
 /** Compile a native annotated text contribution policy. */
-export function compileNativeInsertContributionPolicy(handle                           , actionType        , fieldDeclaration          )                            {
-  return compilePolicy({ actionType, handle, nativeInsert: true, fieldDeclaration });
+export function compileNativeInsertContributionPolicy(handle                           , actionType        )                            {
+  return compilePolicy({ actionType, handle, nativeInsert: true });
 }
 
 /** Compile a registered compound action's contribution policy. */

@@ -106,8 +106,8 @@ export interface NativeInsertPolicyOptions {
 }
 
 /** Compile a native annotated text contribution policy. */
-export function compileNativeInsertContributionPolicy(handle: NativeInsertPolicyOptions, actionType: string, fieldDeclaration?: unknown): HistoryContributionPolicy {
-  return compilePolicy({ actionType, handle, nativeInsert: true, fieldDeclaration });
+export function compileNativeInsertContributionPolicy(handle: NativeInsertPolicyOptions, actionType: string): HistoryContributionPolicy {
+  return compilePolicy({ actionType, handle, nativeInsert: true });
 }
 
 /** Compile a registered compound action's contribution policy. */

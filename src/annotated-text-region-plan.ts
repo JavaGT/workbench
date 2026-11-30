@@ -154,13 +154,14 @@ export function planRegionEdit({
   // Authoring bugs are invalid input, not durable-history staleness. Validate
   // transition families here so an undeclared family never reaches the
   // reducer's postimage disagreement (or masquerades as a retryable conflict).
-  const imageById = new Map(images.map((image) => [image.id, image]));
+  // Only the author-supplied family name can be validated here. A non-create
+  // transition may legitimately name an annotation a collaborator has since
+  // removed; the reducer already turns that absence into a recoverable
+  // postimage disagreement (a durable noop on the compensation path).
   for (const transition of descriptor.transitions) {
-    const familyName = transition.kind === 'create'
-      ? transition.annotation.family
-      : imageById.get(transition.annotationId)?.family;
-    if (typeof familyName !== 'string' || !declarationByName.has(familyName)) {
-      throw new ValidationError(`region.edit transition family '${String(familyName)}' is not declared`);
+    if (transition.kind !== 'create') continue;
+    if (!declarationByName.has(transition.annotation.family)) {
+      throw new ValidationError(`region.edit transition family '${transition.annotation.family}' is not declared`);
     }
   }
   const closure = computeAffectedClosure({

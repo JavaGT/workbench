@@ -276,3 +276,30 @@ test('history reconstructs a compensation chain from durable receipts', async (t
   assert.equal((await c.app.history.redo({ scope: 'Project:p1', principal: { type: 'user', id: 'alice' }, session: 'tab-a', actionId: 'alice-redo', revision: cursor.revision })).ok, true);
   assert.equal(text(c), 'hello!');
 });
+
+test('identity replace undo/redo stays a text no-op across repeated cycles', async (t) => {
+  const c = await setup(); t.after(() => { c.app.shutdown(); c.db.close(); });
+  const alice = { type: 'user', id: 'alice' };
+  const replaced = await replace(c, 'identity-replace', alice, 'tab-a', 0, 5, 'hello');
+  assert.equal(replaced.ok, true, JSON.stringify(replaced));
+
+  const undone = await move(c, 'undo', 'identity-undo');
+  assert.equal(undone.ok, true, JSON.stringify(undone));
+  assert.equal(text(c), 'hello');
+  assert.equal(undone.events[0].data.operation.text.kind, 'none');
+  const undoFact = JSON.parse(c.db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'identity-undo'").get().fact);
+  assert.equal(undoFact.linkage.outcome, 'applied');
+
+  // The undo's v16 event has text.kind 'none' (no insert scalars). Redo must
+  // reverse it as another no-op, not mistake it for a delete-only gap and
+  // re-insert the covered text.
+  const redone = await move(c, 'redo', 'identity-redo');
+  assert.equal(redone.ok, true, JSON.stringify(redone));
+  assert.equal(text(c), 'hello');
+  assert.equal(redone.events[0].data.operation.text.kind, 'none');
+
+  const undoneAgain = await move(c, 'undo', 'identity-undo-again');
+  assert.equal(undoneAgain.ok, true, JSON.stringify(undoneAgain));
+  assert.equal(text(c), 'hello');
+  assert.equal(undoneAgain.events[0].data.operation.text.kind, 'none');
+});

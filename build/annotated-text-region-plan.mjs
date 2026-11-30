@@ -5,6 +5,7 @@
 // proves it with assertCompleteRegionWitness BEFORE any commit. No DB writes.
 
 import { coveredAnnotationIds } from './entity/annotated-text-covered-ids.mjs';
+import { ValidationError } from './field-strategy.mjs';
 import { canonicalTextOp } from './annotated-text.mjs';
 
 import {
@@ -150,6 +151,18 @@ export function planRegionEdit({
   const images                          = annotations.map((image) => (
     regionImageFromStored(image, declarationByName.get(image.family))
   ));
+  // Authoring bugs are invalid input, not durable-history staleness. Validate
+  // transition families here so an undeclared family never reaches the
+  // reducer's postimage disagreement (or masquerades as a retryable conflict).
+  const imageById = new Map(images.map((image) => [image.id, image]));
+  for (const transition of descriptor.transitions) {
+    const familyName = transition.kind === 'create'
+      ? transition.annotation.family
+      : imageById.get(transition.annotationId)?.family;
+    if (typeof familyName !== 'string' || !declarationByName.has(familyName)) {
+      throw new ValidationError(`region.edit transition family '${String(familyName)}' is not declared`);
+    }
+  }
   const closure = computeAffectedClosure({
     annotations: images,
     family,

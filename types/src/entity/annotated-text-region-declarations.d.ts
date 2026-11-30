@@ -4,11 +4,5 @@ export declare function annotationDeclarationsForLoad(compiledMeta: any, descrip
     annotationName: any;
     fields: any;
 }[];
-/**
- * Replay has only the persisted authored descriptor, no compiled metadata.
- * It canonicalizes the same authored entries; the region reducer's fingerprint
- * normalizes `kind`, so the two sources produce one declaration identity.
- */
-export declare function regionDeclarationsFromAuthored(descriptor: any): RegionDeclaration[];
 /** Full region declarations, including placeholder and policy-source identity. */
 export declare function regionDeclarationsFor(compiledMeta: any, descriptor: any): RegionDeclaration[];

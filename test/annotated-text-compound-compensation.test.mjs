@@ -18,8 +18,8 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 
 import workbench, {
-  annotatedText, annotation, durableHistory, entity, everyone, executeDDL, executeFrameworkDDL,
-  grant, read, ref, scope, write,
+  annotatedText, annotation, protectingAnnotation, durableHistory, entity, everyone, executeDDL, executeFrameworkDDL,
+  getAnnotatedTextCompiledMetadata, grant, read, ref, scope, write,
 } from '../build/internal.mjs';
 import { defineSqliteSchema } from '../build/server.mjs';
 import {
@@ -36,7 +36,9 @@ import { attachAnnotationRange, loadAnnotationImages } from '../build/annotated-
 import {
   computeAffectedClosure,
   digestAffectedClosure,
+  regionDeclarationFingerprint,
 } from '../build/annotated-text-region-reducer.mjs';
+import { regionDeclarationsFor } from '../build/entity/annotated-text-region-declarations.mjs';
 import { annotatedTextOperation } from '../build/annotated-text-region-operation.mjs';
 import { sha256Utf8 } from '../build/annotated-text-region-limits.mjs';
 
@@ -281,12 +283,12 @@ function buildApp(db) {
   });
 }
 
-function setupDoc({ withNote, withNote2 } = { withNote: true, withNote2: false }) {
+function setupDoc({ withNote, withNote2, wideNote } = { withNote: true, withNote2: false, wideNote: false }) {
   const db = new DatabaseSync(':memory:');
   installSchema(db);
   const family = importTextToFamily('doc-1', ACTOR, 'hello world');
   const annotations = [];
-  if (withNote) annotations.push({ id: 'note-1', family: 'note', fields: {}, memberships: [membershipOf(family, 0, 5)] });
+  if (withNote) annotations.push({ id: 'note-1', family: 'note', fields: {}, memberships: [membershipOf(family, 0, wideNote ? 11 : 5)] });
   if (withNote2) annotations.push({ id: 'note-2', family: 'note', fields: {}, memberships: [membershipOf(family, 0, 5)] });
   seedDocument(db, { text: 'hello world', annotations });
   return db;
@@ -415,7 +417,7 @@ test('a compound text no-op that only creates an annotation is reversible', asyn
 });
 
 test('a wide unrelated witness does not noop a create-only identity undo', async () => {
-  const db = setupDoc({ withNote: true });
+  const db = setupDoc({ withNote: true, wideNote: true });
   const app = buildApp(db);
   await app.start();
 
@@ -459,5 +461,49 @@ test('MAJOR 3: an undo stays APPLIED (not noop) when a deleted collaborator scal
   const undoFact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-undo'").get().fact);
   assert.equal(undoFact.linkage.outcome, 'applied', 'the move was APPLIED, not a whole-compound noop');
   assert.deepEqual(liveMemberships(db, 'note-1'), [[0, 5]], 'same-ID memberships restored');
+  db.close();
+});
+test('emitted and replayed declaration identities agree for an access-only protecting family', () => {
+  const body = annotatedText({
+    project: 'project', owner: 'owner',
+    annotations: [annotation('note', { fields: {} }), protectingAnnotation('secret', { access: () => grant(read) })],
+  });
+  const Doc = entity('ProtectingDeclDoc', {
+    project: ref('Project'), owner: ref('User'), body,
+    grant: [scope(() => everyone()).can(() => grant(read, write))],
+  });
+  const compiled = getAnnotatedTextCompiledMetadata(Doc.fields.body);
+  const emitted = regionDeclarationsFor(compiled, Doc.fields.body);
+  const replayed = regionDeclarationsFor(getAnnotatedTextCompiledMetadata(Doc.fields.body), Doc.fields.body);
+  assert.equal(regionDeclarationFingerprint(emitted), regionDeclarationFingerprint(replayed));
+  assert.match(emitted.find((entry) => entry.annotationName === 'secret').accessPolicySource, /grant\(read\)/);
+});
+
+test('a lost witness anchor becomes a durable noop instead of an internal throw', async () => {
+  const db = setupDoc({ withNote: false });
+  const app = buildApp(db);
+  await app.start();
+
+  await dispatch(app, ALICE, 'tab-a', 'origin', 'origin-identity-create');
+  await move(app, 'undo', ALICE, 'tab-a', 'alice-undo');
+  const row = db.prepare("SELECT eventData FROM _Log WHERE actionId = 'alice-undo' AND eventType = 'CompDoc.body.operated'").get();
+  // Patch the canonical JSON text in place: a parse/stringify round trip does
+  // not preserve the strict v16 canonical key order.
+  const marker = row.eventData.indexOf('"witnessBefore":[');
+  const fragment = '"basisFrontier":[["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",1]]';
+  const within = row.eventData.slice(marker);
+  const at = within.indexOf(fragment);
+  const tampered = row.eventData.slice(0, marker)
+    + within.slice(0, at)
+    + '"basisFrontier":[["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",99]]'
+    + within.slice(at + fragment.length);
+  db.prepare("UPDATE _Log SET eventData = :eventData WHERE actionId = :actionId AND eventType = 'CompDoc.body.operated'")
+    .run({ eventData: tampered, actionId: 'alice-undo' });
+
+  const redone = await move(app, 'redo', ALICE, 'tab-a', 'alice-redo');
+  assert.equal(redone.ok, true, JSON.stringify(redone));
+  assert.deepEqual(redone.events, []);
+  const fact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-redo'").get().fact);
+  assert.equal(fact.linkage.outcome, 'noop', 'a lost anchor is a whole-move noop, not an internal throw');
   db.close();
 });

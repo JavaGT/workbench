@@ -1066,12 +1066,7 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }
   const emptiedFromFacts = (canonical.facts.emptiedAnnotations             ).map((entry) => JSON.stringify(entry));
   const emptiedFromWitness = postimage.emptied.map((entry) => JSON.stringify({
     annotationId: entry.annotationId,
-    disposition: {
-      kind: entry.disposition.kind,
-      family: entry.disposition.family,
-      savedQuote: entry.disposition.savedQuote,
-      lastRange: entry.disposition.lastRange,
-    },
+    disposition: { kind: entry.disposition.kind, family: entry.disposition.family, savedQuote: entry.disposition.savedQuote, lastRange: entry.disposition.lastRange },
   }));
   if (JSON.stringify(postimage.annotations) !== JSON.stringify(canonical.witnessAfter)
     || JSON.stringify(emptiedFromFacts.slice().sort()) !== JSON.stringify(emptiedFromWitness.slice().sort())) {
@@ -1095,18 +1090,20 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }
         .run(emptied.annotationId, emptied.disposition.savedQuote ?? '', JSON.stringify(emptied.disposition.lastRange ?? null));
     }
   }
+  // Phase 1: every annotation row (and extension row) before any edge. The
+  // witness is ID-sorted, so a protector may precede its protected target.
   for (const image of postimage.annotations) {
-    const existing = beforeById.get(image.id);
-    if (!existing) {
-      db.prepare(`INSERT INTO ${prefix}_annotation (id, document_id, project_id, owner_id, family) VALUES (?, ?, ?, ?, ?)`)
-        .run(image.id, canonical.id, row[descriptor.project          ], row[descriptor.owner          ], image.family);
-      const fieldNames = Object.keys(image.fields);
-      if (fieldNames.length) {
-        const values = fieldNames.map((fieldName) => serializeField(descriptor.annotations .find((entry) => entry.annotationName === image.family) .fields[fieldName], image.fields[fieldName]));
-        db.prepare(`INSERT INTO ${prefix}_annotation_${image.family} (annotation_id, ${fieldNames.join(', ')}) VALUES (?, ${fieldNames.map(() => '?').join(', ')})`)
-          .run(image.id, ...values);
-      }
-    }
+    if (beforeById.has(image.id)) continue;
+    db.prepare(`INSERT INTO ${prefix}_annotation (id, document_id, project_id, owner_id, family) VALUES (?, ?, ?, ?, ?)`)
+      .run(image.id, canonical.id, row[descriptor.project          ], row[descriptor.owner          ], image.family);
+    const fieldNames = Object.keys(image.fields);
+    if (!fieldNames.length) continue;
+    const values = fieldNames.map((fieldName) => serializeField(descriptor.annotations .find((entry) => entry.annotationName === image.family) .fields[fieldName], image.fields[fieldName]));
+    db.prepare(`INSERT INTO ${prefix}_annotation_${image.family} (annotation_id, ${fieldNames.join(', ')}) VALUES (?, ${fieldNames.map(() => '?').join(', ')})`)
+      .run(image.id, ...values);
+  }
+  // Phase 2: protected edges, memberships and orphan state.
+  for (const image of postimage.annotations) {
     db.prepare(`DELETE FROM ${prefix}_annotation_protected_target WHERE annotation_id = ?`).run(image.id);
     for (const targetId of image.protectedTargetIds) {
       db.prepare(`INSERT INTO ${prefix}_annotation_protected_target (annotation_id, target_annotation_id) VALUES (?, ?)`).run(image.id, targetId);

@@ -32,6 +32,7 @@ import {
 } from './annotated-text-continuous.ts';
 import { loadAnnotationImages } from './annotated-text-storage.ts';
 import { coveredAnnotationIds } from './entity/annotated-text-covered-ids.ts';
+import { AnnotatedTextLostAnchorError } from './entity/annotated-text-lost-anchor.ts';
 import { liveInsertWindow, targetInsertFromEvent, targetTextNoopWindow } from './entity/annotated-text-compensation-window.ts';
 import { annotationDeclarationsForLoad, regionDeclarationsFor } from './entity/annotated-text-region-declarations.ts';
 import {
@@ -226,8 +227,7 @@ function capturedReversalImages({
         // Only a genuinely lost anchor is recoverable target drift. Other
         // projection failures (a broken derived index, an untrusted family)
         // are internal bugs and must keep throwing.
-        const message = (error as Error).message ?? '';
-        if (message.includes('anchor is lost') || message.includes('anchor element no longer exists') || message.includes('anchor element not found in checkpoint')) return null;
+        if (error instanceof AnnotatedTextLostAnchorError) return null;
         throw error;
       }
       captured.set(image.id, {

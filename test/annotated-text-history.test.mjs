@@ -190,6 +190,31 @@ test('native delete/replace undo restores a protecting family and its protected 
   assert.deepEqual(edges(), protectedEdge);
 });
 
+test('native undo restores protected edges when the protector id sorts before its target', async (t) => {
+  const annotations = [
+    annotation('coding'),
+    protectingAnnotation('confidential', { protects: 'coding', placeholder: '[REDACTED]', access: () => grant(read) }),
+  ];
+  const c = await setup(undefined, {
+    text: 'hello world',
+    ranges: [{ annotationId: 'zzz-target', family: 'coding', start: 0, end: 5, fields: {} }],
+  }, annotations);
+  t.after(() => { c.app.shutdown(); c.db.close(); });
+  const alice = { type: 'user', id: 'alice' };
+  const protection = await applyAnnotation(c, 'apply-protection', alice, 'tab-a', { id: 'aaa-protector', family: 'confidential', fields: {}, protectedTargetIds: ['zzz-target'] }, 0, 5);
+  assert.equal(protection.ok, true, protection.failure?.message);
+  assert.equal((await deleteRange(c, 'delete-reversed-ids', alice, 'tab-a', 0, 5)).ok, true);
+
+  const undone = await move(c, 'undo', 'delete-reversed-ids-undo');
+  assert.equal(undone.ok, true, JSON.stringify(undone));
+  assert.equal(text(c), 'hello world');
+  assert.deepEqual(
+    c.db.prepare('SELECT annotation_id, target_annotation_id FROM HistoryDocument_body_annotation_protected_target ORDER BY annotation_id').all()
+      .map((row) => ({ annotation_id: row.annotation_id, target_annotation_id: row.target_annotation_id })),
+    [{ annotation_id: 'aaa-protector', target_annotation_id: 'zzz-target' }],
+  );
+});
+
 test('native replace undo is a durable no-op when a collaborator deletes its replacement', async (t) => {
   const c = await setup(); t.after(() => { c.app.shutdown(); c.db.close(); });
   const alice = { type: 'user', id: 'alice' };

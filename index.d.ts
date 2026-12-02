@@ -2943,6 +2943,16 @@ export function executeQueryPage<Row extends Record<string, unknown> = Record<st
   options?: ExecuteQueryPageOptions,
 ): QueryPage<Row>;
 export function acceptQueryPage(heldRevision: number, incomingRevision: number): QueryPageDecision;
+
+// The JavaScript projection of a compiled query filter (ADR-0009): the same
+// decision as the SQL page, over rows the caller already holds.
+export type QueryRowVerdict = 'keep' | 'drop' | 'uncertain';
+export interface QueryRowFilter {
+  readonly fields: readonly string[];
+  matches(row: Record<string, unknown>): boolean;
+  decide(row: Record<string, unknown>): QueryRowVerdict;
+}
+export function compileQueryRowFilter(compiled: CompiledQuery, entity: QueryEntity): QueryRowFilter;
 export function overlayOptimisticQueryPage<Row extends Record<string, unknown> = Record<string, unknown>>(
   page: QueryPage<Row>,
   pending: readonly PendingQueryWrite[],

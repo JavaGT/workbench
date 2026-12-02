@@ -6,10 +6,10 @@ import { readScopedRow, authorizeRow,                 } from './http-crud-dispat
 import { rawRow } from './entity/query.mjs';
 import { readSeq, readSincePage, historyBudget, minSeqForScope, decodeLogRowData, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES } from './committed-log.mjs';
 
-import { scopeOf, tryParseScopeKey } from './scope-handle.mjs';
+import { tryParseScopeKey } from './scope-handle.mjs';
 import { createdTextReducerSeeds, textReducerCheckpoints } from './text-reducer-transport.mjs';
 
-import { resolveAnnotatedTextOwningScope } from './annotated-text-field.mjs';
+import { resolveEntityScopeKey } from './entity-scope-lookup.mjs';
 
 import { sendJson,                       } from './http-response.mjs';
 import { publicEvent } from './event-delivery.mjs';
@@ -19,7 +19,9 @@ import { hasAnnotatedTextFields, projectEntitySnapshot } from './entity-snapshot
 import { projectRowForRecipient } from './entity/projection.mjs';
 import { readableFieldNames } from './field-admission.mjs';
 import { handleBlobReadRoute } from './http-routes-blobs.mjs';
-import {                                                             reject, routeAuthorization } from './http-routes-shared.mjs';
+import {                                                             readSinceCursor, reject, routeAuthorization } from './http-routes-shared.mjs';
+import { readSnapshotPosition } from './entity-snapshot-position.mjs';
+
 
 // Bounded replay (#332) for the events-since routes: runs only after authorization + retention; a pre-decode budget (positive safe integers strictly below MAX_SAFE_INTEGER from app settings — set by attachLiveDelivery — else defaults) reads budget+1 rows — over budget answers stale/snapshot-required (null).
 function boundedSinceRows(app              , res                  , scope        , cursor        ) {
@@ -57,6 +59,7 @@ function findRetiredAnnotatedDocumentScope(db                                   
   }
   return undefined;
 }
+
 
 // The CRDT-text reducer checkpoints this principal may receive. A CRDT
 // checkpoint is the canonical document, so it is gated on field-READ admission
@@ -114,7 +117,8 @@ export async function handleResyncRoute(
   const scopeParam = url.searchParams.get('scope');
   if (scopeParam) {
     if (isSnapshot) return snapshotScopeRoute(app, scopeParam, principal, res);
-    const cursor = Number(url.searchParams.get('cursor') ?? 0);
+    const cursor = readSinceCursor(url.searchParams);
+    if (cursor === null) { reject(res, 400, 'cursor must be a non-negative integer'); return true; }
     return eventsSinceScopeRoute(app, scopeParam, principal, res, cursor);
   }
 
@@ -127,24 +131,9 @@ export async function handleResyncRoute(
   // events-since needs the owning scope to replay the committed log; the
   // snapshot capture derives it itself.
   const scopeKey = resolveEntityScopeKey(app, entity, id);
-  const cursor = Number(url.searchParams.get('cursor') ?? 0);
+  const cursor = readSinceCursor(url.searchParams);
+  if (cursor === null) { reject(res, 400, 'cursor must be a non-negative integer'); return true; }
   return eventsSinceRoute(app, entity, scopeKey, id, principal, res, cursor);
-}
-
-// The scope a row's snapshot and stream are keyed on. Usually `Entity:id`;
-// an annotated-text document is owned by its parent row's scope, and a retired
-// (deleted) document is located by decoding its committed events.
-function resolveEntityScopeKey(app              , entity            , id        )         {
-  const db = app.db ;
-  const row = hasAnnotatedTextFields(entity) ? rawRow(db, entity.name, id) : null;
-  const annotatedEntry = Object.entries(entity.fields).find(([, field]) => field.kind === 'annotatedText');
-  const [, descriptor] = annotatedEntry ?? [];
-  const retiredScope = !row && descriptor
-    ? findRetiredAnnotatedDocumentScope(db, id)
-    : undefined;
-  return descriptor
-    ? (row ? resolveAnnotatedTextOwningScope(descriptor, entity.fields, row).key : (retiredScope                      ) ?? scopeOf(entity.name, id).key)
-    : scopeOf(entity.name, id).key;
 }
 
 // One per-scope snapshot capture — the single bootstrap engine, parameterized
@@ -159,6 +148,7 @@ function resolveEntityScopeKey(app              , entity            , id        
 
 
 
+
 async function captureEntitySnapshot(
   app              ,
   entity            ,
@@ -167,14 +157,16 @@ async function captureEntitySnapshot(
 )                           {
   const db = app.db ;
   const scopeKey = resolveEntityScopeKey(app, entity, id);
-  // Read the row + the scope cursor in ONE synchronous block — no await between
-  // them — then authorize. A concurrent dispatch commit cannot split the pair
-  // (eng-review Tier-1 #2): the cursor is captured alongside the row, before the
-  // async mayVerb yields. The pair we authorize is the pair we return.
-  const row = readScopedRow(app, entity, id, principal);
-  const { sql: where, params } = entity.scopeFilter(principal);
-  const storedRow = db.prepare(`SELECT * FROM ${entity.name} AS t0 WHERE ${where} AND t0.id = :id`).get({ ...params, id });
-  const lastSeq = readSeq(db, scopeKey);
+  // Row and cursor in one read transaction (entity-snapshot-position.ts), then
+  // authorize: the pair we authorize is the pair we return.
+  const { row, storedRow, lastSeq } = readSnapshotPosition({
+    db: db                              ,
+    entityName: entity.name,
+    scopeFilter: entity.scopeFilter(principal),
+    id,
+    scopeKey,
+    readRow: () => readScopedRow(app, entity, id, principal),
+  });
   const auth = await authorizeRow(app, entity, 'read', id, principal, row, { authorization: routeAuthorization(app) ?? undefined });
   if (auth.status) return { ok: false, status: auth.status };
   let snapshot                         ;
@@ -201,8 +193,10 @@ async function snapshotRoute(
 )                   {
   const capture = await captureEntitySnapshot(app, entity, id, principal);
   if (!capture.ok) {
-    const status = capture.status === 'raced' ? 403 : capture.status;
-    reject(res, status, status === 404 ? 'not found' : 'forbidden');
+    // A raced capture is contention, not denial: 503 tells the client to retry
+    // and matches the bulk route, where 403 would be a lie about permission.
+    const status = capture.status === 'raced' ? 503 : capture.status;
+    reject(res, status, status === 404 ? 'not found' : status === 503 ? 'snapshot raced a concurrent write' : 'forbidden');
     return true;
   }
   sendJson(res, 200, {

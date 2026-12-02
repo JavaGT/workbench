@@ -17,6 +17,14 @@ and tag are assigned at the next release.
 
 ### Added
 
+- `compileQueryRowFilter(compiled, entity)`: the JavaScript projection of a
+  compiled query contract's filter. One grammar, two projections — the row
+  filter repeats the SQL decision over rows a caller already holds, reusing the
+  compiler's normalized tree, value binding and field typing plus the scope's
+  three-valued reference implementation. It returns `keep` / `drop` /
+  `uncertain`, where `uncertain` means the row omits a filtered field and must
+  fall back to a refetch, never a drop. `test/query-filter-agreement.test.mjs`
+  pins both projections against one corpus (ADR-0009 §6).
 - Static serving policy options: `app.static(prefix, dir, options?)` and
   `serveStatic(dir, options)` now accept `cacheControl` (exact-path > path-prefix >
   extension policies) and `precompressed` (serve `.br`/`.gz` siblings when the client's

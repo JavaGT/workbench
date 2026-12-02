@@ -25,6 +25,24 @@ and tag are assigned at the next release.
   `uncertain`, where `uncertain` means the row omits a filtered field and must
   fall back to a refetch, never a drop. `test/query-filter-agreement.test.mjs`
   pins both projections against one corpus (ADR-0009 §6).
+- External writes are witnessed. The delivery lane samples `PRAGMA data_version`,
+  which moves only for commits made by another connection, and resyncs subscribed
+  entities when it does — so a maintenance script, an import or a background job
+  writing the same file no longer leaves clients silently stale. No event is
+  synthesized and no fold or write path is added (ADR-0010).
+- `readSnapshotPosition` (`entity-snapshot-position.ts`): a snapshot's row, stored
+  row and committed cursor are read inside one read transaction rather than in an
+  await-free block, so the bootstrap pair cannot be split by a concurrent commit.
+
+### Fixed
+
+- `events-since` validates its `cursor` parameter. A malformed value is now 400
+  instead of being coerced by `Number(...)` into `NaN` or a replay from the first
+  event.
+- A snapshot that races a concurrent write answers 503 on both the single and the
+  bulk route. It previously answered 403 on the single route, which told a client
+  it was forbidden to read a scope it is allowed to read.
+
 - Static serving policy options: `app.static(prefix, dir, options?)` and
   `serveStatic(dir, options)` now accept `cacheControl` (exact-path > path-prefix >
   extension policies) and `precompressed` (serve `.br`/`.gz` siblings when the client's

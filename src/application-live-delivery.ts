@@ -12,8 +12,17 @@ import type { AuthorizationAdapter } from './authorization-adapter.ts';
 import { validatePrincipalSnapshotDeclarations } from './principal-snapshot-delivery.ts';
 import type { PrincipalSnapshotAuthorize } from './principal-snapshot-delivery.ts';
 import { collapseForAdmission, type Principal } from './principal.ts';
+import { createExternalWriteWitness } from './external-write-witness.ts';
+import { tryParseScopeKey } from './scope-handle.ts';
 import type { FrameworkLog } from './log.ts';
 import type { LiveDatabase, LiveEntityRecord } from './live-fanout.ts';
+
+// How often the delivery lane asks SQLite whether another connection committed.
+// A poll, not a watcher: SQLite publishes no cross-process notification for this,
+// and one PRAGMA on a cached statement costs far less than a filesystem watcher's
+// wakeups. Two seconds bounds how long a client can show a row that an external
+// writer already changed.
+const EXTERNAL_WRITE_SAMPLE_MS = 2_000;
 
 export interface ApplicationLiveDeliveryOptions {
   principalOf: (request: IncomingMessage) => Principal | Promise<Principal>;
@@ -53,6 +62,7 @@ interface ApplicationLiveApp {
     _setWakeHook(hook: (declaration: { name?: string }, principal: Principal) => void): void;
   };
   onShutdown(name: string, hook: () => void | Promise<void>, options?: { timeoutMs?: number }): void;
+  clock?: { add(spec: { name: string; intervalMs: number; fn: () => void }): unknown };
 }
 
 export function attachApplicationLiveDelivery(app: ApplicationLiveApp, {
@@ -152,6 +162,38 @@ export function attachApplicationLiveDelivery(app: ApplicationLiveApp, {
         });
       }
       return wsTransport;
+    },
+  });
+  // Commits made by another connection — a maintenance script, an import, a job
+  // holding its own database handle — reach no _Log row, so no commit-path
+  // consumer can announce them and connected clients keep showing what they last
+  // received. The witness reads SQLite's own `data_version`, which moves only for
+  // commits on other connections, so a framework commit can never trigger it.
+  //
+  // It cannot say which rows or scopes changed, so it does not try: it asks every
+  // subscribed entity to resync through the envelope the delivery lane already
+  // uses. Clients re-bootstrap through the one authorized snapshot route and
+  // re-authorize there. No event is synthesized, nothing is folded, and no write
+  // path appears — a row-level change feed would be the second machine
+  // AGENTS.md rejects.
+  const externalWrites = createExternalWriteWitness(app.db as unknown as {
+    prepare(sql: string): { get(...args: unknown[]): unknown };
+  });
+  app.clock?.add({
+    name: 'external-write-witness',
+    intervalMs: EXTERNAL_WRITE_SAMPLE_MS,
+    fn: () => {
+      if (!externalWrites.observe().changed) return;
+      for (const name of app.entities.keys()) {
+        owned.core.resyncEntity(name, (scope) => ({
+          type: 'resync',
+          entity: name,
+          id: tryParseScopeKey(scope)?.id ?? '',
+          seq: 0,
+          reason: 'external-write',
+        }));
+      }
+      app.log.warn('system', 'external write detected; resyncing subscribers', {});
     },
   });
   for (const declaration of principalSnapshots ?? []) app._principalSnapshotRuntime._registerDeclaration(declaration);

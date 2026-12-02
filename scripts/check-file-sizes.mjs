@@ -56,7 +56,6 @@ const BASELINE_LIMITS = Object.freeze({
   'src/field-strategy.ts': 901,
   'src/fs-blobs.ts': 640,
   'src/fts5-plugin.ts': 674,
-  'src/http-routes-resync.ts': 529,
   'src/job-queue.ts': 1059,
   'src/kernel.ts': 696,
   'src/live-connection.ts': 598,

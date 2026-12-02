@@ -4,12 +4,12 @@
 import type { TextReducerSeed } from './text-reducer-transport.ts';
 import { readScopedRow, authorizeRow, type CrudEntity } from './http-crud-dispatch.ts';
 import { rawRow } from './entity/query.ts';
-import { readSeq, readSince, minSeqForScope, decodeLogRowData } from './committed-log.ts';
+import { readSeq, readSince, minSeqForScope } from './committed-log.ts';
 import type { DbHandle } from './driver.ts';
-import { scopeOf, tryParseScopeKey } from './scope-handle.ts';
+import { tryParseScopeKey } from './scope-handle.ts';
 import { createdTextReducerSeeds, textReducerCheckpoints } from './text-reducer-transport.ts';
 import type { AuthorizationAdapter } from './authorization-adapter.ts';
-import { resolveAnnotatedTextOwningScope } from './annotated-text-field.ts';
+import { resolveEntityScopeKey } from './entity-scope-lookup.ts';
 import type { Principal } from './principal.ts';
 import { sendJson, type HttpResponseLike } from './http-response.ts';
 import { publicEvent } from './event-delivery.ts';
@@ -23,37 +23,12 @@ import {
   type FrameworkApp,
   type FrameworkRequest,
   type ScopeAccess,
+  readSinceCursor,
   reject,
   routeAuthorization,
 } from './http-routes-shared.ts';
-
-/**
- * Locate the owning scope of a deleted annotated-text document by decoding its
- * committed events through the strict log-row decoder (Finding 2, round 3).
- * Replaces the previous raw `json_extract(eventData, '$.id')` lookup, which
- * bypassed v16 validation: a tampered v16 row now throws instead of silently
- * mismatching. Newest-first, matching the prior query's ordering.
- */
-function findRetiredAnnotatedDocumentScope(db: { prepare(sql: string): { get(...args: unknown[]): unknown; all(...args: unknown[]): unknown } }, documentId: string): string | undefined {
-  const rows = db.prepare('SELECT scope, seq, eventType, eventData FROM _Log ORDER BY rowid DESC')
-    .all() as Array<{ scope: unknown; seq: unknown; eventType: unknown; eventData: unknown }>;
-  for (const row of rows) {
-    let data: unknown;
-    try {
-      data = decodeLogRowData(row as never);
-    } catch {
-      // A tampered v16 row must not silently mismatch — rethrow so the tamper
-      // surfaces rather than serving a wrong scope for a deleted document.
-      throw new Error('retired annotated document lookup hit a tampered v16 event');
-    }
-    if (data && typeof data === 'object' && !Array.isArray(data)
-      && (data as { id?: unknown }).id === documentId
-      && typeof row.scope === 'string') {
-      return row.scope;
-    }
-  }
-  return undefined;
-}
+import { readSnapshotPosition } from './entity-snapshot-position.ts';
+import type { QuerySnapshotDb } from './query-scoped-read.ts';
 
 // The CRDT-text reducer checkpoints this principal may receive. A CRDT
 // checkpoint is the canonical document, so it is gated on field-READ admission
@@ -111,7 +86,8 @@ export async function handleResyncRoute(
   const scopeParam = url.searchParams.get('scope');
   if (scopeParam) {
     if (isSnapshot) return snapshotScopeRoute(app, scopeParam, principal, res);
-    const cursor = Number(url.searchParams.get('cursor') ?? 0);
+    const cursor = readSinceCursor(url.searchParams);
+    if (cursor === null) { reject(res, 400, 'cursor must be a non-negative integer'); return true; }
     return eventsSinceScopeRoute(app, scopeParam, principal, res, cursor);
   }
 
@@ -124,24 +100,9 @@ export async function handleResyncRoute(
   // events-since needs the owning scope to replay the committed log; the
   // snapshot capture derives it itself.
   const scopeKey = resolveEntityScopeKey(app, entity, id);
-  const cursor = Number(url.searchParams.get('cursor') ?? 0);
+  const cursor = readSinceCursor(url.searchParams);
+  if (cursor === null) { reject(res, 400, 'cursor must be a non-negative integer'); return true; }
   return eventsSinceRoute(app, entity, scopeKey, id, principal, res, cursor);
-}
-
-// The scope a row's snapshot and stream are keyed on. Usually `Entity:id`;
-// an annotated-text document is owned by its parent row's scope, and a retired
-// (deleted) document is located by decoding its committed events.
-function resolveEntityScopeKey(app: FrameworkApp, entity: CrudEntity, id: string): string {
-  const db = app.db!;
-  const row = hasAnnotatedTextFields(entity) ? rawRow(db, entity.name, id) : null;
-  const annotatedEntry = Object.entries(entity.fields).find(([, field]) => field.kind === 'annotatedText');
-  const [, descriptor] = annotatedEntry ?? [];
-  const retiredScope = !row && descriptor
-    ? findRetiredAnnotatedDocumentScope(db, id)
-    : undefined;
-  return descriptor
-    ? (row ? resolveAnnotatedTextOwningScope(descriptor, entity.fields, row).key : (retiredScope as string | undefined) ?? scopeOf(entity.name, id).key)
-    : scopeOf(entity.name, id).key;
 }
 
 // One per-scope snapshot capture — the single bootstrap engine, parameterized
@@ -152,8 +113,9 @@ function resolveEntityScopeKey(app: FrameworkApp, entity: CrudEntity, id: string
 type SnapshotCapture =
   | { ok: true; snapshot: Record<string, unknown>; seq: number; reducers: TextReducerSeed[] }
   // 'raced' — the snapshot changed while projecting (annotated text reads more
-  // state after the auth await). The single route spells this 403; bulk fails
-  // the whole request 503 rather than emit a stale or fake-denied scope.
+  // state after the auth await). Both routes answer 503: a retryable contention
+  // is the truth, whereas 403 would tell the client it is forbidden to read a
+  // scope it is allowed to read.
   | { ok: false; status: 403 | 404 | 'raced' };
 
 async function captureEntitySnapshot(
@@ -164,15 +126,16 @@ async function captureEntitySnapshot(
 ): Promise<SnapshotCapture> {
   const db = app.db!;
   const scopeKey = resolveEntityScopeKey(app, entity, id);
-  // Read the row + the scope cursor in ONE synchronous block — no await between
-  // them — then authorize. A concurrent dispatch commit cannot split the pair
-  // (eng-review Tier-1 #2): the cursor is captured alongside the row, before the
-  // async mayVerb yields. The pair we authorize is the pair we return.
-  const row = readScopedRow(app, entity, id, principal);
-  const { sql: where, params } = entity.scopeFilter(principal);
-  const storedRow = db.prepare(`SELECT * FROM ${entity.name} AS t0 WHERE ${where} AND t0.id = :id`)
-    .get({ ...params, id });
-  const lastSeq = readSeq(db, scopeKey);
+  // Row and cursor in one read transaction (entity-snapshot-position.ts), then
+  // authorize: the pair we authorize is the pair we return.
+  const { row, storedRow, lastSeq } = readSnapshotPosition({
+    db: db as unknown as QuerySnapshotDb,
+    entityName: entity.name,
+    scopeFilter: entity.scopeFilter(principal),
+    id,
+    scopeKey,
+    readRow: () => readScopedRow(app, entity, id, principal),
+  });
   const auth = await authorizeRow(app, entity, 'read', id, principal, row, { authorization: routeAuthorization(app) ?? undefined });
   if (auth.status) return { ok: false, status: auth.status };
   let snapshot: Record<string, unknown>;
@@ -199,8 +162,10 @@ async function snapshotRoute(
 ): Promise<boolean> {
   const capture = await captureEntitySnapshot(app, entity, id, principal);
   if (!capture.ok) {
-    const status = capture.status === 'raced' ? 403 : capture.status;
-    reject(res, status, status === 404 ? 'not found' : 'forbidden');
+    // A raced capture is contention, not denial: 503 tells the client to retry
+    // and matches the bulk route, where 403 would be a lie about permission.
+    const status = capture.status === 'raced' ? 503 : capture.status;
+    reject(res, status, status === 404 ? 'not found' : status === 503 ? 'snapshot raced a concurrent write' : 'forbidden');
     return true;
   }
   sendJson(res, 200, {

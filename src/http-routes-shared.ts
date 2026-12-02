@@ -255,3 +255,21 @@ export async function readJsonObjectBody(
   return body as Record<string, unknown>;
 }
 
+
+/**
+ * Parse a `cursor` resync parameter (ADR-0009 §2).
+ *
+ * Absent means "from the beginning". Anything else must be a non-negative safe
+ * integer: `Number('abc')` is NaN and `Number('') ` is 0, so an unvalidated
+ * parse silently turns a malformed cursor into either a NaN comparison that
+ * never resyncs or a first-event replay. Returns null for a value the replay
+ * cannot honour, so the caller rejects instead of guessing.
+ */
+export function readSinceCursor(searchParams: { get(name: string): string | null }): number | null {
+  const raw = searchParams.get('cursor');
+  if (raw === null || raw === '') return 0;
+  const cursor = Number(raw);
+  if (!Number.isSafeInteger(cursor) || cursor < 0) return null;
+  return cursor;
+}
+

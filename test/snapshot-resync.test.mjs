@@ -353,3 +353,29 @@ test('snapshot row + cursor are read atomically — no split pair across the aut
   assert.equal(snap.snapshot.body, 'v0', 'row is the pre-commit snapshot');
   assert.equal(snap.seq, 0, 'cursor matches the row — no split pair across the auth await');
 });
+
+test('a malformed cursor is rejected instead of silently replaying from zero', async (t) => {
+  const { base } = await harness(t);
+  const created = await json(await fetch(`${base}/notes`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ body: 'v0' }),
+  }));
+  const id = created.id;
+
+  // `Number('abc')` is NaN and `Number('')` is 0, so an unvalidated parse turns a
+  // typo into either a cursor that compares false against every retention bound
+  // or a full replay from the first event. Both are silent; 400 is not.
+  for (const cursor of ['abc', '-1', '1.5', 'NaN', '1e999']) {
+    const entityResponse = await fetch(`${base}/events-since/Note/${id}?cursor=${cursor}`);
+    assert.equal(entityResponse.status, 400, `entity events-since rejects cursor=${cursor}`);
+    const scopeResponse = await fetch(`${base}/events-since?scope=Note:${id}&cursor=${cursor}`);
+    assert.equal(scopeResponse.status, 400, `scope events-since rejects cursor=${cursor}`);
+  }
+
+  // Absent and zero keep their meaning: replay from the beginning.
+  const absent = await fetch(`${base}/events-since/Note/${id}`);
+  assert.equal(absent.status, 200);
+  const zero = await json(await fetch(`${base}/events-since/Note/${id}?cursor=0`));
+  assert.equal(zero.events.length, 1);
+});
+

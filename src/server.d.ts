@@ -205,6 +205,7 @@ export interface VectorPluginOptions {
   readonly version: string;
   readonly source: VectorPluginSource;
   readonly modelSpace: VectorModelSpace;
+  readonly admission?: { readonly entity: EntityRecord; readonly adapter: AuthorizationAdapter };
 }
 export interface SearchEntityCensus {
   readonly count: number;

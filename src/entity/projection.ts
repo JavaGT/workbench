@@ -435,8 +435,12 @@ function projectBlocklessTextApply({ name, handle, db, descriptor, data }: { nam
   if ((data.version === 13 && JSON.stringify(continuousTextFamilyCheckpoint(next)) !== JSON.stringify(f.family)) ||
       JSON.stringify(data.after.frontier) !== JSON.stringify(next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v${data.version} family does not match the operation`);
   db.prepare(`UPDATE ${prefix}_state SET structure_version = ?, family_checkpoint = ? WHERE document_id = ?`).run(data.after.structuralRevision, serializeCompactTextFamilyCheckpoint(next), data.id);
-  applyEmptiedAnnotationDispositions({ name, handle, db, prefix, data });
-  applyAnnotationUpdateFacts({ name, handle, db, prefix, descriptor, data });
+  if (hasTextAnnotationPostimage(data)) {
+    applyTextAnnotationPostimage({ name, handle, db, prefix, descriptor, family: next, data });
+  } else {
+    applyEmptiedAnnotationDispositions({ name, handle, db, prefix, data });
+    applyAnnotationUpdateFacts({ name, handle, db, prefix, descriptor, data });
+  }
 }
 
 function projectBlocklessTextReplace({ name, handle, db, descriptor, data }: { name: string; handle: NativeEventHandle; db: Db; descriptor: FieldDescriptor; data: OperatedEnvelope }) {
@@ -460,8 +464,12 @@ function projectBlocklessTextReplace({ name, handle, db, descriptor, data }: { n
   if ((data.version === 13 && JSON.stringify(continuousTextFamilyCheckpoint(next)) !== JSON.stringify(f.family)) ||
       JSON.stringify(data.after.frontier) !== JSON.stringify(next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v${data.version} family does not match the replace`);
   db.prepare(`UPDATE ${prefix}_state SET structure_version = ?, family_checkpoint = ? WHERE document_id = ?`).run(data.after.structuralRevision, serializeCompactTextFamilyCheckpoint(next), data.id);
-  applyEmptiedAnnotationDispositions({ name, handle, db, prefix, data });
-  applyAnnotationUpdateFacts({ name, handle, db, prefix, descriptor, data });
+  if (hasTextAnnotationPostimage(data)) {
+    applyTextAnnotationPostimage({ name, handle, db, prefix, descriptor, family: next, data });
+  } else {
+    applyEmptiedAnnotationDispositions({ name, handle, db, prefix, data });
+    applyAnnotationUpdateFacts({ name, handle, db, prefix, descriptor, data });
+  }
 }
 
 function applyEmptiedAnnotationDispositions({ name, handle, db, prefix, data }: { name: string; handle: NativeEventHandle; db: Db; prefix: string; data: OperatedEnvelope }) {
@@ -520,6 +528,228 @@ function applyAnnotationUpdateFacts({ name, handle, db, prefix, descriptor, data
     }
     db.prepare(`UPDATE ${prefix}_annotation_${stored.family} SET ${fieldNames.map((f) => `${f} = ?`).join(', ')} WHERE annotation_id = ?`).run(...values, annotationId);
   }
+}
+
+/**
+ * Apply the complete annotation postimage emitted by the current text planner.
+ * Legacy text events have a null `result` and deliberately bypass this path: an
+ * empty legacy range list is not permission to erase memberships.  New edits
+ * use the marker to make text, annotation lifecycle, fields, and membership
+ * one projection unit.
+ */
+function hasTextAnnotationPostimage(data: OperatedEnvelope): boolean {
+  const marker = data.facts.result;
+  return !!marker && typeof marker === 'object' && !Array.isArray(marker)
+    && (marker as { kind?: unknown }).kind === 'text-edit-postimage';
+}
+
+function applyTextAnnotationPostimage({ name, handle, db, prefix, descriptor, family, data }: {
+  name: string;
+  handle: NativeEventHandle;
+  db: Db;
+  prefix: string;
+  descriptor: FieldDescriptor;
+  family: ReturnType<typeof restoreTextFamilySerialized>;
+  data: OperatedEnvelope;
+}): void {
+  const marker = data.facts.result;
+  if (!marker || typeof marker !== 'object' || Array.isArray(marker)
+    || (marker as { kind?: unknown }).kind !== 'text-edit-postimage') {
+    throw new Error(`${name}.${handle.field}.operated v${data.version} text annotation postimage is missing`);
+  }
+  const postimage = marker as {
+    kind: string;
+    from?: unknown;
+    to?: unknown;
+    annotationIds?: unknown;
+    annotations?: unknown;
+    createdAnnotationId?: unknown;
+  };
+  const allowedMarkerKeys = ['annotationIds', 'annotations', 'createdAnnotationId', 'from', 'kind', 'to'];
+  const from = postimage.from;
+  const to = postimage.to;
+  if (Object.keys(postimage).some((key) => !allowedMarkerKeys.includes(key))
+    || typeof from !== 'number' || typeof to !== 'number'
+    || !Number.isSafeInteger(from) || !Number.isSafeInteger(to)
+    || from < 0 || to < from
+    || !Array.isArray(postimage.annotations)) {
+    throw new Error(`${name}.${handle.field}.operated v${data.version} text annotation postimage is invalid`);
+  }
+  if (!Array.isArray(postimage.annotationIds)
+    || postimage.annotationIds.some((id) => typeof id !== 'string' || id.length === 0)) {
+    throw new Error(`${name}.${handle.field}.operated v${data.version} text annotation postimage is invalid`);
+  }
+  const expectedIds = [...postimage.annotationIds] as string[];
+  if (expectedIds.some((id, index) => index > 0 && expectedIds[index - 1] >= id)
+    || new Set(expectedIds).size !== expectedIds.length) {
+    throw new Error(`${name}.${handle.field}.operated v${data.version} text annotation postimage ids are not sorted and unique`);
+  }
+
+  const row = rawRow(db, name, data.id);
+  if (!row) throw new Error(`${name}.${handle.field}.operated v${data.version} document row is missing`);
+  const desired = postimage.annotations.map((raw, index) => parseTextAnnotationPostimage({
+    name, handle, db, descriptor, family, data, raw, index,
+  }));
+  if (JSON.stringify(desired.map((entry) => entry.id)) !== JSON.stringify(expectedIds)) {
+    throw new Error(`${name}.${handle.field}.operated v${data.version} text annotation postimage ids disagree with witness`);
+  }
+  const desiredById = new Map(desired.map((entry) => [entry.id, entry]));
+  const liveIds = (db.prepare(`SELECT id FROM ${prefix}_annotation WHERE document_id = ? ORDER BY id`).all(data.id) as Array<{ id: string }>).map((entry) => entry.id);
+  for (const id of liveIds) {
+    if (!desiredById.has(id)) deleteAnnotatedTextAnnotation(db, prefix, id);
+  }
+
+  // Validate every target against the complete desired graph before writing
+  // any new row. This keeps a forged protected edge from producing a partial
+  // postimage when SQLite enforces the foreign key later.
+  for (const image of desired) {
+    const declared = descriptor.annotations?.find((entry) => entry.annotationName === image.family) as {
+      annotationName: string;
+      fields: Record<string, FieldDescriptor>;
+      protects?: string | null;
+    } | undefined;
+    if (!declared) throw new Error(`${name}.${handle.field}.operated v${data.version} annotation family is not declared`);
+    for (const targetId of image.protectedTargetIds) {
+      const target = desiredById.get(targetId);
+      const targetDeclaration = target && descriptor.annotations?.find((entry) => entry.annotationName === target.family);
+      if (!target || declared.protects !== target.family || !targetDeclaration) {
+        throw new Error(`${name}.${handle.field}.operated v${data.version} protected target is invalid`);
+      }
+    }
+  }
+
+  const projectId = row[descriptor.project as string];
+  const ownerId = row[descriptor.owner as string];
+  for (const image of desired) {
+    const declared = descriptor.annotations!.find((entry) => entry.annotationName === image.family)!;
+    const declaredFields = declared.fields as Record<string, FieldDescriptor>;
+    const fieldNames = Object.keys(declaredFields).sort();
+    const values = fieldNames.map((fieldName) => serializeField(declaredFields[fieldName], image.fields[fieldName]));
+    const existing = db.prepare(`SELECT family FROM ${prefix}_annotation WHERE id = ? AND document_id = ?`).get(image.id, data.id) as { family: string } | undefined;
+    if (existing && existing.family !== image.family) throw new Error(`${name}.${handle.field}.operated v${data.version} annotation family changed`);
+    if (!existing) {
+      db.prepare(`INSERT INTO ${prefix}_annotation (id, document_id, project_id, owner_id, family) VALUES (?, ?, ?, ?, ?)`)
+        .run(image.id, data.id, projectId, ownerId, image.family);
+      if (fieldNames.length > 0) {
+        db.prepare(`INSERT INTO ${prefix}_annotation_${image.family} (annotation_id, ${fieldNames.join(', ')}) VALUES (?, ${fieldNames.map(() => '?').join(', ')})`)
+          .run(image.id, ...values);
+      }
+    } else if (fieldNames.length > 0) {
+      const typed = db.prepare(`SELECT annotation_id FROM ${prefix}_annotation_${image.family} WHERE annotation_id = ?`).get(image.id);
+      if (!typed) {
+        db.prepare(`INSERT INTO ${prefix}_annotation_${image.family} (annotation_id, ${fieldNames.join(', ')}) VALUES (?, ${fieldNames.map(() => '?').join(', ')})`)
+          .run(image.id, ...values);
+      } else {
+        db.prepare(`UPDATE ${prefix}_annotation_${image.family} SET ${fieldNames.map((fieldName) => `${fieldName} = ?`).join(', ')} WHERE annotation_id = ?`)
+          .run(...values, image.id);
+      }
+    }
+  }
+  for (const image of desired) {
+    db.prepare(`DELETE FROM ${prefix}_annotation_protected_target WHERE annotation_id = ?`).run(image.id);
+    for (const targetId of image.protectedTargetIds) {
+      db.prepare(`INSERT INTO ${prefix}_annotation_protected_target (annotation_id, target_annotation_id) VALUES (?, ?)`)
+        .run(image.id, targetId);
+    }
+    db.prepare(`DELETE FROM ${prefix}_annotation_orphan_state WHERE annotation_id = ?`).run(image.id);
+    if (image.orphan) {
+      db.prepare(`INSERT INTO ${prefix}_annotation_orphan_state (annotation_id, saved_quote, last_range) VALUES (?, ?, ?)`)
+        .run(image.id, image.orphan.savedQuote, JSON.stringify(image.orphan.lastRange));
+    }
+    db.prepare(`DELETE FROM ${prefix}_membership WHERE annotation_id = ?`).run(image.id);
+    for (const membership of image.memberships) {
+      attachAnnotationRange(db, prefix, data.id, image.id, membership.start, membership.end, membership.ordinal);
+    }
+  }
+}
+
+interface TextAnnotationPostimage {
+  id: string;
+  family: string;
+  fields: Record<string, unknown>;
+  protectedTargetIds: string[];
+  memberships: Array<{ ordinal: number; start: unknown; end: unknown }>;
+  orphan: { savedQuote: string; lastRange: readonly [number, number] | null } | null;
+}
+
+function parseTextAnnotationPostimage({ name, handle, descriptor, family, data, raw, index }: {
+  name: string;
+  handle: NativeEventHandle;
+  db: Db;
+  descriptor: FieldDescriptor;
+  family: ReturnType<typeof restoreTextFamilySerialized>;
+  data: OperatedEnvelope;
+  raw: unknown;
+  index: number;
+}): TextAnnotationPostimage {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage[${index}] is invalid`);
+  const value = raw as Record<string, unknown>;
+  const allowed = ['cardinality', 'empty', 'family', 'fields', 'id', 'memberships', 'orphan', 'protectedTargetIds'];
+  if (Object.keys(value).some((key) => !allowed.includes(key))
+    || typeof value.id !== 'string' || value.id.length === 0
+    || typeof value.family !== 'string' || value.family.length === 0
+    || !value.fields || typeof value.fields !== 'object' || Array.isArray(value.fields)
+    || !Array.isArray(value.protectedTargetIds) || !Array.isArray(value.memberships)
+    || (value.empty !== 'delete' && value.empty !== 'orphan')
+    || (value.cardinality !== 'many' && value.cardinality !== 'one')) {
+    throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage[${index}] is invalid`);
+  }
+  const declared = descriptor.annotations?.find((entry) => entry.annotationName === value.family);
+  if (!declared) throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage family is not declared`);
+  const fields = value.fields as Record<string, unknown>;
+  const declaredFields = declared.fields as Record<string, FieldDescriptor>;
+  const fieldNames = Object.keys(declaredFields).sort();
+  if (JSON.stringify(fieldNames) !== JSON.stringify(Object.keys(fields).sort())) {
+    throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage fields disagree with declaration`);
+  }
+  for (const fieldName of fieldNames) {
+    const field = declaredFields[fieldName];
+    const validation = resolveStrategy(field.kind).validate(fields[fieldName], field);
+    if (validation !== true || (typeof field.validate === 'function' && field.validate(fields[fieldName]) !== true)) {
+      throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage field is invalid`);
+    }
+  }
+  const targets = value.protectedTargetIds as unknown[];
+  if (targets.some((target, targetIndex) => typeof target !== 'string' || target.length === 0 || (targetIndex > 0 && String(targets[targetIndex - 1]) >= target))) {
+    throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage protected targets are invalid`);
+  }
+  const memberships: Array<{ ordinal: number; start: unknown; end: unknown }> = [];
+  for (const [membershipIndex, rawMembership] of value.memberships.entries()) {
+    if (!rawMembership || typeof rawMembership !== 'object' || Array.isArray(rawMembership)) throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage membership is invalid`);
+    const membership = rawMembership as Record<string, unknown>;
+    if (Object.keys(membership).sort().join() !== 'end,ordinal,start'
+      || membership.ordinal !== membershipIndex
+      || !membership.start || !membership.end) throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage membership is invalid`);
+    let start: number;
+    let end: number;
+    try {
+      start = projectEndpointToOffset(family, membership.start as never);
+      end = projectEndpointToOffset(family, membership.end as never);
+    } catch {
+      throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage membership is not projectable`);
+    }
+    if (start >= end) throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage membership must be non-empty`);
+    memberships.push({ ordinal: membershipIndex, start: membership.start, end: membership.end });
+  }
+  let orphan: { savedQuote: string; lastRange: readonly [number, number] | null } | null = null;
+  if (value.orphan !== null) {
+    if (!value.orphan || typeof value.orphan !== 'object' || Array.isArray(value.orphan)) throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage orphan is invalid`);
+    const orphanValue = value.orphan as Record<string, unknown>;
+    if (Object.keys(orphanValue).sort().join() !== 'lastRange,savedQuote' || typeof orphanValue.savedQuote !== 'string'
+      || (orphanValue.lastRange !== null && (!Array.isArray(orphanValue.lastRange) || orphanValue.lastRange.length !== 2 || orphanValue.lastRange.some((entry) => typeof entry !== 'number')))) {
+      throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage orphan is invalid`);
+    }
+    orphan = { savedQuote: orphanValue.savedQuote, lastRange: orphanValue.lastRange as readonly [number, number] | null };
+  }
+  if (orphan && memberships.length > 0) throw new Error(`${name}.${handle.field}.operated v${data.version} annotation postimage cannot be orphaned and ranged`);
+  return {
+    id: value.id,
+    family: value.family,
+    fields,
+    protectedTargetIds: targets as string[],
+    memberships,
+    orphan,
+  };
 }
 
 function projectBlocklessAnnotationApplyRange({ name, handle, db, descriptor, data }: { name: string; handle: NativeEventHandle; db: Db; descriptor: FieldDescriptor; data: OperatedEnvelope }) {

@@ -268,7 +268,7 @@ function makeMountable({
     use: recordMount,
     // Diagnostic-only; read by describeMountTarget for cycle-error chains.
     _label: routerLabel,
-  } as Mountable;
+  } as unknown as Mountable;
 
   // The per-entity builder also exposes `r.resource()`: expand the five CRUD
   // verbs for THIS entity at THIS base. The per-verb route gate comes from the

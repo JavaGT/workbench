@@ -13,7 +13,6 @@ import {
 
 } from './annotated-text-continuous.mjs';
 
-
 import {
   REGION_AFFECTED_ANNOTATION_MAX,
   REGION_MEMBERSHIP_MAX,
@@ -536,7 +535,17 @@ export function reduceRegionPostimage({
 
 /** Lift a storage-loaded delete-history image into the region-closure shape. */
 export function regionImageFromStored(
-  image                                                                                                     ,
+  image
+
+
+
+
+
+
+
+
+
+   ,
   declaration                    ,
 )                        {
   return canonicalImage({

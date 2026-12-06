@@ -79,7 +79,7 @@
 
 
 
-function relationFrom(key        , entry               , parentEntity        , parentBranchId        , path                   , branchId        )                    {
+function relationFrom(_key        , entry               , parentEntity        , parentBranchId        , path                   , branchId        )                    {
   const nestedEntries = entry.nested?.entries ?? [];
   const nestedSelectEntry = nestedEntries.find((candidate) => candidate.kind === 'select');
   const children                      = [];

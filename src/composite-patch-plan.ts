@@ -79,7 +79,7 @@ interface PlanBranchLike {
   entries?: readonly PlanEntryLike[];
 }
 
-function relationFrom(key: string, entry: PlanEntryLike, parentEntity: string, parentBranchId: string, path: readonly string[], branchId: string): PatchPlanRelation {
+function relationFrom(_key: string, entry: PlanEntryLike, parentEntity: string, parentBranchId: string, path: readonly string[], branchId: string): PatchPlanRelation {
   const nestedEntries = entry.nested?.entries ?? [];
   const nestedSelectEntry = nestedEntries.find((candidate) => candidate.kind === 'select');
   const children: PatchPlanRelation[] = [];

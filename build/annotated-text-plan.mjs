@@ -64,6 +64,7 @@ function deepFreeze   (value   )    {
 
 
 
+
 /** Declared edited-word behavior per family (Decision 0025 policy 4). */
 
 
@@ -303,6 +304,80 @@ function copyRanges(ranges                   )                    {
   }));
 }
 
+function annotationsAfterDispositions(annotations              , emptied                     , updates                                                                  )               {
+  const deletedIds = new Set(emptied
+    .filter((entry) => entry.disposition.kind === 'deleted')
+    .map((entry) => entry.annotationId));
+  const orphanedById = new Map(emptied
+    .filter((entry) => entry.disposition.kind === 'orphaned')
+    .map((entry) => [entry.annotationId, entry.disposition]));
+  const updatedById = new Map(updates.map((entry) => [entry.annotationId, entry.fields]));
+  return annotations
+    .filter((annotation) => !deletedIds.has(annotation.id))
+    .map((annotation) => ({
+      ...annotation,
+      ...(updatedById.has(annotation.id) ? { fields: updatedById.get(annotation.id) } : {}),
+      ...(orphanedById.has(annotation.id) ? {
+        orphan: {
+          savedQuote: orphanedById.get(annotation.id) .savedQuote ?? '',
+          lastRange: orphanedById.get(annotation.id) .lastRange,
+        },
+      } : {}),
+    }));
+}
+
+function annotationPostimage({ annotations, ranges }                                                          )                            {
+  const ordinalByAnnotation = new Map                ();
+  // The companion id list is canonicalized by id. Keep the image list in the
+  // same order so projection can prove the two witnesses byte-for-byte,
+  // including when paste appends a freshly minted id after an older image.
+  return [...annotations].sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0).map((annotation) => {
+    const memberships = ranges
+      .filter((range) => range.annotationId === annotation.id)
+      .map((range) => {
+        const ordinal = ordinalByAnnotation.get(annotation.id) ?? 0;
+        ordinalByAnnotation.set(annotation.id, ordinal + 1);
+        return { ordinal, start: range.start, end: range.end };
+      });
+    return {
+      id: annotation.id,
+      family: annotation.family,
+      fields: { ...(annotation.fields ?? {}) },
+      protectedTargetIds: [...(annotation.protectedTargetIds ?? [])].sort(),
+      memberships,
+      empty: annotation.empty,
+      cardinality: annotation.cardinality ?? 'many',
+      orphan: annotation.orphan ?? null,
+    };
+  });
+}
+
+/**
+ * Text edits carry a complete annotation postimage marker.  Older operated
+ * events leave `result` null, so replay can distinguish those legacy events
+ * from the current planner output without treating an omitted range list as
+ * an instruction to erase every membership in the document.
+ */
+function textEditResult({ annotations, emptied, updates, from, to, ranges, postimageAnnotations: providedPostimageAnnotations }
+
+
+
+
+
+
+
+ )                          {
+  const postimageAnnotations = providedPostimageAnnotations ?? annotationsAfterDispositions(annotations, emptied, updates);
+  const postimage = annotationPostimage({ annotations: postimageAnnotations, ranges });
+  return {
+    kind: 'text-edit-postimage',
+    from,
+    to,
+    annotationIds: postimage.map((annotation) => annotation.id).sort(),
+    annotations: postimage,
+  };
+}
+
 /**
  * Plan a document-wide text insert/delete/replace. The edit names ABSOLUTE
  * offsets; the operation applies to the whole continuous family.
@@ -335,13 +410,7 @@ export function planTextOffsetEdit({ documentId, structureVersion, family, actor
     const updateFacts = overlapUpdateFacts({ adjustments, annotations, annotationFields, editOverlapByFamily, documentId });
     const emptied = adjustments.removeIds.map((annotationId) => overlapRemovalDisposition({ annotations, annotationId, family }));
     const removed = new Set(emptied.map((entry) => entry.annotationId));
-    const updatedById = new Map(updateFacts.map((fact) => [fact.annotationId, fact.fields]));
-    const nextAnnotations = annotations
-      .filter((annotation) => !removed.has(annotation.id))
-      .map((annotation) => ({
-        ...annotation,
-        ...(updatedById.has(annotation.id) ? { fields: updatedById.get(annotation.id) } : {}),
-      }));
+    const nextAnnotations = annotationsAfterDispositions(annotations, emptied, updateFacts);
     const nextRanges = ranges.filter((entry) => !removed.has(entry.annotationId));
     return unifiedPlan({
       id: documentId,
@@ -352,6 +421,7 @@ export function planTextOffsetEdit({ documentId, structureVersion, family, actor
       emptiedAnnotations: Object.freeze(emptied),
       annotationUpdates: Object.freeze(updateFacts),
       ranges: Object.freeze(copyRanges(nextRanges).map((entry) => deepFreeze(entry))),
+      result: textEditResult({ annotations, emptied, updates: updateFacts, postimageAnnotations: nextAnnotations, ranges: nextRanges, from: edit.at.offset, to: edit.at.offset }),
     });
   }
   if (edit.kind === 'text.delete' || edit.kind === 'text.replace') {
@@ -391,13 +461,7 @@ export function planTextOffsetEdit({ documentId, structureVersion, family, actor
       }
       const updateFacts = overlapUpdateFacts({ adjustments, annotations, annotationFields, editOverlapByFamily, documentId })
         .filter((fact) => !emptiedIds.has(fact.annotationId));
-      const updatedById = new Map(updateFacts.map((fact) => [fact.annotationId, fact.fields]));
-      const nextAnnotations = annotations
-        .filter((annotation) => !emptiedIds.has(annotation.id))
-        .map((annotation) => ({
-          ...annotation,
-          ...(updatedById.has(annotation.id) ? { fields: updatedById.get(annotation.id) } : {}),
-        }));
+      const nextAnnotations = annotationsAfterDispositions(annotations, emptied, updateFacts);
       return unifiedPlan({
         id: documentId,
         before: before(family, structureVersion),
@@ -407,6 +471,7 @@ export function planTextOffsetEdit({ documentId, structureVersion, family, actor
         ranges: Object.freeze(nextRanges.map((entry) => deepFreeze({ annotationId: entry.annotationId, start: entry.start, end: entry.end }))),
         emptiedAnnotations: Object.freeze(emptied),
         annotationUpdates: Object.freeze(updateFacts),
+        result: textEditResult({ annotations, emptied, updates: updateFacts, postimageAnnotations: nextAnnotations, ranges: nextRanges, from: edit.from.offset, to: edit.to.offset }),
       });
     }
     const operation = textOperationForOffsetEdit(family, { kind: 'text.delete', from: edit.from, to: edit.to }, actor, lamport);
@@ -422,13 +487,7 @@ export function planTextOffsetEdit({ documentId, structureVersion, family, actor
     }
     const updateFacts = overlapUpdateFacts({ adjustments, annotations, annotationFields, editOverlapByFamily, documentId })
       .filter((fact) => !emptiedIds.has(fact.annotationId));
-    const updatedById = new Map(updateFacts.map((fact) => [fact.annotationId, fact.fields]));
-    const nextAnnotations = annotations
-      .filter((annotation) => !emptiedIds.has(annotation.id))
-      .map((annotation) => ({
-        ...annotation,
-        ...(updatedById.has(annotation.id) ? { fields: updatedById.get(annotation.id) } : {}),
-      }));
+    const nextAnnotations = annotationsAfterDispositions(annotations, emptied, updateFacts);
     return unifiedPlan({
       id: documentId,
       before: before(family, structureVersion),
@@ -438,11 +497,82 @@ export function planTextOffsetEdit({ documentId, structureVersion, family, actor
       ranges: Object.freeze(nextRanges.map((entry) => deepFreeze({ annotationId: entry.annotationId, start: entry.start, end: entry.end }))),
       emptiedAnnotations: Object.freeze(emptied),
       annotationUpdates: Object.freeze(updateFacts),
+      result: textEditResult({ annotations, emptied, updates: updateFacts, postimageAnnotations: nextAnnotations, ranges: nextRanges, from: edit.from.offset, to: edit.to.offset }),
     });
   }
   const error = new Error(`unsupported edit kind: ${(edit       ).kind}`)                            ;
   error.code = 'position-invalid';
   throw error;
+}
+
+/**
+ * Plan an annotation-aware paste as one text event.  The copied annotation is
+ * deliberately supplied with a caller-minted fresh id by admission; this
+ * planner only anchors that new identity to the inserted scalars.  Existing
+ * overlap policy effects are inherited from the ordinary insert planner, so a
+ * paste cannot create a second text-edit authority.
+ */
+export function planAnnotationPaste({ documentId, structureVersion, family, actor, lamport, text, at, annotation, annotations = [], ranges = [], editOverlapByFamily = {}, annotationFields = new Map(), actorId }
+
+
+
+
+
+
+
+
+
+
+
+
+
+ )           {
+  const base = planTextOffsetEdit({
+    documentId,
+    structureVersion,
+    family,
+    actor,
+    lamport,
+    edit: { kind: 'text.insert', at, text },
+    annotations,
+    ranges,
+    editOverlapByFamily,
+    annotationFields,
+  });
+  const operation = base.operation                                              ;
+  const afterFamily = applyTextOperation(family, operation.operation);
+  const start = resolveOffsetToEndpoint(afterFamily, at.offset, afterFamily.checkpoint.frontier, 'right');
+  const end = resolveOffsetToEndpoint(afterFamily, at.offset + text.length, afterFamily.checkpoint.frontier, 'left');
+  const pastedRange                  = { annotationId: annotation.id, start, end };
+  const emptied = base.facts.emptiedAnnotations                       ;
+  const updates = base.facts.annotationUpdates                                                                    ;
+  const surviving = annotationsAfterDispositions(annotations, emptied, updates);
+  const postimageAnnotations = [...surviving, annotation];
+  const postimageRanges = [
+    ...(base.facts.ranges                     ),
+    pastedRange,
+  ];
+  return unifiedPlan({
+    id: base.id,
+    before: base.before,
+    after: base.after,
+    operation: base.operation,
+    family: base.facts.family,
+    annotation,
+    actorId,
+    selectedRange: { annotationId: annotation.id, start, end },
+    emptiedAnnotations: emptied,
+    annotationUpdates: updates,
+    ranges: Object.freeze(postimageRanges.map((entry) => deepFreeze({ annotationId: entry.annotationId, start: entry.start, end: entry.end }))),
+    result: {
+      kind: 'text-edit-postimage',
+      from: at.offset,
+      to: at.offset,
+      annotationIds: postimageAnnotations.map((candidate) => candidate.id).sort(),
+      annotations: annotationPostimage({ annotations: postimageAnnotations, ranges: postimageRanges }),
+      createdAnnotationId: annotation.id,
+    },
+  });
 }
 
 /** Plan a document-range annotation.apply: one contiguous range, no blocks. */

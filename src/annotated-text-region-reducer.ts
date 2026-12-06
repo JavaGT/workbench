@@ -5,14 +5,13 @@
 // requires the event's afterDigest to match before the first side-table write.
 
 import { canonicalEndpointJSON } from './annotated-text-delete-history-shared.ts';
-import type { StoredAnnotationImage, StoredMembershipEntry } from './annotated-text-delete-history.ts';
+import type { StoredMembershipEntry } from './annotated-text-delete-history.ts';
 import {
   materializeText,
   projectEndpointToOffset,
   resolveOffsetToEndpoint,
   type ContinuousTextFamily,
 } from './annotated-text-continuous.ts';
-import type { StructuralEndpoint } from './annotated-text-family.ts';
 import type { RegionEditDescriptor, RegionEditTransition } from './annotated-text-region-descriptor.ts';
 import {
   REGION_AFFECTED_ANNOTATION_MAX,
@@ -536,7 +535,17 @@ export function reduceRegionPostimage({
 
 /** Lift a storage-loaded delete-history image into the region-closure shape. */
 export function regionImageFromStored(
-  image: StoredAnnotationImage & { empty?: string; cardinality?: string; orphan?: RegionOrphanImage | null },
+  image: {
+    id: string;
+    family: string;
+    fields: Readonly<Record<string, unknown>>;
+    protectedTargetIds: readonly string[];
+    memberships: readonly StoredMembershipEntry[];
+    prerequisites: readonly Readonly<{ entity: string; id: string }>[];
+    empty?: string;
+    cardinality?: string;
+    orphan?: RegionOrphanImage | null;
+  },
   declaration?: RegionDeclaration,
 ): RegionAnnotationImage {
   return canonicalImage({

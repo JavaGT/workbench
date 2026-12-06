@@ -1,3 +1,0 @@
-$ node benchmark/annotated-text-composite-resync.mjs
-{"level":"info","channel":"system","at":"2026-08-24T23:15:32.624Z","msg":"workbench() constructed","ctx":{"db":true,"jobs":false,"migrations":0}}
-{"level":"info","channel":"system","at":"2026-08-24T23:15:32.640Z","msg":"application started"}

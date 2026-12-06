@@ -34,7 +34,7 @@ import {
   resolveOffsetToEndpoint,
 } from './annotated-text-continuous.ts';
 import type { ContinuousTextFamily } from './annotated-text-continuous.ts';
-import { rgaTraversal } from './annotated-text-family.ts';
+import { assertStructuralEndpoint, rgaTraversal } from './annotated-text-family.ts';
 import type { StructuralEndpoint } from './annotated-text-family.ts';
 import { membershipDigest } from './annotated-text-delete-history-shared.ts';
 export { membershipDigest } from './annotated-text-delete-history-shared.ts';
@@ -106,6 +106,18 @@ export type DeleteContribution = Readonly<{
   text: string;
   scalarCount: number;
   annotations: readonly AnnotationImage[];
+  /** Source edit window in the contribution's before-text basis. */
+  from?: number;
+  to?: number;
+  /** Present for a text.replace; the deleted contribution also carries the inserted run. */
+  inserted?: Readonly<{
+    kind: 'text.insert';
+    opId: OpId;
+    anchor: Anchor;
+    text: string;
+    scalarCount: number;
+    at?: number;
+  }>;
 }>;
 
 export type DeleteFact = Readonly<{
@@ -114,12 +126,20 @@ export type DeleteFact = Readonly<{
   documentId: string;
   declarationFingerprint: string;
   contribution: DeleteContribution;
+  /** Optional complete before/after annotation image for the atomic text edit. */
+  annotationTransition?: Readonly<{
+    before: readonly StoredAnnotationImage[];
+    after: readonly StoredAnnotationImage[];
+  }>;
 }>;
 
 /** Storage-side capture view of one annotation (loaded rows, parsed endpoints). */
 export interface StoredAnnotationImage {
   id: string;
   family: string;
+  /** Empty policy is supplied by the compiled declaration when capture runs. */
+  empty?: 'delete' | 'orphan';
+  cardinality?: 'many' | 'one';
   /** Canonical serialized field values keyed by declared field name. */
   fields: Record<string, unknown>;
   protectedTargetIds: readonly string[];
@@ -127,6 +147,10 @@ export interface StoredAnnotationImage {
   memberships: readonly StoredMembershipEntry[];
   /** Ref-field identities this image depends on (entity name + row id). */
   prerequisites: readonly AnnotationPrerequisite[];
+  /** Present when the annotation has no active range but follows orphan policy. */
+  orphan?: Readonly<{ savedQuote: string; lastRange: readonly [number, number] | null }> | null;
+  /** Absolute offsets in the image's text basis, used to re-anchor restored ranges. */
+  rangeOffsets?: readonly Readonly<{ ordinal: number; start: number; end: number }>[];
 }
 
 export interface StoredMembershipEntry {
@@ -330,13 +354,22 @@ function relativeRangeForWindow(family: ContinuousTextFamily, text: string, from
  *
  * Pure: reads the family and the provided images only; emits no operations.
  */
-export function captureDeleteContribution({ documentId, family, fromUtf16, toUtf16, annotations = [], declarations = [], limits }: {
+export function captureDeleteContribution({ documentId, family, fromUtf16, toUtf16, annotations = [], declarations = [], postDeleteMemberships, annotationTransition, inserted, limits }: {
   documentId: string;
   family: ContinuousTextFamily;
   fromUtf16: number;
   toUtf16: number;
   annotations?: readonly StoredAnnotationImage[];
   declarations?: Iterable<AnnotationDeclarationShape>;
+  /** Complete membership postimage after the forward operation, keyed by id. */
+  postDeleteMemberships?: ReadonlyMap<string, readonly StoredMembershipEntry[]>;
+  /** Complete annotation postimage used by atomic text/history projection. */
+  annotationTransition?: Readonly<{
+    before: readonly StoredAnnotationImage[];
+    after: readonly StoredAnnotationImage[];
+  }>;
+  /** Inserted half of a text.replace, when the same event also adds text. */
+  inserted?: DeleteContribution['inserted'];
   limits?: DeleteFactLimits;
 }): DeleteFact {
   if (typeof documentId !== 'string' || documentId.length === 0) fail('documentId must be a non-empty string');
@@ -379,7 +412,7 @@ export function captureDeleteContribution({ documentId, family, fromUtf16, toUtf
       fields: deepFreeze(canonicalFieldRecord(annotation.fields)),
       protectedTargetIds: Object.freeze([...annotation.protectedTargetIds].sort()),
       ranges: Object.freeze(affected),
-      expectedPostDelete: emptied ? null : membershipDigest(annotation.memberships),
+      expectedPostDelete: emptied ? null : membershipDigest(postDeleteMemberships?.get(annotation.id) ?? annotation.memberships),
       disposition: emptied ? 'deleted' : 'retained',
       prerequisites: Object.freeze([...annotation.prerequisites].sort((left, right) => {
         const leftKey = `${left.entity}\u0000${left.id}`;
@@ -403,6 +436,22 @@ export function captureDeleteContribution({ documentId, family, fromUtf16, toUtf
       text: deletedText,
       scalarCount: scalars,
       annotations: Object.freeze(images),
+      from: fromUtf16,
+      to: toUtf16,
+      ...(inserted === undefined ? {} : { inserted: deepFreeze({
+        kind: 'text.insert' as const,
+        opId: inserted.opId,
+        anchor: inserted.anchor,
+        text: inserted.text,
+        scalarCount: inserted.scalarCount,
+        ...(inserted.at === undefined ? {} : { at: inserted.at }),
+      }) }),
+    }),
+    ...(annotationTransition === undefined ? {} : {
+      annotationTransition: deepFreeze({
+        before: annotationTransition.before.map(canonicalStoredAnnotationImage),
+        after: annotationTransition.after.map(canonicalStoredAnnotationImage),
+      }),
     }),
   });
   assertDeleteFactLimits(fact, limits);
@@ -414,6 +463,31 @@ function assertDeleteFactLimits(fact: DeleteFact, limits?: DeleteFactLimits): vo
   const bytes = Buffer.byteLength(JSON.stringify(fact));
   if (bytes > resolved.maxBytes) fail(`delete fact is ${bytes} bytes, above the ${resolved.maxBytes} byte limit`);
   if (fact.contribution.annotations.length > resolved.maxAnnotationImages) fail('delete fact carries too many annotation images');
+}
+
+function canonicalStoredAnnotationImage(image: StoredAnnotationImage): StoredAnnotationImage {
+  return {
+    id: image.id,
+    family: image.family,
+    ...(image.empty === undefined ? {} : { empty: image.empty }),
+    ...(image.cardinality === undefined ? {} : { cardinality: image.cardinality }),
+    fields: deepFreeze(Object.fromEntries(Object.keys(image.fields).sort().map((name) => [name, image.fields[name]]))),
+    protectedTargetIds: Object.freeze([...image.protectedTargetIds].sort()),
+    memberships: Object.freeze([...image.memberships]
+      .sort((left, right) => left.ordinal - right.ordinal)
+      .map((membership) => deepFreeze({ ordinal: membership.ordinal, start: membership.start, end: membership.end }))),
+    prerequisites: Object.freeze([...image.prerequisites].sort((left, right) => {
+      const a = `${left.entity}\u0000${left.id}`;
+      const b = `${right.entity}\u0000${right.id}`;
+      return a < b ? -1 : a > b ? 1 : 0;
+    })),
+    orphan: image.orphan ?? null,
+    ...(image.rangeOffsets === undefined ? {} : {
+      rangeOffsets: Object.freeze([...image.rangeOffsets]
+        .sort((left, right) => left.ordinal - right.ordinal)
+        .map((range) => Object.freeze({ ordinal: range.ordinal, start: range.start, end: range.end }))),
+    }),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -481,6 +555,43 @@ function parsePrerequisites(value: unknown, where: string): AnnotationPrerequisi
   return prerequisites;
 }
 
+function parseInsertedContribution(value: unknown, where: string): NonNullable<DeleteContribution['inserted']> {
+  if (!isPlainObject(value)) fail(`${where} must be an object`);
+  const keys = ['kind', 'opId', 'anchor', 'text', 'scalarCount'];
+  if (Object.hasOwn(value, 'at')) keys.push('at');
+  if (!exactKeys(value, keys)) fail(`${where} has unknown or missing keys`);
+  if (value.kind !== 'text.insert') fail(`${where}.kind must be 'text.insert'`);
+  let opId: OpId;
+  try {
+    opId = assertOpId(value.opId);
+  } catch (error) {
+    throw new TypeError(`${where}.opId is invalid: ${(error as Error).message}`);
+  }
+  let anchor: Anchor;
+  try {
+    anchor = assertAnchor(value.anchor);
+  } catch (error) {
+    throw new TypeError(`${where}.anchor is invalid: ${(error as Error).message}`);
+  }
+  if (typeof value.text !== 'string' || value.text.length === 0) fail(`${where}.text must be a non-empty string`);
+  let text: string;
+  try {
+    text = assertWellFormedText(value.text);
+  } catch (error) {
+    throw new TypeError(`${where}.text is malformed: ${(error as Error).message}`);
+  }
+  if (value.scalarCount !== scalarCount(text)) fail(`${where}.scalarCount must equal the inserted text scalar length`);
+  if (Object.hasOwn(value, 'at') && !isSafeNonNegativeInt(value.at)) fail(`${where}.at must be a non-negative safe integer`);
+  return deepFreeze({
+    kind: 'text.insert',
+    opId,
+    anchor,
+    text,
+    scalarCount: value.scalarCount as number,
+    ...(Object.hasOwn(value, 'at') ? { at: value.at as number } : {}),
+  });
+}
+
 function parseAnnotationImage(value: unknown, scalarCountLimit: number, where: string, seenIds: Set<string>): AnnotationImage {
   if (!isPlainObject(value) || !exactKeys(value, ['id', 'family', 'fields', 'protectedTargetIds', 'ranges', 'expectedPostDelete', 'disposition', 'prerequisites'])) {
     fail(`${where} must carry exactly { id, family, fields, protectedTargetIds, ranges, expectedPostDelete, disposition, prerequisites }`);
@@ -544,19 +655,28 @@ function jsonSerializable(value: unknown, where: string): void {
  * declaration is available (`annotated-text-storage.ts`).
  */
 export function parseDeleteFact(raw: unknown, limits?: DeleteFactLimits): DeleteFact {
-  if (!isPlainObject(raw) || !exactKeys(raw, ['version', 'kind', 'documentId', 'declarationFingerprint', 'contribution'])) {
-    fail('fact must carry exactly { version, kind, documentId, declarationFingerprint, contribution }');
-  }
+  if (!isPlainObject(raw)) fail('fact must be an object');
   const record = raw as Record<string, unknown>;
+  const baseKeys = ['version', 'kind', 'documentId', 'declarationFingerprint', 'contribution'];
+  const expectedKeys = record.annotationTransition === undefined ? baseKeys : [...baseKeys, 'annotationTransition'];
+  if (!exactKeys(record, expectedKeys)) {
+    fail('fact must carry exactly { version, kind, documentId, declarationFingerprint, contribution } with optional annotationTransition');
+  }
   if (record.version !== DELETE_FACT_VERSION) fail(`fact version must be ${DELETE_FACT_VERSION}`);
   if (record.kind !== DELETE_FACT_KIND) fail(`fact kind must be '${DELETE_FACT_KIND}'`);
   if (typeof record.documentId !== 'string' || record.documentId.length === 0) fail('documentId must be a non-empty string');
   if (typeof record.declarationFingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(record.declarationFingerprint)) fail('declarationFingerprint must be a SHA-256 digest');
   const contributionRaw = record.contribution;
-  if (!isPlainObject(contributionRaw) || !exactKeys(contributionRaw, ['kind', 'deletedSpans', 'gapAnchor', 'text', 'scalarCount', 'annotations'])) {
-    fail('contribution must carry exactly { kind, deletedSpans, gapAnchor, text, scalarCount, annotations }');
+  if (!isPlainObject(contributionRaw)) {
+    fail('contribution must be an object');
   }
   const contribution = contributionRaw as Record<string, unknown>;
+  const contributionKeys = ['kind', 'deletedSpans', 'gapAnchor', 'text', 'scalarCount', 'annotations'];
+  if (Object.hasOwn(contribution, 'from') || Object.hasOwn(contribution, 'to')) contributionKeys.push('from', 'to');
+  if (Object.hasOwn(contribution, 'inserted')) contributionKeys.push('inserted');
+  if (!exactKeys(contribution, contributionKeys)) {
+    fail('contribution must carry exactly { kind, deletedSpans, gapAnchor, text, scalarCount, annotations } with optional from/to and inserted');
+  }
   if (contribution.kind !== 'text.delete') fail("contribution kind must be 'text.delete'");
   if (!Array.isArray(contribution.deletedSpans) || contribution.deletedSpans.length === 0) fail('deletedSpans must be a non-empty array');
   const spans: ScalarSpan[] = [];
@@ -593,6 +713,24 @@ export function parseDeleteFact(raw: unknown, limits?: DeleteFactLimits): Delete
   const images = contribution.annotations.map((entry, index) => parseAnnotationImage(entry, scalars, `annotations[${index}]`, seenIds));
   if (images.some((image, index) => index > 0 && images[index - 1].id >= image.id)) fail('annotations must be canonically ordered by id');
 
+  let from: number | undefined;
+  let to: number | undefined;
+  if (Object.hasOwn(contribution, 'from') || Object.hasOwn(contribution, 'to')) {
+    if (!isSafeNonNegativeInt(contribution.from) || !isSafeNonNegativeInt(contribution.to)
+      || (contribution.to as number) <= (contribution.from as number)) {
+      fail('from/to must be a forward non-empty offset window');
+    }
+    from = contribution.from as number;
+    to = contribution.to as number;
+  }
+
+  const inserted = contribution.inserted === undefined
+    ? undefined
+    : parseInsertedContribution(contribution.inserted, 'contribution.inserted');
+
+  const annotationTransition = record.annotationTransition === undefined
+    ? undefined
+    : parseAnnotationTransition(record.annotationTransition);
   const fact: DeleteFact = deepFreeze({
     version: DELETE_FACT_VERSION,
     kind: DELETE_FACT_KIND,
@@ -605,10 +743,118 @@ export function parseDeleteFact(raw: unknown, limits?: DeleteFactLimits): Delete
       text,
       scalarCount: scalars,
       annotations: Object.freeze(images),
+      ...(from === undefined ? {} : { from, to }),
+      ...(inserted === undefined ? {} : { inserted }),
     }),
+    ...(annotationTransition === undefined ? {} : { annotationTransition }),
   });
   assertDeleteFactLimits(fact, limits);
   return fact;
+}
+
+export function parseAnnotationTransition(value: unknown): Readonly<{
+  before: readonly StoredAnnotationImage[];
+  after: readonly StoredAnnotationImage[];
+}> {
+  if (!isPlainObject(value) || !exactKeys(value, ['after', 'before'])
+    || !Array.isArray(value.before) || !Array.isArray(value.after)) {
+    fail('annotationTransition must carry exactly { before, after } arrays');
+  }
+  const parseSide = (side: unknown[], where: string): StoredAnnotationImage[] => {
+    const ids = new Set<string>();
+    const images = side.map((entry, index) => parseStoredAnnotationImage(entry, `${where}[${index}]`, ids));
+    if (images.some((image, index) => index > 0 && images[index - 1].id >= image.id)) {
+      fail(`${where} must be canonically ordered by id`);
+    }
+    return images;
+  };
+  return deepFreeze({
+    before: Object.freeze(parseSide(value.before, 'annotationTransition.before')),
+    after: Object.freeze(parseSide(value.after, 'annotationTransition.after')),
+  });
+}
+
+function parseStoredAnnotationImage(value: unknown, where: string, seenIds: Set<string>): StoredAnnotationImage {
+  if (!isPlainObject(value)) {
+    fail(`${where} must carry a complete annotation image`);
+  }
+  const imageKeys = ['cardinality', 'empty', 'family', 'fields', 'id', 'memberships', 'orphan', 'prerequisites', 'protectedTargetIds'];
+  if (Object.hasOwn(value, 'rangeOffsets')) imageKeys.push('rangeOffsets');
+  if (!exactKeys(value, imageKeys)) {
+    fail(`${where} must carry a complete annotation image`);
+  }
+  const record = value as Record<string, unknown>;
+  if (typeof record.id !== 'string' || record.id.length === 0 || seenIds.has(record.id)) fail(`${where}.id must be unique and non-empty`);
+  seenIds.add(record.id);
+  if (typeof record.family !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(record.family)) fail(`${where}.family must be an identifier`);
+  if (record.empty !== 'delete' && record.empty !== 'orphan') fail(`${where}.empty must be delete or orphan`);
+  if (record.cardinality !== 'many' && record.cardinality !== 'one') fail(`${where}.cardinality must be many or one`);
+  if (!isPlainObject(record.fields)) fail(`${where}.fields must be an object`);
+  for (const field of Object.values(record.fields)) jsonSerializable(field, `${where}.fields`);
+  if (!Array.isArray(record.protectedTargetIds)) fail(`${where}.protectedTargetIds must be an array`);
+  const targets = record.protectedTargetIds as unknown[];
+  if (targets.some((target, index) => {
+    const previous = index > 0 ? targets[index - 1] : undefined;
+    return typeof target !== 'string' || target.length === 0
+      || (index > 0 && (typeof previous !== 'string' || previous >= target));
+  })) {
+    fail(`${where}.protectedTargetIds must be sorted and unique`);
+  }
+  if (!Array.isArray(record.memberships)) fail(`${where}.memberships must be an array`);
+  const memberships: StoredMembershipEntry[] = [];
+  for (const [index, rawMembership] of record.memberships.entries()) {
+    if (!isPlainObject(rawMembership) || !exactKeys(rawMembership, ['end', 'ordinal', 'start'])
+      || rawMembership.ordinal !== index) fail(`${where}.memberships must have dense ordinals`);
+    try {
+      memberships.push({
+        ordinal: index,
+        start: assertStructuralEndpoint(rawMembership.start),
+        end: assertStructuralEndpoint(rawMembership.end),
+      });
+    } catch (error) {
+      fail(`${where}.memberships[${index}] is invalid: ${(error as Error).message}`);
+    }
+  }
+  if (record.orphan !== null) {
+    if (!isPlainObject(record.orphan) || !exactKeys(record.orphan, ['lastRange', 'savedQuote']) || typeof record.orphan.savedQuote !== 'string') {
+      fail(`${where}.orphan is invalid`);
+    }
+    const lastRange = record.orphan.lastRange;
+    if (lastRange !== null && (!Array.isArray(lastRange) || lastRange.length !== 2 || lastRange.some((entry) => typeof entry !== 'number' || !Number.isSafeInteger(entry)))) {
+      fail(`${where}.orphan.lastRange is invalid`);
+    }
+    if (memberships.length > 0) fail(`${where} cannot carry memberships and orphan state`);
+  }
+  let rangeOffsets: ReadonlyArray<{ ordinal: number; start: number; end: number }> | undefined;
+  if (Object.hasOwn(record, 'rangeOffsets')) {
+    if (!Array.isArray(record.rangeOffsets)) fail(`${where}.rangeOffsets must be an array`);
+    rangeOffsets = (record.rangeOffsets as unknown[]).map((raw, index) => {
+      if (!isPlainObject(raw) || !exactKeys(raw, ['end', 'ordinal', 'start'])
+        || raw.ordinal !== index
+        || !isSafeNonNegativeInt(raw.start) || !isSafeNonNegativeInt(raw.end)
+        || (raw.end as number) <= (raw.start as number)) {
+        fail(`${where}.rangeOffsets must contain dense forward ranges`);
+      }
+      return Object.freeze({ ordinal: index, start: raw.start as number, end: raw.end as number });
+    });
+    if (rangeOffsets.length !== memberships.length) fail(`${where}.rangeOffsets must match membership count`);
+  }
+  const prerequisites = parsePrerequisites(record.prerequisites, `${where}.prerequisites`);
+  return canonicalStoredAnnotationImage({
+    id: record.id,
+    family: record.family,
+    empty: record.empty,
+    cardinality: record.cardinality,
+    fields: record.fields,
+    protectedTargetIds: targets as string[],
+    memberships,
+    prerequisites,
+    orphan: record.orphan === null ? null : {
+      savedQuote: (record.orphan as Record<string, unknown>).savedQuote as string,
+      lastRange: (record.orphan as Record<string, unknown>).lastRange as readonly [number, number] | null,
+    },
+    ...(rangeOffsets === undefined ? {} : { rangeOffsets }),
+  });
 }
 
 /** Canonical serialized bytes of a validated delete fact. */

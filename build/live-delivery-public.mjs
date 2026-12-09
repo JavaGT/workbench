@@ -203,8 +203,8 @@ function jsonSnapshot(value         , path = 'snapshot', ancestors = new Set    
 // lifecycle wiring retains the committed consumer, the shared core (which the
 // WebSocket transport presents over the same authority), and shutdown.
 export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, snapshots, principalSnapshots, principalSnapshotAuthorize, schema, log = null, maxCatchupEvents = DEFAULT_MAX_CATCHUP_EVENTS, maxCatchupBytes = DEFAULT_MAX_CATCHUP_BYTES, includeActionId = true }                          )                                                                                                                                                                                                   {
-  if (!Number.isSafeInteger(maxCatchupEvents) || maxCatchupEvents < 1) throw new TypeError('maxCatchupEvents must be a positive safe integer');
-  if (!Number.isSafeInteger(maxCatchupBytes) || maxCatchupBytes < 1) throw new TypeError('maxCatchupBytes must be a positive safe integer');
+  if (!Number.isSafeInteger(maxCatchupEvents) || maxCatchupEvents < 1 || maxCatchupEvents >= Number.MAX_SAFE_INTEGER) throw new TypeError('maxCatchupEvents must be a positive safe integer');
+  if (!Number.isSafeInteger(maxCatchupBytes) || maxCatchupBytes < 1 || maxCatchupBytes >= Number.MAX_SAFE_INTEGER) throw new TypeError('maxCatchupBytes must be a positive safe integer');
   const resolveEntity = typeof entities === 'function' ? entities : (name        ) => entities.get(name);
   const composites = compileSnapshots(snapshots, resolveEntity, db         )                                ;
   // Composite patch plans derive from the SAME compiled declarations (#122):
@@ -626,7 +626,7 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
         }
         return result.kind === 'revoked' ? result : { ...result, cursor: Object.freeze({ anchor: result.cursor          , aggregate: cursor.aggregate }) };
       } // Never materialize unbounded history just to discover it cannot fit a frame; a fresh snapshot is the recovery.
-      if (core.exceedsCatchupBudget(input.scope, input.after         )) {
+      if (core.exceedsCatchupBudget(input.scope, typeof input.after === 'object' ? input.after?.anchor ?? 0 : input.after ?? 0)) {
         return this.bootstrap({ principal: input.principal, scope: input.scope });
       }
       return core.catchup(input                                                                                          )                                           ;

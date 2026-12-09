@@ -21,10 +21,10 @@ import { readableFieldNames } from './field-admission.ts';
 import { handleBlobReadRoute } from './http-routes-blobs.ts';
 import { type FrameworkApp, type FrameworkRequest, type ScopeAccess, reject, routeAuthorization } from './http-routes-shared.ts';
 
-// Bounded replay (#332) for the events-since routes: runs only after authorization + retention; a pre-decode budget (positive-safe-integer app settings, else defaults) reads budget+1 rows — over budget answers stale/snapshot-required (null).
+// Bounded replay (#332) for the events-since routes: runs only after authorization + retention; a pre-decode budget (positive safe integers strictly below MAX_SAFE_INTEGER from app settings — set by attachLiveDelivery — else defaults) reads budget+1 rows — over budget answers stale/snapshot-required (null).
 function boundedSinceRows(app: FrameworkApp, res: HttpResponseLike, scope: string, cursor: number) {
   const db = app.db! as unknown as DbHandle;
-  const pick = (v: unknown, d: number) => (Number.isSafeInteger(v) && (v as number) >= 1 ? (v as number) : d);
+  const pick = (v: unknown, d: number) => (Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) < Number.MAX_SAFE_INTEGER ? (v as number) : d);
   const maxEvents = pick((app as { maxCatchupEvents?: unknown }).maxCatchupEvents, DEFAULT_MAX_CATCHUP_EVENTS);
   const maxBytes = pick((app as { maxCatchupBytes?: unknown }).maxCatchupBytes, DEFAULT_MAX_CATCHUP_BYTES);
   const owed = historyBudget(db, scope, cursor);

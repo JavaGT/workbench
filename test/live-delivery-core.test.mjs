@@ -1995,3 +1995,71 @@ test('(29) composite catchup over the budget falls back to a snapshot', async ()
   assert.equal(result.cursor.anchor, 3, 'the snapshot pairs with the committed head');
   assert.equal(result.snapshot.name, 'One');
 });
+
+test('(30) historyBudget storedBytes counts UTF-8 bytes, not characters (#332)', () => {
+  const db = makeDb();
+  insertRow(db, 'n1', 'hello');
+  const data = { title: '😀'.repeat(20) };
+  appendEvent(db, 'Note:n1', 1, 'Note.updated', data);
+  const json = JSON.stringify(data);
+  assert.ok(Buffer.byteLength(json, 'utf8') > json.length, 'astral payload: UTF-8 bytes exceed UTF-16 units');
+  assert.deepEqual(historyBudget(db, 'Note:n1', 0), { count: 1, storedBytes: Buffer.byteLength(json, 'utf8') });
+  db.close();
+});
+
+test('(31) astral payload crosses a byte budget its character count passes (#332)', async () => {
+  const db = makeDb();
+  insertRow(db, 'n1', 'hello');
+  const data = { title: '😀'.repeat(20) };
+  appendEvent(db, 'Note:n1', 1, 'Note.updated', data);
+  const charBudget = JSON.stringify(data).length + 10;
+  assert.ok(Buffer.byteLength(JSON.stringify(data), 'utf8') > charBudget, 'budget sits between char count and byte count');
+  const core = createLiveDeliveryCore({
+    db,
+    entities: new Map([['Note', makeEntityRecord('Note')]]),
+    mayVerb: alwaysAllow,
+    projectRecipient: simpleProjector,
+    maxCatchupEvents: 1000,
+    maxCatchupBytes: charBudget,
+  });
+  assert.equal(core.exceedsCatchupBudget('Note:n1', 0), true, 'byte-accurate storedBytes exceeds a budget the character count would pass');
+  core.close();
+  db.close();
+});
+
+test('(32) plain catchup without after snapshots over budget (pre-check normalizes after ?? 0) (#332)', async () => {
+  const db = makeDb();
+  insertRow(db, 'n1', 'hello');
+  for (let seq = 1; seq <= 3; seq += 1) appendEvent(db, 'Note:n1', seq, 'Note.updated', { title: `t${seq}` });
+
+  const over = createLiveDelivery({
+    db, entities: new Map([['Note', makeEntityRecord('Note')]]), mayVerb: alwaysAllow, maxCatchupEvents: 2,
+  });
+  const result = await over.catchup({ principal: { type: 'user', id: 'u1' }, scope: 'Note:n1' });
+  assert.equal(result.kind, 'snapshot', 'after undefined normalizes to 0, so the pre-decode budget fires');
+  assert.equal(result.cursor, 3, 'the snapshot pairs with the committed head');
+
+  const under = createLiveDelivery({
+    db, entities: new Map([['Note', makeEntityRecord('Note')]]), mayVerb: alwaysAllow, maxCatchupEvents: 1000,
+  });
+  const ok = await under.catchup({ principal: { type: 'user', id: 'u1' }, scope: 'Note:n1' });
+  assert.equal(ok.kind, 'catchup', 'under budget, an omitted after still catches up from 0');
+  assert.equal(ok.cursor, 3);
+  assert.ok(ok.envelopes.length > 0);
+  db.close();
+});
+
+test('(33) catch-up budgets at MAX_SAFE_INTEGER are rejected — budget+1 would overflow (#332)', () => {
+  const db = makeDb();
+  const coreBase = {
+    db, entities: new Map([['Note', makeEntityRecord('Note')]]), mayVerb: alwaysAllow, projectRecipient: simpleProjector,
+  };
+  assert.throws(() => createLiveDeliveryCore({ ...coreBase, maxCatchupEvents: Number.MAX_SAFE_INTEGER }), /positive safe integer/);
+  assert.throws(() => createLiveDeliveryCore({ ...coreBase, maxCatchupBytes: Number.MAX_SAFE_INTEGER }), /positive safe integer/);
+  assert.throws(() => createLiveDelivery({
+    db, entities: new Map([['Note', makeEntityRecord('Note')]]), mayVerb: alwaysAllow, maxCatchupBytes: Number.MAX_SAFE_INTEGER,
+  }), /positive safe integer/);
+  const ok = createLiveDeliveryCore({ ...coreBase, maxCatchupEvents: Number.MAX_SAFE_INTEGER - 1, maxCatchupBytes: Number.MAX_SAFE_INTEGER - 1 });
+  ok.close();
+  db.close();
+});

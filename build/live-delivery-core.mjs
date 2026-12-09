@@ -181,8 +181,8 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
   if (!entities) throw new Error('live-delivery-core: entities is required');
   if (!mayVerb) throw new Error('live-delivery-core: mayVerb is required');
   if (typeof projectRecipient !== 'function') throw new Error('live-delivery-core: projectRecipient must be a function');
-  if (!Number.isSafeInteger(maxCatchupEvents) || maxCatchupEvents < 1) throw new TypeError('maxCatchupEvents must be a positive safe integer');
-  if (!Number.isSafeInteger(maxCatchupBytes) || maxCatchupBytes < 1) throw new TypeError('maxCatchupBytes must be a positive safe integer');
+  if (!Number.isSafeInteger(maxCatchupEvents) || maxCatchupEvents < 1 || maxCatchupEvents >= Number.MAX_SAFE_INTEGER) throw new TypeError('maxCatchupEvents must be a positive safe integer');
+  if (!Number.isSafeInteger(maxCatchupBytes) || maxCatchupBytes < 1 || maxCatchupBytes >= Number.MAX_SAFE_INTEGER) throw new TypeError('maxCatchupBytes must be a positive safe integer');
 
   const resolveEntity = typeof entities === 'function' ? entities : (name        ) => entities.get(name);
   const subs = new Map                 ();
@@ -418,10 +418,10 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
   }
 
   function exceedsCatchupLimit(scope        , after        , limit        )          {
-    const row = db.prepare('SELECT COUNT(*) AS count FROM _Log WHERE scope = :scope AND seq > :after').get({ scope, after });
-    return Number(row?.count ?? 0) > limit;
+    return Number(db.prepare('SELECT COUNT(*) AS count FROM _Log WHERE scope = :scope AND seq > :after').get({ scope, after })?.count ?? 0) > limit;
   }
 
+  // Bounds stored history materialization only; projected envelope expansion (full current row per lifecycle envelope) is NOT bounded here — the transport 1 MiB check remains the heap backstop; projected-byte accounting is follow-up (#332 P1-2).
   function exceedsCatchupBudget(scope        , after        )          { const b = historyBudget(db         , scope, after); return b.count > maxCatchupEvents || b.storedBytes > maxCatchupBytes; }
 
   // ---- Wake-burst shared reauthorization row ---------------------------------

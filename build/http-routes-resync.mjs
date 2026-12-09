@@ -21,10 +21,10 @@ import { readableFieldNames } from './field-admission.mjs';
 import { handleBlobReadRoute } from './http-routes-blobs.mjs';
 import {                                                             reject, routeAuthorization } from './http-routes-shared.mjs';
 
-// Bounded replay (#332) for the events-since routes: runs only after authorization + retention; a pre-decode budget (positive-safe-integer app settings, else defaults) reads budget+1 rows — over budget answers stale/snapshot-required (null).
+// Bounded replay (#332) for the events-since routes: runs only after authorization + retention; a pre-decode budget (positive safe integers strictly below MAX_SAFE_INTEGER from app settings — set by attachLiveDelivery — else defaults) reads budget+1 rows — over budget answers stale/snapshot-required (null).
 function boundedSinceRows(app              , res                  , scope        , cursor        ) {
   const db = app.db                        ;
-  const pick = (v         , d        ) => (Number.isSafeInteger(v) && (v          ) >= 1 ? (v          ) : d);
+  const pick = (v         , d        ) => (Number.isSafeInteger(v) && (v          ) >= 1 && (v          ) < Number.MAX_SAFE_INTEGER ? (v          ) : d);
   const maxEvents = pick((app                                  ).maxCatchupEvents, DEFAULT_MAX_CATCHUP_EVENTS);
   const maxBytes = pick((app                                 ).maxCatchupBytes, DEFAULT_MAX_CATCHUP_BYTES);
   const owed = historyBudget(db, scope, cursor);

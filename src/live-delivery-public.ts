@@ -193,7 +193,7 @@ export interface OwnedLiveDeliveryOptions {
   schema?: unknown;
   log?: FrameworkLog | null;
   maxCatchupEvents?: number;
-  // Stored-bytes arm (#332, SUM(LENGTH(eventData)) proxy, default 8 MiB).
+  // Stored-bytes arm (#332, byte-accurate SUM(LENGTH(CAST(eventData AS BLOB))), default 8 MiB).
   maxCatchupBytes?: number;
   includeActionId?: boolean;
 }
@@ -203,8 +203,8 @@ export interface OwnedLiveDeliveryOptions {
 // lifecycle wiring retains the committed consumer, the shared core (which the
 // WebSocket transport presents over the same authority), and shutdown.
 export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, snapshots, principalSnapshots, principalSnapshotAuthorize, schema, log = null, maxCatchupEvents = DEFAULT_MAX_CATCHUP_EVENTS, maxCatchupBytes = DEFAULT_MAX_CATCHUP_BYTES, includeActionId = true }: OwnedLiveDeliveryOptions): { delivery: OwnedLiveDelivery; consumer: (events: readonly LiveCommittedEvent[]) => Promise<void>; close: () => void; core: LiveDeliveryCore; patchPlans: ReadonlyMap<string, AnchorPatchPlan> } {
-  if (!Number.isSafeInteger(maxCatchupEvents) || maxCatchupEvents < 1) throw new TypeError('maxCatchupEvents must be a positive safe integer');
-  if (!Number.isSafeInteger(maxCatchupBytes) || maxCatchupBytes < 1) throw new TypeError('maxCatchupBytes must be a positive safe integer');
+  if (!Number.isSafeInteger(maxCatchupEvents) || maxCatchupEvents < 1 || maxCatchupEvents >= Number.MAX_SAFE_INTEGER) throw new TypeError('maxCatchupEvents must be a positive safe integer');
+  if (!Number.isSafeInteger(maxCatchupBytes) || maxCatchupBytes < 1 || maxCatchupBytes >= Number.MAX_SAFE_INTEGER) throw new TypeError('maxCatchupBytes must be a positive safe integer');
   const resolveEntity = typeof entities === 'function' ? entities : (name: string) => entities.get(name);
   const composites = compileSnapshots(snapshots, resolveEntity, db as never) as unknown as CompiledSnapshots;
   // Composite patch plans derive from the SAME compiled declarations (#122):
@@ -626,7 +626,7 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
         }
         return result.kind === 'revoked' ? result : { ...result, cursor: Object.freeze({ anchor: result.cursor as number, aggregate: cursor.aggregate }) };
       } // Never materialize unbounded history just to discover it cannot fit a frame; a fresh snapshot is the recovery.
-      if (core.exceedsCatchupBudget(input.scope, input.after as never)) {
+      if (core.exceedsCatchupBudget(input.scope, typeof input.after === 'object' ? input.after?.anchor ?? 0 : input.after ?? 0)) {
         return this.bootstrap({ principal: input.principal, scope: input.scope });
       }
       return core.catchup(input as unknown as { principal: Principal; scope: string; after?: number; document?: unknown }) as unknown as Promise<PublicCatchupResult>;

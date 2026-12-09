@@ -415,3 +415,46 @@ test('unauthorized over-budget events-since is denied, never a stale oracle (#33
     assert.notEqual(body.resync, 'stale', 'authorization precedes any stale response — no budget oracle');
   }
 });
+
+test('attachLiveDelivery budgets tighten both the live core and events-since (#332)', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  const app = workbench({ db });
+  app.mount('/notes', ownedNote());
+  await app.ddl();
+  const principalOf = () => ({ type: 'user', id: 'u1', attributes: {} });
+  app.attachLiveDelivery({ principalOf, maxCatchupEvents: 2, maxCatchupBytes: 64 });
+  assert.equal(app.maxCatchupEvents, 2, 'attach stores the effective event budget on the app');
+  assert.equal(app.maxCatchupBytes, 64, 'attach stores the effective byte budget on the app');
+  app.listen(0, { principalOf });
+  await app.ready;
+  t.after(() => { app.httpServer.close(); db.close(); });
+  const base = `http://127.0.0.1:${app.httpServer.address().port}`;
+
+  app.entities.get('Note').insert({ id: 'n1', body: 'hello', owner: 'u1' });
+  for (let seq = 1; seq <= 3; seq += 1) seedLogEvent(db, 'Note:n1', seq, 'Note.updated', { id: 'n1', body: 'x'.repeat(400) });
+  db.prepare("INSERT INTO _Cursor (scope, lastSeq) VALUES ('Note:n1', 3) ON CONFLICT(scope) DO UPDATE SET lastSeq = 3").run();
+
+  // Route side: no app.maxCatchup* poking — attach wiring alone bounds replay.
+  assertStale(await json(await fetch(`${base}/events-since/Note/n1?cursor=0`)));
+  // Byte arm alone: one owed event is under the count budget (1 <= 2) but over 64 stored bytes.
+  assertStale(await json(await fetch(`${base}/events-since/Note/n1?cursor=2`)));
+  const atHead = await json(await fetch(`${base}/events-since/Note/n1?cursor=3`));
+  assert.deepEqual(atHead.events, [], 'nothing owed at the head still serves normally');
+
+  // Core side: the same attach config bounds the transport-neutral delivery.
+  const principal = { type: 'user', id: 'u1', attributes: {} };
+  const overBudget = await app.delivery.test.catchup({ principal, scope: 'Note:n1', after: 2 });
+  assert.equal(overBudget.kind, 'snapshot', 'one ~440-byte event over the 64-byte budget snapshots in the core too');
+  assert.equal(overBudget.cursor, 3);
+});
+
+test('events-since budget override at MAX_SAFE_INTEGER fails closed to defaults (#332)', async (t) => {
+  const { app, db, base } = await harness(t);
+  app.entities.get('Note').insert({ id: 'n1', body: 'hello', owner: 'u1' });
+  for (let seq = 1; seq <= 3; seq += 1) seedLogEvent(db, 'Note:n1', seq, 'Note.updated', { id: 'n1', body: `v${seq}` });
+  app.maxCatchupEvents = Number.MAX_SAFE_INTEGER;
+  app.maxCatchupBytes = Number.MAX_SAFE_INTEGER;
+
+  const ok = await json(await fetch(`${base}/events-since/Note/n1?cursor=0`));
+  assert.equal(ok.events.length, 3, 'MAX_SAFE_INTEGER override falls back to defaults instead of overflowing budget+1');
+});

@@ -339,7 +339,7 @@ export function readSince(db: DbHandle, scope: string, cursor: number): LogEvent
   return rows.map((r) => ({ ...r, data: decodeLogRowData(r as unknown as LogRowLike) }) as LogEvent);
 }
 
-// Catch-up budgets (#332): a replay past either limit answers with snapshot/resync, never decoded/projected; `storedBytes` is the SUM(LENGTH(eventData)) proxy.
+// Catch-up budgets (#332): a replay past either limit answers with snapshot/resync, never decoded/projected; `storedBytes` is the byte-accurate SUM(LENGTH(CAST(eventData AS BLOB))) (UTF-8 bytes, not characters).
 export const DEFAULT_MAX_CATCHUP_EVENTS = 1000;
 export const DEFAULT_MAX_CATCHUP_BYTES = 8 * 1024 * 1024;
 
@@ -350,9 +350,9 @@ export function readSincePage(db: DbHandle, scope: string, cursor: number, limit
   return rows.map((r) => ({ ...r, data: decodeLogRowData(r as unknown as LogRowLike) }) as LogEvent);
 }
 
-// historyBudget — replay size owed after cursor (COUNT + SUM(LENGTH(eventData))), computed without decoding any row.
+// historyBudget — replay size owed after cursor (COUNT + byte-accurate SUM(LENGTH(CAST(eventData AS BLOB)))), computed without decoding any row.
 export function historyBudget(db: DbHandle, scope: string, cursor: number): { count: number; storedBytes: number } {
-  const row = prepareCached(db, 'SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(eventData)), 0) AS storedBytes FROM _Log WHERE scope = :scope AND seq > :cursor').get({ scope, cursor });
+  const row = prepareCached(db, 'SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(CAST(eventData AS BLOB))), 0) AS storedBytes FROM _Log WHERE scope = :scope AND seq > :cursor').get({ scope, cursor });
   return { count: Number(row?.count ?? 0), storedBytes: Number(row?.storedBytes ?? 0) };
 }
 

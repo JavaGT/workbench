@@ -167,7 +167,7 @@
   <script type="module">
     import { bindAnnotatedTextEditor, createAnnotatedTextHttpSession } from '/workbench.mjs';
     import { DocClient } from '/client-handle.mjs';
-    import { awaitSettlement, createCommentPanel } from '/comment-panel.mjs';
+    import { awaitSettlement, createCommentPanel, needsCommentThreadRefresh } from '/comment-panel.mjs';
     import { CODEBOOK_COLORS, createCodebookPanel } from '/codebook-panel.mjs';
 
     const $ = (id) => document.getElementById(id);
@@ -185,6 +185,11 @@
     let editorBinding = null;
     let unsubscribe = null;
     let commentThreads = [];
+    // The comment-id set the last live-render thread check ran against, plus
+    // the in-flight thread refresh started from that render path (#259). A
+    // refresh re-renders through renderSession, so the key stops it looping.
+    let commentIdsKey = '';
+    let commentThreadRefreshInFlight = null;
     let openChain = Promise.resolve();
     const openingIds = new Set();
     // A click to create or select a document wins over the asynchronous startup
@@ -395,6 +400,7 @@
       editorBinding = null;
       session = null;
       commentThreads = [];
+      commentIdsKey = '';
       panel.renderAnnotations(null);
       panel.renderCodes(null, { codebook });
       $('live-state').querySelector('pre').textContent = 'null';
@@ -420,6 +426,7 @@
       });
       panel.renderAnnotationColors(document, codebook);
       $('live-state').querySelector('pre').textContent = JSON.stringify(document ?? null, null, 2);
+      maybeRefreshCommentThreads(document);
     }
 
     function withTimeout(promise, ms, message) {
@@ -812,6 +819,33 @@
       if (!response.ok) throw new Error(`comments failed (${response.status})`);
       commentThreads = (await response.json()).threads ?? [];
       renderSession();
+    }
+
+    // Live-render thread refresh (#259): the session subscription renders
+    // every committed snapshot — our own echoes and foreign clients' comment
+    // events alike — so a comment annotation with no loaded thread shows up
+    // here even when this tab never called addCommentMarker. Refresh threads
+    // when the comment-id set changes and some thread is still missing; the
+    // id key keeps the refresh's own re-render from fetching again, and a
+    // failed fetch clears the key so the next render can retry.
+    function maybeRefreshCommentThreads(document) {
+      if (!document || !currentId) return;
+      const key = (document.annotations ?? [])
+        .filter((annotation) => annotation.family === 'comment')
+        .map((annotation) => annotation.id)
+        .join('\u0000');
+      if (key === commentIdsKey) return;
+      commentIdsKey = key;
+      if (commentThreadRefreshInFlight) return;
+      if (!needsCommentThreadRefresh(document, commentThreads)) return;
+      commentThreadRefreshInFlight = refreshCommentThreads()
+        .catch((error) => {
+          commentIdsKey = '';
+          reportError(error);
+        })
+        .finally(() => {
+          commentThreadRefreshInFlight = null;
+        });
     }
     try {
       await loadCodebook();

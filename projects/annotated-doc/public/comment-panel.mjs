@@ -1,7 +1,8 @@
 // Demo-local helpers for the annotated-doc comment panel.
 // Extracted from the inline script so index.html stays slim. Keeps the
 // Playwright-stable DOM (class names, aria-labels, button text, empty message,
-// quote truncation) identical to the previous inline implementation.
+// quote truncation) identical to the previous inline implementation; a sliced
+// quote also carries its full text in a title attribute (#259).
 // Annotation highlight and select delegate to the editor binding helpers
 // (setAnnotationHighlight / selectAnnotation); only color mixing stays
 // demo-local here, walking the DOM for --annotation-color.
@@ -24,16 +25,34 @@ export function mixedAnnotationColor(colors) {
   return `rgb(${[0, 1, 2].map((channel) => Math.round(channels.reduce((total, color) => total + color[channel], 0) / channels.length)).join(', ')})`;
 }
 
-export function annotationQuote(document, annotationId) {
+export function fullAnnotationQuote(document, annotationId) {
   // The demo's blockless session document carries one absolute range per
   // annotation over the continuous document text.
   const ranges = (document.ranges ?? [])
     .filter((range) => range.annotationId === annotationId)
     .sort((left, right) => (left.start ?? 0) - (right.start ?? 0));
-  const quote = ranges
+  return ranges
     .map((range) => (document.text ?? '').slice(range.start ?? 0, range.end ?? 0))
     .join('');
+}
+
+function sliceAnnotationQuote(quote) {
   return quote.length > 72 ? `${quote.slice(0, 69)}...` : quote;
+}
+
+export function annotationQuote(document, annotationId) {
+  return sliceAnnotationQuote(fullAnnotationQuote(document, annotationId));
+}
+
+// True when the snapshot carries a comment annotation whose thread body/author
+// have not been loaded yet — e.g. a comment that arrived over the live session
+// from another client, or the optimistic placeholder of a local add before its
+// thread row exists. The page refreshes threads whenever this flips true.
+export function needsCommentThreadRefresh(snapshot, threads = []) {
+  const loaded = new Set((threads ?? []).map((thread) => thread.annotationId));
+  return (snapshot?.annotations ?? []).some(
+    (annotation) => annotation.family === 'comment' && !loaded.has(annotation.id),
+  );
 }
 
 export function createCommentPanel({
@@ -50,6 +69,17 @@ export function createCommentPanel({
 
   function selectAnnotation(annotationId) {
     getEditorBinding()?.selectAnnotation?.(annotationId);
+  }
+
+  // The card quote is sliced for display; when it was sliced, the element's
+  // title carries the full quote so the text stays recoverable on hover
+  // without changing the stable card DOM (#259).
+  function annotationQuoteElement(snapshot, annotationId) {
+    const fullQuote = fullAnnotationQuote(snapshot, annotationId);
+    const quote = document.createElement('p');
+    quote.textContent = sliceAnnotationQuote(fullQuote) || 'Attached text is not visible.';
+    if (fullQuote.length > 72) quote.title = fullQuote;
+    return quote;
   }
 
   function renderAnnotationColors(snapshot, codebook = []) {
@@ -98,8 +128,7 @@ export function createCommentPanel({
       color.style.backgroundColor = annotation.fields.color;
       color.setAttribute('aria-hidden', 'true');
       title.append(color, `Comment ${index + 1}`);
-      const quote = document.createElement('p');
-      quote.textContent = annotationQuote(snapshot, annotation.id) || 'Attached text is not visible.';
+      const quote = annotationQuoteElement(snapshot, annotation.id);
       const thread = threadByAnnotation.get(annotation.id);
       if (thread) {
         const body = document.createElement('p');
@@ -108,6 +137,14 @@ export function createCommentPanel({
         const author = document.createElement('small');
         author.textContent = `by ${thread.author}`;
         card.append(body, author);
+      } else {
+        // The thread row has not loaded yet (foreign live comment, or a local
+        // add still settling): keep the card's label/quote context and say the
+        // comment text is loading instead of rendering blank metadata.
+        const loading = document.createElement('p');
+        loading.className = 'annotation-body';
+        loading.textContent = 'Comment loading…';
+        card.append(loading);
       }
       const remove = document.createElement('button');
       remove.type = 'button';
@@ -166,8 +203,7 @@ export function createCommentPanel({
       color.style.backgroundColor = code?.color ?? '#d1d5db';
       color.setAttribute('aria-hidden', 'true');
       title.append(color, code?.name ?? 'Unknown code');
-      const quote = document.createElement('p');
-      quote.textContent = annotationQuote(snapshot, annotation.id) || 'Attached text is not visible.';
+      const quote = annotationQuoteElement(snapshot, annotation.id);
       card.append(title, quote);
       card.addEventListener('mouseenter', () => setActiveAnnotation(annotation.id, true));
       card.addEventListener('mouseleave', () => setActiveAnnotation(annotation.id, false));

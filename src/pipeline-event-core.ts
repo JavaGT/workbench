@@ -6,6 +6,27 @@ import { lifecycleVerb, parseEventType } from './event-handle.ts';
 import { isPlainObject } from './field-strategy.ts';
 import { getLog } from './log.ts';
 import { forbidden } from './outcome.ts';
+import type { DbHandle } from './driver.ts';
+import type { EventIdentityHandle } from './event-handle.ts';
+import type {
+  EffectTriggerEvent, RegistryEffectEntry, TargetEvent,
+} from './effect-runtime.ts';
+import type { PendingTarget } from './annotated-text-admission.ts';
+
+// One internal event shape for the in-txn core: handler-emitted events carry
+// type/scope/data, eventWithParsedHandle attaches the handle, and
+// finalizeEvents stamps seq/actionId/committedAt. This mirrors CommittedEvent
+// (index.d.ts) and AppendedEvent (committed-log.ts) with no second type.
+export interface PipelineEvent {
+  type: string;
+  scope: string;
+  data?: unknown;
+  handle?: EventIdentityHandle;
+  seq?: number;
+  actionId?: string;
+  committedAt?: string;
+  v16Capability?: { nonce: string };
+}
 
 // ---- Shared in-txn event application core ----
 //
@@ -17,13 +38,13 @@ import { forbidden } from './outcome.ts';
 // This is the "singular system" implementation (AGENTS.md): one event-application
 // path, called by both the outer dispatch and in-txn effects (ADR #6, #22).
 
-export function eventWithHandle(event: any, handle: any): any {
+export function eventWithHandle<E extends PipelineEvent>(event: E, handle: EventIdentityHandle | undefined): E {
   const out = { ...event };
   Object.defineProperty(out, 'handle', { value: handle, enumerable: false });
   return Object.freeze(out);
 }
 
-export function eventWithParsedHandle(event: any): any {
+export function eventWithParsedHandle(event: PipelineEvent): PipelineEvent {
   if (event?.handle?.brand === 'event-handle') return eventWithHandle(event, event.handle);
   try {
     return eventWithHandle(event, parseEventType(event.type));
@@ -73,21 +94,60 @@ export function requireAdmission(granted: unknown) {
 }
 
 // Lazy import of effect compiler (avoids circular dependency at module load time).
-export function effectEventsFor(registry: unknown, executeEffectsForEvent: unknown) {
+export type ExecuteEffectsForEvent = (
+  event: EffectTriggerEvent,
+  registry: Map<string, RegistryEffectEntry[]>,
+  context: { actionId: string; db?: DbHandle | null; now?: string },
+) => TargetEvent[];
+
+export function effectEventsFor(
+  registry: Map<string, RegistryEffectEntry[]> | null | undefined,
+  executeEffectsForEvent: ExecuteEffectsForEvent | null | undefined
+): ((event: PipelineEvent, context: { now: string; actionId: string; db: DbHandle }) => TargetEvent[]) | null {
   if (!registry) return null;
-  return (event: unknown, { now, actionId, db }: { now: string; actionId: string; db: unknown }): any => {
+  return (event, { now, actionId, db }) => {
     const impl = executeEffectsForEvent ??
       createRequire(import.meta.url)('./effect-compiler.mjs').executeEffectsForEvent;
-    return impl(event, registry, { now, actionId, db });
+    return impl(event as EffectTriggerEvent, registry, { now, actionId, db });
   };
 }
 
+export interface ProjectionAdmissionContext {
+  entityName: string;
+  verb: 'create' | 'update' | 'remove';
+  principal: unknown;
+  eventType: string;
+  event: PipelineEvent;
+  db: DbHandle;
+  now: string;
+  payload: unknown;
+}
+
 export interface MutationAdmission {
-  beforeProjection: (context: any) => Promise<unknown>;
-  afterProjection: (context: any) => Promise<unknown>;
+  beforeProjection(context: ProjectionAdmissionContext): Promise<unknown>;
+  afterProjection(context: ProjectionAdmissionContext): Promise<unknown>;
   annotatedMutation?: {
-    before: (context: any) => unknown;
-    after: (context: any) => Promise<unknown>;
+    before(context: {
+      db: DbHandle;
+      events: readonly PipelineEvent[];
+      actionId: string;
+      actionType: unknown;
+      scope: unknown;
+      principal: unknown;
+      payload: unknown;
+      now: string;
+    }): readonly PendingTarget[] | null;
+    after(context: {
+      db: DbHandle;
+      events: readonly PipelineEvent[];
+      state: readonly PendingTarget[] | null;
+      actionId: string;
+      actionType: unknown;
+      scope: unknown;
+      principal: unknown;
+      payload: unknown;
+      now: string;
+    }): Promise<unknown>;
   };
 }
 
@@ -121,12 +181,25 @@ export function reportConsumerError(
   }
 }
 
+export interface ProjectionConsumerContext {
+  privateFact?: unknown;
+  claimedBlobs?: unknown;
+}
+
+export interface ProjectionConsumer {
+  eventTypes: readonly string[];
+  actionType?: string;
+  privateFact?: boolean;
+  apply(event: PipelineEvent, db: DbHandle, context?: Readonly<ProjectionConsumerContext>): unknown;
+  applyAsync?(event: PipelineEvent, db: DbHandle, context?: Readonly<ProjectionConsumerContext>): unknown;
+}
+
 export interface SharedMutationVariantOptions {
-  projectionConsumers?: any[];
+  projectionConsumers?: ProjectionConsumer[];
   admission?: MutationAdmission;
-  blobAdapter?: { adoptInTxn: (db: unknown, events: unknown[]) => Promise<unknown> };
-  effectsRegistry?: unknown;
-  executeEffectsForEvent?: unknown;
+  blobAdapter?: { adoptInTxn: (db: DbHandle, events: PipelineEvent[]) => Promise<unknown> };
+  effectsRegistry?: Map<string, RegistryEffectEntry[]> | null;
+  executeEffectsForEvent?: ExecuteEffectsForEvent | null;
   postCommitConsumers?: Array<(events: unknown, context: unknown) => Promise<unknown> | unknown>;
   onConsumerError?: PostCommitConsumerErrorHook;
   maxEffectDepth?: number;
@@ -142,10 +215,17 @@ export interface CompositeJournalConfig {
   authorizationDependencies?: readonly string[];
 }
 
+export interface MutationVariant {
+  name: string;
+  applyInTxn(db: DbHandle, events: PipelineEvent[], args: ApplyInTxnArgs): Promise<PipelineEvent[]>;
+  requiresPrivateFact(events: PipelineEvent[], actionType: unknown): boolean;
+  afterCommit(events: unknown, context: unknown): Promise<void>;
+}
+
 export interface ApplyInTxnArgs {
   now: string;
   actionId: string;
-  nextSeq?: (scope: unknown) => number;
+  nextSeq?: (scope: string) => number;
   principal: unknown;
   depth?: number;
   payload?: unknown;
@@ -162,8 +242,8 @@ export type CompositeEvidence = {
 
 export async function runPreProjectionAdmission(
   admission: MutationAdmission,
-  db: unknown,
-  events: any[],
+  db: DbHandle,
+  events: PipelineEvent[],
   { actionId, type, scope, principal, payload, now }: {
     actionId: string;
     type: unknown;
@@ -173,14 +253,14 @@ export async function runPreProjectionAdmission(
     now: string;
   },
 ) {
-  const admittedEvents: any[] = [];
+  const admittedEvents: PipelineEvent[] = [];
   for (const e of events) {
     const withHandle = eventWithParsedHandle(e);
     admittedEvents.push(withHandle);
     const verb = lifecycleVerb(withHandle.handle);
     if (!verb) continue;
     requireAdmission(await admission.beforeProjection({
-      entityName: withHandle.handle.entity,
+      entityName: withHandle.handle!.entity,
       verb,
       principal,
       eventType: withHandle.type,
@@ -199,15 +279,15 @@ export async function runPreProjectionAdmission(
 }
 
 export function finalizeEvents(
-  events: any[],
+  events: PipelineEvent[],
   { now, actionId, nextSeq, preserveV16Capability }: {
     now: string;
     actionId: string;
-    nextSeq: (scope: any) => number;
+    nextSeq: (scope: string) => number;
     preserveV16Capability: boolean;
   },
-): any[] {
-  const finalizedEvents: any[] = [];
+): Array<PipelineEvent & { seq: number; actionId: string; committedAt: string }> {
+  const finalizedEvents: Array<PipelineEvent & { seq: number; actionId: string; committedAt: string }> = [];
   for (const e of events) {
     const withHandle = eventWithParsedHandle(e);
     const scope = withHandle.scope;
@@ -237,9 +317,9 @@ export function finalizeEvents(
 // references it (ON DELETE RESTRICT), and compose must create the row
 // BEFORE its annotation.
 export async function applyProjectionConsumers(
-  projectionConsumers: any[],
-  db: unknown,
-  finalizedEvents: any[],
+  projectionConsumers: ProjectionConsumer[],
+  db: DbHandle,
+  finalizedEvents: PipelineEvent[],
   { type, payload, privateFact, claimedBlobs }: {
     type: unknown;
     payload: unknown;
@@ -269,8 +349,8 @@ export async function applyProjectionConsumers(
 
 export async function runPostProjectionAdmission(
   admission: MutationAdmission,
-  db: unknown,
-  finalizedEvents: any[],
+  db: DbHandle,
+  finalizedEvents: PipelineEvent[],
   { principal, now, payload }: { principal: unknown; now: string; payload: unknown },
 ) {
   // Post-projection admission — runs IN-TXN after projection. Create
@@ -280,7 +360,7 @@ export async function runPostProjectionAdmission(
     const verb = lifecycleVerb(ev.handle);
     if (!verb) continue;
     requireAdmission(await admission.afterProjection({
-      entityName: ev.handle.entity,
+      entityName: ev.handle!.entity,
       verb,
       principal,
       eventType: ev.type,
@@ -295,14 +375,14 @@ export async function runPostProjectionAdmission(
 export async function runInTxnEffects(
   effectsExecutor: ReturnType<typeof effectEventsFor>,
   { db, finalizedEvents, now, actionId, principal, depth, maxEffectDepth, recurse }: {
-    db: unknown;
-    finalizedEvents: any[];
+    db: DbHandle;
+    finalizedEvents: PipelineEvent[];
     now: string;
     actionId: string;
     principal: unknown;
     depth: number;
     maxEffectDepth: number;
-    recurse: (effectEvents: any[], effectPrincipal: unknown, nextDepth: number) => Promise<void>;
+    recurse: (effectEvents: TargetEvent[], effectPrincipal: unknown, nextDepth: number) => Promise<void>;
   },
 ) {
   if (!effectsExecutor) return;

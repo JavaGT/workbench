@@ -7,6 +7,27 @@ import { isPlainObject } from './field-strategy.mjs';
 import { getLog } from './log.mjs';
 import { forbidden } from './outcome.mjs';
 
+
+
+
+
+
+
+// One internal event shape for the in-txn core: handler-emitted events carry
+// type/scope/data, eventWithParsedHandle attaches the handle, and
+// finalizeEvents stamps seq/actionId/committedAt. This mirrors CommittedEvent
+// (index.d.ts) and AppendedEvent (committed-log.ts) with no second type.
+
+
+
+
+
+
+
+
+
+
+
 // ---- Shared in-txn event application core ----
 //
 // This is the core that BOTH the outer dispatch and the effect runtime use.
@@ -17,13 +38,13 @@ import { forbidden } from './outcome.mjs';
 // This is the "singular system" implementation (AGENTS.md): one event-application
 // path, called by both the outer dispatch and in-txn effects (ADR #6, #22).
 
-export function eventWithHandle(event     , handle     )      {
+export function eventWithHandle                         (event   , handle                                 )    {
   const out = { ...event };
   Object.defineProperty(out, 'handle', { value: handle, enumerable: false });
   return Object.freeze(out);
 }
 
-export function eventWithParsedHandle(event     )      {
+export function eventWithParsedHandle(event               )                {
   if (event?.handle?.brand === 'event-handle') return eventWithHandle(event, event.handle);
   try {
     return eventWithHandle(event, parseEventType(event.type));
@@ -73,14 +94,53 @@ export function requireAdmission(granted         ) {
 }
 
 // Lazy import of effect compiler (avoids circular dependency at module load time).
-export function effectEventsFor(registry         , executeEffectsForEvent         ) {
+
+
+
+
+
+
+export function effectEventsFor(
+  registry                                                       ,
+  executeEffectsForEvent
+)                                                                                                             {
   if (!registry) return null;
-  return (event         , { now, actionId, db }                                                )      => {
+  return (event, { now, actionId, db }) => {
     const impl = executeEffectsForEvent ??
       createRequire(import.meta.url)('./effect-compiler.mjs').executeEffectsForEvent;
-    return impl(event, registry, { now, actionId, db });
+    return impl(event                      , registry, { now, actionId, db });
   };
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -136,7 +196,27 @@ export function reportConsumerError(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
                                       
+
+
+
+
+
+
+
 
 
 
@@ -162,8 +242,8 @@ export function reportConsumerError(
 
 export async function runPreProjectionAdmission(
   admission                   ,
-  db         ,
-  events       ,
+  db          ,
+  events                 ,
   { actionId, type, scope, principal, payload, now }
 
 
@@ -173,14 +253,14 @@ export async function runPreProjectionAdmission(
 
    ,
 ) {
-  const admittedEvents        = [];
+  const admittedEvents                  = [];
   for (const e of events) {
     const withHandle = eventWithParsedHandle(e);
     admittedEvents.push(withHandle);
     const verb = lifecycleVerb(withHandle.handle);
     if (!verb) continue;
     requireAdmission(await admission.beforeProjection({
-      entityName: withHandle.handle.entity,
+      entityName: withHandle.handle .entity,
       verb,
       principal,
       eventType: withHandle.type,
@@ -199,15 +279,15 @@ export async function runPreProjectionAdmission(
 }
 
 export function finalizeEvents(
-  events       ,
+  events                 ,
   { now, actionId, nextSeq, preserveV16Capability }
 
 
 
 
    ,
-)        {
-  const finalizedEvents        = [];
+)                                                                                {
+  const finalizedEvents                                                                                = [];
   for (const e of events) {
     const withHandle = eventWithParsedHandle(e);
     const scope = withHandle.scope;
@@ -237,9 +317,9 @@ export function finalizeEvents(
 // references it (ON DELETE RESTRICT), and compose must create the row
 // BEFORE its annotation.
 export async function applyProjectionConsumers(
-  projectionConsumers       ,
-  db         ,
-  finalizedEvents       ,
+  projectionConsumers                      ,
+  db          ,
+  finalizedEvents                 ,
   { type, payload, privateFact, claimedBlobs }
 
 
@@ -269,8 +349,8 @@ export async function applyProjectionConsumers(
 
 export async function runPostProjectionAdmission(
   admission                   ,
-  db         ,
-  finalizedEvents       ,
+  db          ,
+  finalizedEvents                 ,
   { principal, now, payload }                                                       ,
 ) {
   // Post-projection admission — runs IN-TXN after projection. Create
@@ -280,7 +360,7 @@ export async function runPostProjectionAdmission(
     const verb = lifecycleVerb(ev.handle);
     if (!verb) continue;
     requireAdmission(await admission.afterProjection({
-      entityName: ev.handle.entity,
+      entityName: ev.handle .entity,
       verb,
       principal,
       eventType: ev.type,

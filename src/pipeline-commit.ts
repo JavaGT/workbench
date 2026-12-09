@@ -1,4 +1,5 @@
 import { readSeq, insertReceipt } from './committed-log.ts';
+import type { LogEvent, ReceiptMetadata } from './committed-log.ts';
 import { txn, prepareCached, type DbHandle, type DbStatement } from './driver.ts';
 import { forbidden } from './outcome.ts';
 import { getLog } from './log.ts';
@@ -11,9 +12,59 @@ import type { AuthorizationAdapter } from './authorization-adapter.ts';
 import type { DataTier } from './live-tier.ts';
 import type { WriteQueue } from './write-queue.ts';
 import { readHandlerPolicy, type PipelineCommitHook } from './pipeline-kernel.ts';
-import { CURSOR_UPSERT_SQL, reportConsumerError, type PostCommitConsumerErrorHook } from './pipeline-event-core.ts';
+import { CURSOR_UPSERT_SQL, reportConsumerError, type PostCommitConsumerErrorHook, type PipelineEvent, type MutationVariant } from './pipeline-event-core.ts';
+import type { EventIdentityHandle } from './event-handle.ts';
+import type { AtomicExecution } from './atomic-operations.ts';
+import type { HistoryContributionPolicyRegistry } from './history-contribution-policy.ts';
 import { executionFailure, BATCH_HANDLER_FAILURE, DEDUPED_IN_TXN, successOutcome, atomicOperationsFor, resolveAtomicOperation } from './pipeline-outcomes.ts';
 import { handleOfEvent } from './pipeline-dedupe.ts';
+
+interface HandlerCommit {
+  events: PipelineEvent[];
+  directive?: unknown;
+  canonicalPayload?: unknown;
+  privateFact?: unknown;
+  effects?: unknown;
+  claimedBlobs?: unknown;
+  historyOutcome?: string;
+  authoringReceipt?: (args: {
+    db: DbHandle;
+    actionId: string;
+    scope: string;
+    confirmedThrough: number;
+    finalizedEvents: PipelineEvent[];
+  }) => unknown;
+}
+
+interface CommitHandlerContext {
+  payload: unknown;
+  principal: unknown;
+  db: DbHandle;
+  now: string;
+  scope: string;
+  actionId: string;
+  atomic?: AtomicExecution;
+  authorization?: AuthorizationAdapter;
+  protectedArtefact?: ReturnType<typeof protectedArtefactCapability>;
+  ownedResources?: ReturnType<typeof ownedResourcesCapability>;
+  history?: unknown;
+}
+
+type CommitHandler = (
+  context: CommitHandlerContext,
+) => Promise<PipelineEvent[] | HandlerCommit> | PipelineEvent[] | HandlerCommit;
+
+interface HistoryCommitSeam {
+  handlerInputs?: readonly unknown[];
+  apply?: (db: DbHandle) => void | Promise<void>;
+  metadata?: ReceiptMetadata;
+}
+
+interface AuthorizeContext {
+  type: unknown;
+  payload: unknown;
+  principal: unknown;
+}
 
 // commitEvents — the durable transaction brace shared by `dispatch` and
 // `dispatchBatch`: BEGIN IMMEDIATE → durable variant applyInTxn → COMMIT →
@@ -24,7 +75,7 @@ import { handleOfEvent } from './pipeline-dedupe.ts';
 // `actions` array. The two genuinely differ there, so the brace is extracted but
 // the `payload` value stays per-caller. Throws non-403 errors after rolling back;
 // Post-commit delivery can no longer turn a committed mutation into a failure.
-export async function commitEvents(db: any, events: any, {
+export async function commitEvents(db: DbHandle, events: PipelineEvent[] | HandlerCommit | null, {
   now, actionId, principal, payload, pipeline, livePipeline, tierOfEvent, scope, type, authorize, historyCommit, handler,
   erasureActionContext, authorization, contributionPolicies = null, writeQueue = null, commitHook = null, recheckDedupe = null, onConsumerError = null,
 }: {
@@ -32,17 +83,17 @@ export async function commitEvents(db: any, events: any, {
   actionId: string;
   principal: unknown;
   payload: unknown;
-  pipeline: any;
-  livePipeline?: any;
-  tierOfEvent?: (handle: any) => DataTier | undefined;
+  pipeline: MutationVariant;
+  livePipeline?: MutationVariant;
+  tierOfEvent?: (handle: EventIdentityHandle | undefined) => DataTier | undefined;
   scope: string;
-  type: unknown;
-  authorize?: (context: any) => unknown | Promise<unknown>;
-  historyCommit?: any;
-  handler?: any;
+  type: string;
+  authorize?: (context: AuthorizeContext) => unknown | Promise<unknown>;
+  historyCommit?: HistoryCommitSeam;
+  handler?: CommitHandler | null;
   erasureActionContext?: unknown;
   authorization?: AuthorizationAdapter | null;
-  contributionPolicies?: any;
+  contributionPolicies?: HistoryContributionPolicyRegistry | null;
   writeQueue?: WriteQueue | null;
   commitHook?: PipelineCommitHook | null;
   /** Re-runs the caller's dedupe decision inside the write-queue turn and txn, after any concurrent retry may have committed. */
@@ -53,9 +104,9 @@ export async function commitEvents(db: any, events: any, {
   // first event for a scope reads its committed cursor once; later events use
   // the transaction-local value while still updating _Cursor immediately so
   // projections and admission observe the same cursor semantics as before.
-  const sequences = new Map<any, number>();
+  const sequences = new Map<string, number>();
   const updateCursor = prepareCached<DbStatement>(db, CURSOR_UPSERT_SQL);
-  const nextSeq = (eventScope: any): number => {
+  const nextSeq = (eventScope: string): number => {
     let seq = sequences.get(eventScope);
     if (seq === undefined) seq = readSeq(db, eventScope);
     seq += 1;
@@ -70,7 +121,14 @@ export async function commitEvents(db: any, events: any, {
       ? writeQueue.run(() => txn(db, fn))
       : txn(db, fn)
   ) as Promise<T>;
-  let committed: any;
+  let committed: {
+    events?: PipelineEvent[];
+    resultData?: unknown;
+    durableEvents?: PipelineEvent[];
+    liveEvents?: PipelineEvent[];
+    outcome?: unknown;
+    [DEDUPED_IN_TXN]?: boolean;
+  };
   try {
     // Wave 4.4 — Authorize INSIDE the transaction, atomic with log append,
     // cursor update, projection writes, and receipt insert. Both dispatch
@@ -140,7 +198,7 @@ export async function commitEvents(db: any, events: any, {
           ownedResources?.close();
         }
       }
-      let commit = Array.isArray(events) ? { events } : events;
+      let commit: HandlerCommit = Array.isArray(events) ? { events } : events as HandlerCommit;
       if (!commit || !Array.isArray(commit.events)) {
         throw new TypeError(`action '${type}' handler must return an event array`);
       }
@@ -182,7 +240,7 @@ export async function commitEvents(db: any, events: any, {
       // pipeline configured, every event takes the durable lane exactly as
       // before — this routing is a no-op for existing servers. The result is
       // reassembled in the handler's original emission order.
-      const partition = (commit.events as any[]).map((e, index) => {
+      const partition = (commit.events).map((e, index) => {
         const live = livePipeline !== undefined
           && tierOfEvent !== undefined
           && tierOfEvent(handleOfEvent(e)) === 'live';
@@ -220,7 +278,7 @@ export async function commitEvents(db: any, events: any, {
         })
         : [];
       const liveResult = liveBatch.length > 0
-        ? await livePipeline.applyInTxn(db, liveBatch, {
+        ? await livePipeline!.applyInTxn(db, liveBatch, {
           now, actionId, principal, payload: canonicalPayload, type, scope, privateFact: projectionPrivateFact,
           claimedBlobs: commit.claimedBlobs,
         })
@@ -229,13 +287,13 @@ export async function commitEvents(db: any, events: any, {
       // order (both variants preserve their sub-batch order).
       const durableIndexes = partition.filter((p) => !p.live).map((p) => p.index);
       const liveIndexes = partition.filter((p) => p.live).map((p) => p.index);
-      const result = (commit.events as any[]).map((_: any, index: number) => {
+      const result = (commit.events).map((_, index: number) => {
         const livePosition = liveIndexes.indexOf(index);
         if (livePosition !== -1) return liveResult[livePosition];
         const durablePosition = durableIndexes.indexOf(index);
         if (durablePosition !== -1) return durableResult[durablePosition];
         return undefined;
-      });
+      }) as PipelineEvent[];
       const confirmedThrough = sequences.get(scope) ?? readSeq(db, scope);
       const resultData = commit.authoringReceipt
         ? await commit.authoringReceipt({ db, actionId, scope, confirmedThrough, finalizedEvents: result })
@@ -248,7 +306,7 @@ export async function commitEvents(db: any, events: any, {
       // `_NoHistoryReceipt` was written inside the live variant, atomically
       // with the same commit.
       if (directive !== undefined) {
-        const prepared = isErasureDirectivePreparation(directive) ? prepareErasureDirective(db, directive, { excludeActionId: actionId } as any) : directive;
+        const prepared = isErasureDirectivePreparation(directive) ? prepareErasureDirective(db, directive, { excludeActionId: actionId }) : directive;
         if (!isErasureDirective(prepared)) throw new TypeError(`action '${type}' returned an invalid erasure directive`);
         const erasurePolicy = readHandlerPolicy(handler);
         await applyErasureDirective(db, prepared, {
@@ -275,7 +333,7 @@ export async function commitEvents(db: any, events: any, {
             },
           }
           : resultData;
-        insertReceipt(db, scope, actionId, now, durableResult, directive === undefined
+        insertReceipt(db, scope, actionId, now, durableResult as unknown as LogEvent[], directive === undefined
           ? {
             ...historyCommit?.metadata,
              actionType: type ?? historyCommit?.metadata?.actionType,
@@ -292,7 +350,7 @@ export async function commitEvents(db: any, events: any, {
     if (batchError?.[BATCH_HANDLER_FAILURE]) {
       return executionFailure(
         batchError.error,
-        { actionId, type: (payload as any[])[batchError.actionIndex ?? 0]?.type },
+        { actionId, type: (payload as Array<{ type?: unknown }>)[batchError.actionIndex ?? 0]?.type },
         { actionIndex: batchError.actionIndex },
         commitHook,
       );

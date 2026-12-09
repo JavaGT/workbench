@@ -131,6 +131,49 @@ test('overlap-removal facts carrying valid protected-edge keys are admitted, inc
   assert.equal(compensation.ok, true, JSON.stringify(compensation));
 });
 
+// #366 vs #368: capture orders edge ids with SQL ORDER BY (BINARY = UTF-8
+// byte order), so admission must compare UTF-8 bytes, not JS UTF-16 units.
+// U+FFFD encodes EF BF BD and U+10000 encodes F0 90 80 80, so the BMP id
+// sorts first in SQLite even though JS `<` (0xFFFD vs surrogate 0xD800)
+// orders the astral id first.
+test('overlap-removal edge ids use UTF-8 byte order matching SQL capture', async (t) => {
+  const removal = (edges = {}) => ({
+    annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0, ...edges,
+  });
+  const bmpFirst = ['\uFFFD', '\u{10000}'];
+  const astralFirst = ['\u{10000}', '\uFFFD'];
+
+  const targets = await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: bmpFirst, protectorIds: [] })],
+  }), 'overlap-utf8-targets-origin');
+  assert.equal(targets.ok, true, JSON.stringify(targets));
+
+  const protectors = await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: [], protectorIds: bmpFirst })],
+  }), 'overlap-utf8-protectors-origin');
+  assert.equal(protectors.ok, true, JSON.stringify(protectors));
+
+  assertRejected(await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: astralFirst, protectorIds: [] })],
+  }), 'overlap-utf8-targets-reversed'), 'utf8 targets reversed');
+
+  assertRejected(await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: [], protectorIds: astralFirst })],
+  }), 'overlap-utf8-protectors-reversed'), 'utf8 protectors reversed');
+
+  assertRejected(await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: ['\uFFFD', '\uFFFD'], protectorIds: [] })],
+  }), 'overlap-utf8-targets-duplicate'), 'utf8 targets duplicate');
+
+  assertRejected(await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: [], protectorIds: ['\u{10000}', '\u{10000}'] })],
+  }), 'overlap-utf8-protectors-duplicate'), 'utf8 protectors duplicate');
+
+  assertRejected(await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: [''], protectorIds: [] })],
+  }), 'overlap-utf8-empty-id'), 'empty edge id');
+});
+
 test('annotated contribution admission rejects malformed contribution and top-level fact shapes without durable writes', async (t) => {
   const cases = [
     ['invalid kind', privateFact(contribution({ kind: 'text.delete' }))],

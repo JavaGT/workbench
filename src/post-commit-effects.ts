@@ -18,14 +18,11 @@ const STATUS_PENDING = 'pending';
 const STATUS_CLAIMED = 'claimed';
 const STATUS_COMPLETED = 'completed';
 
-function json(value: unknown, where: string): string {
-  try { return JSON.stringify(value) as string; } catch { throw new TypeError(`${where} must be JSON-serializable`); }
-}
+function json(value: unknown, where: string): string { try { return JSON.stringify(value) as string; } catch { throw new TypeError(`${where} must be JSON-serializable`); } }
 
 function deepFreeze<T>(value: T): T {
   if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  for (const child of Object.values(value)) deepFreeze(child);
-  return Object.freeze(value);
+  for (const child of Object.values(value)) deepFreeze(child); return Object.freeze(value);
 }
 
 function assertText(value: unknown, where: string): string {
@@ -58,9 +55,7 @@ function normalizeEffects(effects: unknown): NormalizedEffect[] {
   });
 }
 
-function exactKeys(value: object, keys: string[]): boolean {
-  return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-}
+function exactKeys(value: object, keys: string[]): boolean { return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key)); }
 
 function annotatedContribution(value: unknown): boolean {
   // Blockless (issue #33): a contribution is one document-scoped text.insert
@@ -77,9 +72,7 @@ function annotatedContribution(value: unknown): boolean {
     && Number.isSafeInteger(record.scalarCount) && (record.scalarCount as number) > 0;
 }
 
-function plainJsonObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
+function plainJsonObject(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
 
 function annotationEffectImage(value: unknown): boolean {
   if (!plainJsonObject(value)) return false;
@@ -111,8 +104,15 @@ function annotationEffectImage(value: unknown): boolean {
   return true;
 }
 
+const utf8Encoder = new TextEncoder(); // SQL BINARY order is UTF-8 byte order, unlike JS string <
+function utf8BytesStrictlyBefore(left: Uint8Array, right: Uint8Array): boolean {
+  for (let index = 0; index < Math.min(left.length, right.length); index += 1) if (left[index] !== right[index]) return left[index] < right[index];
+  return left.length < right.length;
+}
 function strictlySortedEdgeIds(value: unknown): boolean {
-  return Array.isArray(value) && value.every((id, index) => typeof id === 'string' && id.length > 0 && (index === 0 || (value[index - 1] as string) < id));
+  if (!Array.isArray(value) || value.some((id) => typeof id !== 'string' || id.length === 0)) return false;
+  const encoded = (value as string[]).map((id) => utf8Encoder.encode(id));
+  return encoded.every((bytes, index) => index === 0 || utf8BytesStrictlyBefore(encoded[index - 1], bytes));
 }
 
 /** Fact-level overlap removals, in the exact shape captureOverlapPreImages writes; protected-edge keys (#179) are optional so pre-edge facts stay admissible. */

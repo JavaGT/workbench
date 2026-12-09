@@ -18,14 +18,11 @@ const STATUS_PENDING = 'pending';
 const STATUS_CLAIMED = 'claimed';
 const STATUS_COMPLETED = 'completed';
 
-function json(value         , where        )         {
-  try { return JSON.stringify(value)          ; } catch { throw new TypeError(`${where} must be JSON-serializable`); }
-}
+function json(value         , where        )         { try { return JSON.stringify(value)          ; } catch { throw new TypeError(`${where} must be JSON-serializable`); } }
 
 function deepFreeze   (value   )    {
   if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  for (const child of Object.values(value)) deepFreeze(child);
-  return Object.freeze(value);
+  for (const child of Object.values(value)) deepFreeze(child); return Object.freeze(value);
 }
 
 function assertText(value         , where        )         {
@@ -58,9 +55,7 @@ function normalizeEffects(effects         )                     {
   });
 }
 
-function exactKeys(value        , keys          )          {
-  return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-}
+function exactKeys(value        , keys          )          { return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key)); }
 
 function annotatedContribution(value         )          {
   // Blockless (issue #33): a contribution is one document-scoped text.insert
@@ -77,9 +72,7 @@ function annotatedContribution(value         )          {
     && Number.isSafeInteger(record.scalarCount) && (record.scalarCount          ) > 0;
 }
 
-function plainJsonObject(value         )                                   {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
+function plainJsonObject(value         )                                   { return !!value && typeof value === 'object' && !Array.isArray(value); }
 
 function annotationEffectImage(value         )          {
   if (!plainJsonObject(value)) return false;
@@ -111,8 +104,15 @@ function annotationEffectImage(value         )          {
   return true;
 }
 
+const utf8Encoder = new TextEncoder(); // SQL BINARY order is UTF-8 byte order, unlike JS string <
+function utf8BytesStrictlyBefore(left            , right            )          {
+  for (let index = 0; index < Math.min(left.length, right.length); index += 1) if (left[index] !== right[index]) return left[index] < right[index];
+  return left.length < right.length;
+}
 function strictlySortedEdgeIds(value         )          {
-  return Array.isArray(value) && value.every((id, index) => typeof id === 'string' && id.length > 0 && (index === 0 || (value[index - 1]          ) < id));
+  if (!Array.isArray(value) || value.some((id) => typeof id !== 'string' || id.length === 0)) return false;
+  const encoded = (value            ).map((id) => utf8Encoder.encode(id));
+  return encoded.every((bytes, index) => index === 0 || utf8BytesStrictlyBefore(encoded[index - 1], bytes));
 }
 
 /** Fact-level overlap removals, in the exact shape captureOverlapPreImages writes; protected-edge keys (#179) are optional so pre-edge facts stay admissible. */

@@ -18,291 +18,6 @@ const RESERVED_ANNOTATION_COLUMNS = new Set(['annotation_id', 'id', 'document_id
 const ORPHAN_TABLE_SUFFIX = '_annotation_orphan_state';
 const RESERVED_ANNOTATION_FAMILIES = new Set(['orphan_state']);
 
-// -- Declaration and compiled-handle contracts --
-// These shapes mirror the runtime producers below and their consumers in the
-// annotated-text modules (the same shapes the hand-maintained root
-// declarations publish), so the implementation and the public surface cannot
-// drift apart behind `any`.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-/** Reserved until Workbench supports structural edit orchestration. */
-
-/** Reserved until Workbench supports structural edit orchestration. */
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-/** The structural-extension surface measurement runtimes invoke — the shape
- * `annotated-text-action` already consumes this resolver's result as. */
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-/** Server-side context handed to an `annotationEntityRemoveAction` invariant. */
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-/** The frozen metadata `validateAnnotatedTextDeclaration` compiles per descriptor. */
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-/** The declaration shape `validateAnnotatedTextDeclaration` reads off a descriptor. */
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-/** The compiled field handle `annotatedTextClientHandle` reads browser metadata from. */
-
-
-
-
-
-
-
-// The common view validation reads from either annotation descriptor member.
-
-
-
-
-
-
-
-
-
-
-
 
 
 
@@ -338,9 +53,7 @@ export function annotatedTextClientHandle(entity                 , field        
     || entity.fields?.[field.fieldName]?.kind !== 'annotatedText') {
     throw new TypeError('annotatedTextClientHandle requires a compiled annotatedText field');
   }
-  const fields = Object.freeze(Object.fromEntries(
-    Object.entries(entity.fields).map(([name, descriptor]) => [name, Object.freeze({ kind: descriptor.kind })]),
-  ));
+  const fields = Object.freeze(Object.fromEntries(Object.entries(entity.fields).map(([name, descriptor]) => [name, Object.freeze({ kind: descriptor.kind })]),));
   const annotatedField = Object.freeze({
     fieldName: field.fieldName,
     annotations: field.annotations,
@@ -498,8 +211,7 @@ function assertScalarFields(entity        , field        , path        , entries
 
 function isRequiredField(descriptor         )          {
   const record = descriptor                                                                                         ;
-  return Boolean(record && record.optional !== true && record.nullable !== true
-    && record.kind !== 'computed' && record.kind !== 'projected');
+  return Boolean(record && record.optional !== true && record.nullable !== true && record.kind !== 'computed' && record.kind !== 'projected');
 }
 
 function validateEntityActionDeclaration(entity        , field        , ann                               , action                                                                                                                                                                                                                                                       , documentProjectTarget        , documentOwnerTarget        , resolveEntity                                                                                                       ) {
@@ -640,13 +352,8 @@ export function annotation(name        , { appliesTo = 'text-range', cardinality
   }
   const frozenActions = freezeAnnotationActions(actions, name);
   return Object.freeze({
-    kind: 'annotation'         ,
-    annotationName: name,
-    appliesTo,
-    cardinality,
-    fields: Object.freeze(frozenFields),
-    actions: frozenActions,
-    empty,
+    kind: 'annotation'         , annotationName: name, appliesTo, cardinality,
+    fields: Object.freeze(frozenFields), actions: frozenActions, empty,
     editOverlap: editOverlapBehavior,
   });
 }
@@ -675,14 +382,8 @@ export function protectingAnnotation(name        , { fields = {}, protects = nul
   }
   const frozenActions = freezeAnnotationActions(actions, name);
   return Object.freeze({
-    kind: 'protectingAnnotation'         ,
-    annotationName: name,
-    fields: Object.freeze(frozenFields),
-    protects,
-    placeholder,
-    access,
-    actions: frozenActions,
-    empty,
+    kind: 'protectingAnnotation'         , annotationName: name, fields: Object.freeze(frozenFields),
+    protects, placeholder, access, actions: frozenActions, empty,
   });
 }
 
@@ -702,13 +403,7 @@ export function measurement(name        , { extension = null, formatVersion = 1,
       throw new Error(`measurement '${name}' query '${String(q)}' is not a valid identifier`);
     }
   }
-  return Object.freeze({
-    kind: 'measurement'         ,
-    measurementName: name,
-    extension,
-    formatVersion,
-    queries: frozenQueries,
-  });
+  return Object.freeze({ kind: 'measurement'         , measurementName: name, extension, formatVersion, queries: frozenQueries, });
 }
 
 function assertDirectSynchronousFunction(fn         , label        )       {
@@ -861,8 +556,7 @@ export function validateAnnotatedTextDeclaration(entity        , field        , 
   for (const ann of descriptor.annotations) {
     if (ann.kind === 'protectingAnnotation' && ann.protects !== null) {
       if (!annotationNames.has(ann.protects)) {
-        fail(entity, field, `annotations.${ann.annotationName}.protects`,
-          `'${ann.protects}' does not name a declared annotation family`);
+        fail(entity, field, `annotations.${ann.annotationName}.protects`, `'${ann.protects}' does not name a declared annotation family`);
       }
       if (typeof ann.access !== 'function') {
         fail(entity, field, `annotations.${ann.annotationName}.access`, 'must be a function');
@@ -896,13 +590,11 @@ export function validateAnnotatedTextDeclaration(entity        , field        , 
     // resolves BOTH a registered semantic contract of kind 'measurement' AND
     // a matching registered structural adapter.
     if (meas.extension === null) {
-      fail(entity, field, `measurements.${name}.extension`,
-        'measurement must declare an extension');
+      fail(entity, field, `measurements.${name}.extension`, 'measurement must declare an extension');
     }
     const extContract = contractRegistry.get(meas.extension);
     if (!extContract) {
-      fail(entity, field, `measurements.${name}.extension`,
-        `'${meas.extension}' is not a registered contract`);
+      fail(entity, field, `measurements.${name}.extension`, `'${meas.extension}' is not a registered contract`);
     }
     if (extContract.kind !== 'measurement') {
       fail(entity, field, `measurements.${name}.extension`,
@@ -966,8 +658,7 @@ export function validateAnnotatedTextDeclaration(entity        , field        , 
   for (const ann of descriptor.annotations) {
     for (const action of Object.values(ann.actions)                                            ) {
       if (action && typeof action === 'object' && (action.handler || action.reducer || action.sql || action.SQL)) {
-        fail(entity, field, `annotations.${ann.annotationName}.actions`,
-          'T3 does not accept action handlers, reducers, or SQL callbacks');
+        fail(entity, field, `annotations.${ann.annotationName}.actions`, 'T3 does not accept action handlers, reducers, or SQL callbacks');
       }
     }
   }
@@ -994,8 +685,7 @@ export function validateAnnotatedTextDeclaration(entity        , field        , 
     for (const [actionName, action] of Object.entries(ann.actions)) {
       assertName(entity, field, `annotations.${ann.annotationName}.actions.${actionName}`, actionName);
       if (typeof action !== 'object' || !action || !Object.isFrozen(action)) {
-        fail(entity, field, `annotations.${ann.annotationName}.actions`,
-          'each action must be a frozen object');
+        fail(entity, field, `annotations.${ann.annotationName}.actions`, 'each action must be a frozen object');
       }
       const declaredAction = action                                         ;
       const declaredKind = declaredAction.kind;
@@ -1069,9 +759,7 @@ export function validateAnnotatedTextDeclaration(entity        , field        , 
         const annConfig = descriptor.annotations.find((a) => a.annotationName === n);
         const annEntry                                            = annConfig;
         const actionEntries = Object.entries(annConfig?.actions ?? {}).map(([actionName, action]) => [actionName, Object.freeze({
-          family: n, actionName, kind: action.kind,
-          entityName: entity,
-          fieldName: field,
+          family: n, actionName, kind: action.kind, entityName: entity, fieldName: field,
           ...(action.kind === 'annotationAction' ? { inputNames: Object.freeze(Object.keys(action.input)) } : {}),
           // Data-only handles: the server-side `invariant` of a remove action
           // stays on the declaration and never reaches the compiled handle.
@@ -1080,13 +768,9 @@ export function validateAnnotatedTextDeclaration(entity        , field        , 
         })]                                                                   );
         const actionHandles = Object.freeze(Object.fromEntries(actionEntries));
         return [n, Object.freeze({
-          family: n,
-          annotationName: n,
-          appliesTo: 'text-range'         ,
-          cardinality: annEntry?.cardinality === undefined ? 'many' : annEntry.cardinality,
-          actions: actionHandles,
-          empty: (annConfig && annConfig.empty) || 'delete',
-          editOverlap: (annEntry && annEntry.editOverlap) || null,
+          family: n, annotationName: n, appliesTo: 'text-range'         ,
+          cardinality: annEntry?.cardinality === undefined ? 'many' : annEntry.cardinality, actions: actionHandles,
+          empty: (annConfig && annConfig.empty) || 'delete', editOverlap: (annEntry && annEntry.editOverlap) || null,
         })];
       })                                                             )
     ),

@@ -18,293 +18,8 @@ const RESERVED_ANNOTATION_COLUMNS = new Set(['annotation_id', 'id', 'document_id
 const ORPHAN_TABLE_SUFFIX = '_annotation_orphan_state';
 const RESERVED_ANNOTATION_FAMILIES = new Set(['orphan_state']);
 
-// -- Declaration and compiled-handle contracts --
-// These shapes mirror the runtime producers below and their consumers in the
-// annotated-text modules (the same shapes the hand-maintained root
-// declarations publish), so the implementation and the public surface cannot
-// drift apart behind `any`.
-
-export type AnnotatedTextContractKind = 'measurement' | 'measurement-query' | 'event';
-
-export interface AnnotatedTextContract {
-  readonly kind: AnnotatedTextContractKind;
-  readonly [key: string]: unknown;
-}
-
-export interface AnnotatedTextMeasurementValidationInput {
-  readonly version: 1;
-  readonly formatVersion: number;
-  /** Historical name retained; whole-document text (issue #33). */
-  readonly blockText: string;
-  readonly payload: unknown;
-}
-
-export interface AnnotatedTextMeasurementPartitionInput extends AnnotatedTextMeasurementValidationInput {
-  readonly utf16Offset: number;
-}
-
-export interface AnnotatedTextMeasurementPartitionResult {
-  readonly version: 1;
-  readonly leftPayload: unknown;
-  readonly rightPayload: unknown;
-}
-
-/** Reserved until Workbench supports structural edit orchestration. */
-export type AnnotatedTextMeasurementEditInput = unknown;
-/** Reserved until Workbench supports structural edit orchestration. */
-export type AnnotatedTextMeasurementEditResult = unknown;
-
-export interface AnnotatedTextMeasurementCombineSide {
-  /** Historical name retained; whole-document text (issue #33). */
-  readonly blockText: string;
-  readonly payload: unknown;
-}
-
-export interface AnnotatedTextMeasurementCombineInput {
-  readonly version: 1;
-  readonly formatVersion: number;
-  /** Historical name retained; whole-document text (issue #33). */
-  readonly blockText: string;
-  readonly left: AnnotatedTextMeasurementCombineSide | null;
-  readonly right: AnnotatedTextMeasurementCombineSide | null;
-}
-
-export interface AnnotatedTextMeasurementCombineResult {
-  readonly version: 1;
-  readonly payload: unknown;
-}
-
-export interface AnnotatedTextStructuralExtensionSpec {
-  readonly version: 1;
-  readonly validate: (input: AnnotatedTextMeasurementValidationInput) => undefined;
-  readonly edit: (input: AnnotatedTextMeasurementEditInput) => AnnotatedTextMeasurementEditResult;
-  readonly partition: (input: AnnotatedTextMeasurementPartitionInput) => AnnotatedTextMeasurementPartitionResult;
-  readonly combine: (input: AnnotatedTextMeasurementCombineInput) => AnnotatedTextMeasurementCombineResult;
-}
-
-/** The structural-extension surface measurement runtimes invoke — the shape
- * `annotated-text-action` already consumes this resolver's result as. */
-export interface AnnotatedTextMeasurementExtension {
-  readonly version: 1;
-  readonly validate: (input: unknown) => unknown;
-  readonly edit: (input: unknown) => unknown;
-  readonly partition: (input: unknown) => unknown;
-  readonly combine: (input: unknown) => unknown;
-}
-
-export type AnnotatedTextEditOverlapBehavior =
-  | { readonly kind: 'remove' }
-  | { readonly kind: 'fields'; readonly fields: Readonly<Record<string, unknown>> }
-  | null;
-
-export interface AnnotatedTextActionContribution {
-  readonly fields: Readonly<Record<string, unknown>>;
-}
-
-export interface AnnotatedTextActionContext {
-  readonly input: Readonly<Record<string, unknown>>;
-  readonly annotationId: string;
-  readonly document: Readonly<Record<string, unknown>>;
-  readonly selection: Readonly<{ readonly from: number; readonly to: number }>;
-  readonly principal: unknown;
-  readonly current: Readonly<{
-    readonly id: string;
-    readonly family: string;
-    readonly fields: Readonly<Record<string, unknown>>;
-    readonly ranges: readonly Readonly<{ readonly start: number | null; readonly end: number | null }>[];
-  }> | null;
-}
-
-export interface AnnotatedTextActionDescriptor {
-  readonly kind: 'annotationAction';
-  readonly input: Readonly<Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>>;
-  readonly authorize: ((context: Readonly<AnnotatedTextActionContext>) => boolean) | null;
-  readonly change: (context: Readonly<AnnotatedTextActionContext>) => AnnotatedTextActionContribution;
-}
-
-export interface AnnotatedTextAnnotationEntityActionDescriptor {
-  readonly kind: 'annotationEntityAction';
-  readonly relation: string;
-  readonly project: string;
-  readonly author: string;
-  readonly capability: Capability;
-  readonly input: Readonly<Record<string, string>>;
-}
-
-/** Server-side context handed to an `annotationEntityRemoveAction` invariant. */
-export interface AnnotatedTextAnnotationEntityRemoveContext {
-  readonly db: unknown;
-  readonly relatedRow: Readonly<Record<string, unknown>>;
-  readonly annotationId: string;
-  readonly relatedId: string;
-  readonly principal: unknown;
-}
-
-export interface AnnotatedTextAnnotationEntityRemoveActionDescriptor {
-  readonly kind: 'annotationEntityRemoveAction';
-  readonly relation: string;
-  readonly project: string;
-  readonly author: string;
-  /** The related entity's compare-and-set column (a text field). */
-  readonly stale: string;
-  /** Optional; when declared it must be the imported `write` capability handle. */
-  readonly capability?: Capability;
-  /** Synchronous server-side policy checked inside the removal transaction. */
-  readonly invariant?: (context: Readonly<AnnotatedTextAnnotationEntityRemoveContext>) => void;
-}
-
-export type AnnotatedTextDeclaredActionDescriptor =
-  | AnnotatedTextActionDescriptor
-  | AnnotatedTextAnnotationEntityActionDescriptor
-  | AnnotatedTextAnnotationEntityRemoveActionDescriptor;
-
-export interface AnnotatedTextAnnotationDescriptor {
-  readonly kind: 'annotation';
-  readonly annotationName: string;
-  readonly appliesTo: 'text-range';
-  readonly cardinality: 'many' | 'one';
-  readonly fields: Readonly<Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>>;
-  readonly actions: Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>;
-  readonly empty: 'delete' | 'orphan';
-  readonly editOverlap: AnnotatedTextEditOverlapBehavior;
-}
-
-export type AnnotatedTextProtectingAccess = (context: {
-  readonly is: Readonly<Record<string, () => Promise<boolean>>>;
-  readonly entity: unknown;
-  readonly annotation: unknown;
-}) => unknown;
-
-export interface AnnotatedTextProtectingAnnotationDescriptor {
-  readonly kind: 'protectingAnnotation';
-  readonly annotationName: string;
-  readonly fields: Readonly<Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>>;
-  readonly protects: string | null;
-  readonly placeholder: string;
-  readonly access: AnnotatedTextProtectingAccess | null;
-  readonly actions: Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>;
-  readonly empty: 'delete' | 'orphan';
-}
-
-export interface AnnotatedTextMeasurementDescriptor {
-  readonly kind: 'measurement';
-  readonly measurementName: string;
-  readonly extension: string | null;
-  readonly formatVersion: number;
-  readonly queries: readonly string[];
-}
-
-export type AnnotatedTextAnnotationOrProtectingDescriptor =
-  | AnnotatedTextAnnotationDescriptor
-  | AnnotatedTextProtectingAnnotationDescriptor;
-
-export interface AnnotatedTextAnnotationActionHandle {
-  readonly family: string;
-  readonly actionName: string;
-  readonly kind: string;
-  readonly entityName: string;
-  readonly fieldName: string;
-  readonly inputNames?: readonly string[];
-  readonly input?: Readonly<Record<string, string>>;
-  readonly relation?: string;
-  readonly project?: string;
-  readonly author?: string;
-  readonly capability?: Capability;
-  readonly stale?: string;
-}
-
-export interface AnnotatedTextAnnotationHandle {
-  readonly family: string;
-  readonly annotationName: string;
-  readonly appliesTo: 'text-range';
-  readonly cardinality: 'many' | 'one';
-  readonly actions: Readonly<Record<string, AnnotatedTextAnnotationActionHandle>>;
-  readonly empty: 'delete' | 'orphan';
-  readonly editOverlap: AnnotatedTextEditOverlapBehavior;
-}
-
-export interface AnnotatedTextMeasurementHandle {
-  readonly family: string;
-  readonly measurementName: string;
-  readonly [queryName: string]: unknown;
-}
-
-export interface AnnotatedTextCapabilityHandle {
-  readonly name: string;
-}
-
-/** The frozen metadata `validateAnnotatedTextDeclaration` compiles per descriptor. */
-export interface AnnotatedTextCompiledMetadata {
-  readonly blockFields: readonly never[];
-  readonly families: readonly string[];
-  readonly annotationFields: Readonly<Record<string, {
-    readonly fields: readonly string[];
-    readonly descriptor: AnnotatedTextAnnotationOrProtectingDescriptor;
-  }>>;
-  readonly measurementConfigs: Readonly<Record<string, AnnotatedTextMeasurementDescriptor>>;
-  readonly measurementFamilyList: readonly string[];
-  readonly capabilities: Readonly<Record<string, unknown>> | null;
-  readonly protectingFamilies: Readonly<Record<string, {
-    readonly placeholder: string;
-    readonly access: AnnotatedTextProtectingAccess | null;
-  }>>;
-  readonly restrictedPlaceholder: string | null;
-  readonly projectField: string;
-  readonly projectTarget: string | undefined;
-  readonly annotationHandles: Readonly<Record<string, AnnotatedTextAnnotationHandle>>;
-  readonly measurementHandles: Readonly<Record<string, AnnotatedTextMeasurementHandle>>;
-  readonly capabilityHandles: Readonly<Record<string, AnnotatedTextCapabilityHandle>> | null;
-  readonly caret: Readonly<{ readonly field: string; readonly cell: string }> | null;
-}
-
-export interface AnnotatedTextDeclarationResult {
-  readonly blockFields: readonly never[];
-  readonly families: readonly string[];
-  readonly measurements: readonly string[];
-}
-
-/** The declaration shape `validateAnnotatedTextDeclaration` reads off a descriptor. */
-export interface AnnotatedTextFieldDeclaration {
-  readonly kind?: string;
-  readonly type?: string;
-  readonly project: string;
-  readonly owner: string;
-  readonly annotations: readonly AnnotatedTextAnnotationOrProtectingDescriptor[];
-  readonly measurements: readonly AnnotatedTextMeasurementDescriptor[];
-  readonly capabilities?: Readonly<Record<string, unknown>>;
-  readonly carets?: Readonly<{ readonly field: string; readonly cell: string }>;
-  readonly access?: unknown;
-  readonly can?: unknown;
-}
-
-export interface AnnotatedTextClientEntityHandle {
-  readonly name: string;
-  readonly fields: Readonly<Record<string, { readonly kind: string }>>;
-  readonly [fieldName: string]: unknown;
-}
-
-/** The compiled field handle `annotatedTextClientHandle` reads browser metadata from. */
-export interface AnnotatedTextCompiledFieldHandle {
-  readonly fieldName: string;
-  readonly annotations: Readonly<Record<string, AnnotatedTextAnnotationHandle>>;
-  readonly measurements: Readonly<Record<string, AnnotatedTextMeasurementHandle>>;
-  readonly capabilities: Readonly<Record<string, AnnotatedTextCapabilityHandle>> | null;
-}
-
-// The common view validation reads from either annotation descriptor member.
-type AnnotatedTextDeclarationEntry = {
-  readonly kind: string;
-  readonly annotationName: string;
-  readonly fields: Readonly<Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>>;
-  readonly actions: Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>;
-  readonly empty: string;
-  readonly appliesTo?: string;
-  readonly cardinality?: 'many' | 'one';
-  readonly protects?: string | null;
-  readonly placeholder?: string;
-  readonly access?: unknown;
-  readonly editOverlap?: AnnotatedTextEditOverlapBehavior;
-};
+import type { AnnotatedTextActionDescriptor, AnnotatedTextAnnotationActionHandle, AnnotatedTextAnnotationDescriptor, AnnotatedTextAnnotationEntityActionDescriptor, AnnotatedTextAnnotationEntityRemoveActionDescriptor, AnnotatedTextAnnotationHandle, AnnotatedTextAnnotationOrProtectingDescriptor, AnnotatedTextCapabilityHandle, AnnotatedTextClientEntityHandle, AnnotatedTextCompiledFieldHandle, AnnotatedTextCompiledMetadata, AnnotatedTextContract,
+  AnnotatedTextDeclaredActionDescriptor, AnnotatedTextDeclarationEntry, AnnotatedTextDeclarationResult, AnnotatedTextEditOverlapBehavior, AnnotatedTextFieldDeclaration, AnnotatedTextMeasurementDescriptor, AnnotatedTextMeasurementExtension, AnnotatedTextMeasurementHandle, AnnotatedTextProtectingAccess, AnnotatedTextProtectingAnnotationDescriptor, AnnotatedTextStructuralExtensionSpec } from './annotated-text-field-types.ts';
 
 // -- Compiled metadata storage (WeakMap keyed on descriptor) --
 const compiledMeta = new WeakMap<object, AnnotatedTextCompiledMetadata>();
@@ -338,9 +53,7 @@ export function annotatedTextClientHandle(entity: FieldKindEntity, field: Annota
     || entity.fields?.[field.fieldName]?.kind !== 'annotatedText') {
     throw new TypeError('annotatedTextClientHandle requires a compiled annotatedText field');
   }
-  const fields = Object.freeze(Object.fromEntries(
-    Object.entries(entity.fields).map(([name, descriptor]) => [name, Object.freeze({ kind: descriptor.kind })]),
-  ));
+  const fields = Object.freeze(Object.fromEntries(Object.entries(entity.fields).map(([name, descriptor]) => [name, Object.freeze({ kind: descriptor.kind })]),));
   const annotatedField = Object.freeze({
     fieldName: field.fieldName,
     annotations: field.annotations,
@@ -498,8 +211,7 @@ function assertScalarFields(entity: string, field: string, path: string, entries
 
 function isRequiredField(descriptor: unknown): boolean {
   const record = descriptor as { readonly optional?: unknown; readonly nullable?: unknown; readonly kind?: unknown };
-  return Boolean(record && record.optional !== true && record.nullable !== true
-    && record.kind !== 'computed' && record.kind !== 'projected');
+  return Boolean(record && record.optional !== true && record.nullable !== true && record.kind !== 'computed' && record.kind !== 'projected');
 }
 
 function validateEntityActionDeclaration(entity: string, field: string, ann: AnnotatedTextDeclarationEntry, action: { readonly kind: string; readonly actionName: string; readonly relation?: string; readonly project?: string; readonly author?: string; readonly stale?: string; readonly capability?: Capability; readonly input?: Readonly<Record<string, string>> }, documentProjectTarget: string, documentOwnerTarget: string, resolveEntity?: (name: string) => { readonly fields?: Readonly<Record<string, FieldDescriptor>> } | null | undefined) {
@@ -640,13 +352,8 @@ export function annotation(name: string, { appliesTo = 'text-range', cardinality
   }
   const frozenActions = freezeAnnotationActions(actions, name);
   return Object.freeze({
-    kind: 'annotation' as const,
-    annotationName: name,
-    appliesTo,
-    cardinality,
-    fields: Object.freeze(frozenFields),
-    actions: frozenActions,
-    empty,
+    kind: 'annotation' as const, annotationName: name, appliesTo, cardinality,
+    fields: Object.freeze(frozenFields), actions: frozenActions, empty,
     editOverlap: editOverlapBehavior,
   });
 }
@@ -675,14 +382,8 @@ export function protectingAnnotation(name: string, { fields = {}, protects = nul
   }
   const frozenActions = freezeAnnotationActions(actions, name);
   return Object.freeze({
-    kind: 'protectingAnnotation' as const,
-    annotationName: name,
-    fields: Object.freeze(frozenFields),
-    protects,
-    placeholder,
-    access,
-    actions: frozenActions,
-    empty,
+    kind: 'protectingAnnotation' as const, annotationName: name, fields: Object.freeze(frozenFields),
+    protects, placeholder, access, actions: frozenActions, empty,
   });
 }
 
@@ -702,13 +403,7 @@ export function measurement(name: string, { extension = null, formatVersion = 1,
       throw new Error(`measurement '${name}' query '${String(q)}' is not a valid identifier`);
     }
   }
-  return Object.freeze({
-    kind: 'measurement' as const,
-    measurementName: name,
-    extension,
-    formatVersion,
-    queries: frozenQueries,
-  });
+  return Object.freeze({ kind: 'measurement' as const, measurementName: name, extension, formatVersion, queries: frozenQueries, });
 }
 
 function assertDirectSynchronousFunction(fn: unknown, label: string): void {
@@ -861,8 +556,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
   for (const ann of descriptor.annotations) {
     if (ann.kind === 'protectingAnnotation' && ann.protects !== null) {
       if (!annotationNames.has(ann.protects)) {
-        fail(entity, field, `annotations.${ann.annotationName}.protects`,
-          `'${ann.protects}' does not name a declared annotation family`);
+        fail(entity, field, `annotations.${ann.annotationName}.protects`, `'${ann.protects}' does not name a declared annotation family`);
       }
       if (typeof ann.access !== 'function') {
         fail(entity, field, `annotations.${ann.annotationName}.access`, 'must be a function');
@@ -896,13 +590,11 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     // resolves BOTH a registered semantic contract of kind 'measurement' AND
     // a matching registered structural adapter.
     if (meas.extension === null) {
-      fail(entity, field, `measurements.${name}.extension`,
-        'measurement must declare an extension');
+      fail(entity, field, `measurements.${name}.extension`, 'measurement must declare an extension');
     }
     const extContract = contractRegistry.get(meas.extension);
     if (!extContract) {
-      fail(entity, field, `measurements.${name}.extension`,
-        `'${meas.extension}' is not a registered contract`);
+      fail(entity, field, `measurements.${name}.extension`, `'${meas.extension}' is not a registered contract`);
     }
     if (extContract.kind !== 'measurement') {
       fail(entity, field, `measurements.${name}.extension`,
@@ -966,8 +658,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
   for (const ann of descriptor.annotations) {
     for (const action of Object.values(ann.actions) as Array<Readonly<Record<string, unknown>>>) {
       if (action && typeof action === 'object' && (action.handler || action.reducer || action.sql || action.SQL)) {
-        fail(entity, field, `annotations.${ann.annotationName}.actions`,
-          'T3 does not accept action handlers, reducers, or SQL callbacks');
+        fail(entity, field, `annotations.${ann.annotationName}.actions`, 'T3 does not accept action handlers, reducers, or SQL callbacks');
       }
     }
   }
@@ -994,8 +685,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     for (const [actionName, action] of Object.entries(ann.actions)) {
       assertName(entity, field, `annotations.${ann.annotationName}.actions.${actionName}`, actionName);
       if (typeof action !== 'object' || !action || !Object.isFrozen(action)) {
-        fail(entity, field, `annotations.${ann.annotationName}.actions`,
-          'each action must be a frozen object');
+        fail(entity, field, `annotations.${ann.annotationName}.actions`, 'each action must be a frozen object');
       }
       const declaredAction = action as AnnotatedTextDeclaredActionDescriptor;
       const declaredKind = declaredAction.kind;
@@ -1069,9 +759,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
         const annConfig = descriptor.annotations.find((a) => a.annotationName === n);
         const annEntry: AnnotatedTextDeclarationEntry | undefined = annConfig;
         const actionEntries = Object.entries(annConfig?.actions ?? {}).map(([actionName, action]) => [actionName, Object.freeze({
-          family: n, actionName, kind: action.kind,
-          entityName: entity,
-          fieldName: field,
+          family: n, actionName, kind: action.kind, entityName: entity, fieldName: field,
           ...(action.kind === 'annotationAction' ? { inputNames: Object.freeze(Object.keys(action.input)) } : {}),
           // Data-only handles: the server-side `invariant` of a remove action
           // stays on the declaration and never reaches the compiled handle.
@@ -1080,13 +768,9 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
         })] as unknown as Array<[string, AnnotatedTextAnnotationActionHandle]>);
         const actionHandles = Object.freeze(Object.fromEntries(actionEntries));
         return [n, Object.freeze({
-          family: n,
-          annotationName: n,
-          appliesTo: 'text-range' as const,
-          cardinality: annEntry?.cardinality === undefined ? 'many' : annEntry.cardinality,
-          actions: actionHandles,
-          empty: (annConfig && annConfig.empty) || 'delete',
-          editOverlap: (annEntry && annEntry.editOverlap) || null,
+          family: n, annotationName: n, appliesTo: 'text-range' as const,
+          cardinality: annEntry?.cardinality === undefined ? 'many' : annEntry.cardinality, actions: actionHandles,
+          empty: (annConfig && annConfig.empty) || 'delete', editOverlap: (annEntry && annEntry.editOverlap) || null,
         })];
       }) as unknown as Array<[string, AnnotatedTextAnnotationHandle]>)
     ),

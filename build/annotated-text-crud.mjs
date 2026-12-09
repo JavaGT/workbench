@@ -1489,7 +1489,7 @@ export function registerAnnotatedTextCrudHandlers({
             const targetsByAnnotation = new Map                  ();
             for (const edge of protectedTargets) targetsByAnnotation.set(edge.annotation_id, [...(targetsByAnnotation.get(edge.annotation_id) ?? []), edge.target_annotation_id]);
             const annotations = annotationRows.map((row) => {
-              const familyMeta = compiledMeta.annotationHandles[row.family];
+              const familyMeta = compiledMeta .annotationHandles[row.family];
               if (!familyMeta) throw new ValidationError(`${removeActionType} annotation '${row.id}' has unknown family '${row.family}'`);
               return { id: row.id, family: row.family, empty: familyMeta.empty, protectedTargetIds: targetsByAnnotation.get(row.id) ?? [] };
             });

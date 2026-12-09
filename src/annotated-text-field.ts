@@ -4,7 +4,9 @@
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 import { assertGuarded } from './guard/static.ts';
 import { write } from './grant.ts';
-import type { FieldDescriptor, FieldKindContribution } from './strategy/index.ts';
+import type { Capability } from './grant.ts';
+import type { FieldDescriptor as WorkbenchFieldDescriptor, FieldMode } from './field.ts';
+import type { FieldDescriptor, FieldKindContribution, FieldKindEntity } from './strategy/index.ts';
 import { registerFieldKindContribution } from './strategy/index.ts';
 import * as eventHandles from './event-handle.ts';
 import { annotatedTextDeniedPlaceholder } from './field-admission.ts';
@@ -16,14 +18,18 @@ const RESERVED_ANNOTATION_COLUMNS = new Set(['annotation_id', 'id', 'document_id
 const ORPHAN_TABLE_SUFFIX = '_annotation_orphan_state';
 const RESERVED_ANNOTATION_FAMILIES = new Set(['orphan_state']);
 
-// -- Compiled metadata storage (WeakMap keyed on descriptor) --
-const compiledMeta = new WeakMap<object, any>();
+import type { AnnotatedTextActionDescriptor, AnnotatedTextAnnotationActionHandle, AnnotatedTextAnnotationDescriptor, AnnotatedTextAnnotationEntityActionDescriptor, AnnotatedTextAnnotationEntityRemoveActionDescriptor, AnnotatedTextAnnotationHandle, AnnotatedTextAnnotationOrProtectingDescriptor, AnnotatedTextCapabilityHandle, AnnotatedTextClientEntityHandle, AnnotatedTextCompiledFieldHandle, AnnotatedTextCompiledMetadata, AnnotatedTextContract,
+  AnnotatedTextDeclaredActionDescriptor, AnnotatedTextDeclarationEntry, AnnotatedTextDeclarationResult, AnnotatedTextEditOverlapBehavior, AnnotatedTextFieldDeclaration, AnnotatedTextMeasurementDescriptor, AnnotatedTextMeasurementExtension, AnnotatedTextMeasurementHandle, AnnotatedTextProtectingAccess, AnnotatedTextProtectingAnnotationDescriptor, AnnotatedTextStructuralExtensionSpec } from './annotated-text-field-types.ts';
 
-export function resolveAnnotatedTextOwningScope(descriptor: any, fields: Record<string, any>, row: Record<string, any>): { entity: string; id: string; key: string } {
-  if (!descriptor || descriptor.kind !== 'annotatedText') {
+// -- Compiled metadata storage (WeakMap keyed on descriptor) --
+const compiledMeta = new WeakMap<object, AnnotatedTextCompiledMetadata>();
+
+export function resolveAnnotatedTextOwningScope(descriptor: unknown, fields: Readonly<Record<string, FieldDescriptor>>, row: Readonly<Record<string, unknown>>): { entity: string; id: string; key: string } {
+  const declared = descriptor as { readonly kind?: unknown; readonly project?: unknown } | null | undefined;
+  if (!declared || declared.kind !== 'annotatedText') {
     throw new Error('resolveAnnotatedTextOwningScope requires an annotatedText descriptor');
   }
-  const projectField = descriptor.project;
+  const projectField = declared.project;
   if (typeof projectField !== 'string' || !fields[projectField]) {
     throw new Error('annotatedText descriptor missing a valid project ref field');
   }
@@ -42,14 +48,12 @@ export function resolveAnnotatedTextOwningScope(descriptor: any, fields: Record<
   return { entity: projectTarget, id: String(projectId), key: `${projectTarget}:${projectId}` };
 }
 
-export function annotatedTextClientHandle(entity: any, field: any): any {
+export function annotatedTextClientHandle(entity: FieldKindEntity, field: AnnotatedTextCompiledFieldHandle): AnnotatedTextClientEntityHandle {
   if (!entity || typeof entity.name !== 'string' || !field || typeof field.fieldName !== 'string'
     || entity.fields?.[field.fieldName]?.kind !== 'annotatedText') {
     throw new TypeError('annotatedTextClientHandle requires a compiled annotatedText field');
   }
-  const fields = Object.freeze(Object.fromEntries(
-    Object.entries(entity.fields).map(([name, descriptor]) => [name, Object.freeze({ kind: (descriptor as any).kind })]),
-  ));
+  const fields = Object.freeze(Object.fromEntries(Object.entries(entity.fields).map(([name, descriptor]) => [name, Object.freeze({ kind: descriptor.kind })]),));
   const annotatedField = Object.freeze({
     fieldName: field.fieldName,
     annotations: field.annotations,
@@ -69,17 +73,19 @@ export function annotatedTextHistorySession(session: string, { entity, field, do
   return JSON.stringify([session, entity, field, documentId]);
 }
 
-export function getAnnotatedTextCompiledMetadata(descriptor: any): any {
-  return compiledMeta.get(descriptor) ?? null;
+// Returns the metadata compiled for a validated descriptor, or null when
+// no compilation is registered for the descriptor.
+export function getAnnotatedTextCompiledMetadata(descriptor: unknown): AnnotatedTextCompiledMetadata | null {
+  return compiledMeta.get(descriptor as object) ?? null;
 }
 
 // -- Contract registry for semantic measurement extensions and event contracts --
 // Queries must match 'measurement-query' contracts and measurement extensions
 // must match 'measurement' contracts. Annotation actions live in declarations.
 const CONTRACT_KINDS = new Set(['measurement', 'measurement-query', 'event']);
-const contractRegistry = new Map<string, any>();
+const contractRegistry = new Map<string, AnnotatedTextContract>();
 
-export function registerAnnotatedTextContract(contractName: string, contract: any) {
+export function registerAnnotatedTextContract(contractName: string, contract: AnnotatedTextContract) {
   if (typeof contractName !== 'string' || !IDENTIFIER.test(contractName)) {
     throw new Error(`annotatedText contract name '${contractName}' is not a valid identifier`);
   }
@@ -102,9 +108,9 @@ export function registerAnnotatedTextContract(contractName: string, contract: an
 // call these with frozen inputs and expect closed results.
 const STRUCTURAL_SPEC_KEYS = ['version', 'validate', 'edit', 'partition', 'combine'];
 const STRUCTURAL_REQUIRED_FNS = ['validate', 'edit', 'partition', 'combine'];
-const structuralExtensions = new Map<string, any>();
+const structuralExtensions = new Map<string, AnnotatedTextStructuralExtensionSpec>();
 
-export function registerAnnotatedTextStructuralExtension(extensionName: string, spec: any) {
+export function registerAnnotatedTextStructuralExtension(extensionName: string, spec: AnnotatedTextStructuralExtensionSpec) {
   if (typeof extensionName !== 'string' || !IDENTIFIER.test(extensionName)) {
     throw new Error(`annotatedText structural extension name '${extensionName}' is not a valid identifier`);
   }
@@ -150,13 +156,14 @@ export function registerAnnotatedTextStructuralExtension(extensionName: string, 
   structuralExtensions.set(extensionName, spec);
 }
 
-export function resolveDeclarationMeasurementExtension(descriptor: any): any {
-  if (!descriptor || descriptor.kind !== 'measurement') return null;
-  const extension = descriptor.extension;
-  if (!extension) return null;
+export function resolveDeclarationMeasurementExtension(descriptor: object | null | undefined): AnnotatedTextMeasurementExtension | null {
+  const declared = descriptor as { readonly kind?: unknown; readonly extension?: unknown } | null | undefined;
+  if (!declared || declared.kind !== 'measurement') return null;
+  const extension = declared.extension;
+  if (typeof extension !== 'string' || !extension) return null;
   const spec = structuralExtensions.get(extension);
   if (!spec) return null;
-  return spec;
+  return spec as unknown as AnnotatedTextMeasurementExtension;
 }
 
 // -- Helpers --
@@ -164,33 +171,35 @@ function fail(entity: string, field: string, path: string | null, message: strin
   throw new Error(`annotatedText declaration at ${entity}.${field}${path ? `.${path}` : ''}: ${message}`);
 }
 
-function assertName(entity: string, field: string, path: string, name: any, reserved: Set<string> = new Set()) {
+function assertName(entity: string, field: string, path: string, name: unknown, reserved: Set<string> = new Set()) {
   if (typeof name !== 'string' || !IDENTIFIER.test(name) || reserved.has(name)) {
     fail(entity, field, path, `invalid or reserved identifier '${String(name)}'`);
   }
 }
 
-function targetName(descriptor: any): string | undefined {
-  return typeof descriptor.target === 'string' ? descriptor.target : descriptor.target?.name;
+function targetName(descriptor: unknown): string | undefined {
+  const target = (descriptor as { readonly target?: unknown }).target;
+  return typeof target === 'string' ? target : (target as { readonly name?: string } | null | undefined)?.name;
 }
 
-function targetProjectField(descriptor: any): string | undefined {
-  const target = descriptor?.target;
+function targetProjectField(descriptor: unknown): string | undefined {
+  const target = (descriptor as { readonly target?: { readonly project?: { readonly fieldName?: unknown } | null; readonly fields?: { readonly project?: unknown } } | null } | undefined)?.target;
   if (!target || typeof target !== 'object') return undefined;
-  if (typeof target.project === 'object' && typeof target.project.fieldName === 'string') return target.project.fieldName;
+  if (typeof target.project === 'object' && typeof (target.project as { readonly fieldName?: unknown }).fieldName === 'string') return (target.project as { readonly fieldName: string }).fieldName;
   if (target.fields && typeof target.fields.project === 'object') return 'project';
   return undefined;
 }
 
-function assertScalarFields(entity: string, field: string, path: string, entries: any, reserved: Set<string>): string[] {
+function assertScalarFields(entity: string, field: string, path: string, entries: unknown, reserved: Set<string>): string[] {
   if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
     fail(entity, field, path, 'must be an object of persisted scalar field descriptors');
   }
-  const names = Object.keys(entries);
+  const records = entries as Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>;
+  const names = Object.keys(records);
   for (const name of names) {
     assertName(entity, field, `${path}.${name}`, name, reserved);
-    const descriptor = entries[name];
-    if (!descriptor || !Object.isFrozen(descriptor) || descriptor.kind !== 'value' || !SCALAR_TYPES.has(descriptor.type)) {
+    const descriptor = records[name];
+    if (!descriptor || !Object.isFrozen(descriptor) || descriptor.kind !== 'value' || !SCALAR_TYPES.has(descriptor.type as string)) {
       fail(entity, field, `${path}.${name}`, 'must be a frozen persisted scalar Workbench field descriptor');
     }
     if (descriptor.indexed === 'fts' || descriptor.access || descriptor.role || descriptor.blob) {
@@ -200,15 +209,15 @@ function assertScalarFields(entity: string, field: string, path: string, entries
   return names.sort();
 }
 
-function isRequiredField(descriptor: any): boolean {
-  return descriptor && descriptor.optional !== true && descriptor.nullable !== true
-    && descriptor.kind !== 'computed' && descriptor.kind !== 'projected';
+function isRequiredField(descriptor: unknown): boolean {
+  const record = descriptor as { readonly optional?: unknown; readonly nullable?: unknown; readonly kind?: unknown };
+  return Boolean(record && record.optional !== true && record.nullable !== true && record.kind !== 'computed' && record.kind !== 'projected');
 }
 
-function validateEntityActionDeclaration(entity: string, field: string, ann: any, action: any, documentProjectTarget: string, documentOwnerTarget: string, resolveEntity?: (name: string) => any) {
+function validateEntityActionDeclaration(entity: string, field: string, ann: AnnotatedTextDeclarationEntry, action: { readonly kind: string; readonly actionName: string; readonly relation?: string; readonly project?: string; readonly author?: string; readonly stale?: string; readonly capability?: Capability; readonly input?: Readonly<Record<string, string>> }, documentProjectTarget: string, documentOwnerTarget: string, resolveEntity?: (name: string) => { readonly fields?: Readonly<Record<string, FieldDescriptor>> } | null | undefined) {
   const path = `annotations.${ann.annotationName}.actions.${action.actionName}`;
   const isRemove = action.kind === 'annotationEntityRemoveAction';
-  const relation = ann.fields?.[action.relation];
+  const relation = ann.fields?.[action.relation as string];
   if (!relation || relation.kind !== 'value' || relation.type !== 'ref' || !targetName(relation)) {
     fail(entity, field, `${path}.relation`, 'must name a declared required ref with a target');
   }
@@ -236,7 +245,7 @@ function validateEntityActionDeclaration(entity: string, field: string, ann: any
   // A string target is resolved by the application registry at startup. When
   // the declaration already carries a compiled target handle, validate the
   // complete relation grammar here as well.
-  const target = typeof relation.target === 'object' ? relation.target : (typeof relation.target === 'string' ? resolveEntity?.(relation.target) : null);
+  const target = (typeof relation.target === 'object' ? relation.target : (typeof relation.target === 'string' ? resolveEntity?.(relation.target) : null)) as { readonly fields?: Readonly<Record<string, FieldDescriptor>> } | null | undefined;
   if (typeof relation.target === 'string' && resolveEntity && !target) {
     fail(entity, field, `${path}.relation`, `target entity '${relation.target}' is not registered`);
   }
@@ -249,8 +258,8 @@ function validateEntityActionDeclaration(entity: string, field: string, ann: any
       fail(entity, field, `${path}.input`, `entity field '${targetField}' does not exist on related entity`);
     }
   }
-  const project = target.fields[action.project];
-  const author = target.fields[action.author];
+  const project = target.fields[action.project as string];
+  const author = target.fields[action.author as string];
   if (!project || project.kind !== 'value' || project.type !== 'ref' || !isRequiredField(project) || project.immutable !== true || targetName(project) !== documentProjectTarget) {
     fail(entity, field, `${path}.project`, 'must name an immutable required ref to the document project target');
   }
@@ -266,7 +275,7 @@ function validateEntityActionDeclaration(entity: string, field: string, ann: any
     if (action.stale === 'id' || action.stale === action.project || action.stale === action.author) {
       fail(entity, field, `${path}.stale`, 'is framework-owned and cannot be the compare-and-set column');
     }
-    const stale = target.fields[action.stale];
+    const stale = target.fields[action.stale as string];
     if (!stale || stale.kind !== 'value' || stale.type !== 'text') {
       fail(entity, field, `${path}.stale`, 'must name a declared text field on the related entity (its stored cell is the compared version token)');
     }
@@ -276,7 +285,7 @@ function validateEntityActionDeclaration(entity: string, field: string, ann: any
   if (isRemove) return;
   for (const [name, descriptor] of Object.entries(target.fields)) {
     if (name === 'id' || name === action.project || name === action.author || inputTargets.has(name)) continue;
-    if (isRequiredField(descriptor) && (descriptor as any).default === undefined) {
+    if (isRequiredField(descriptor) && descriptor.default === undefined) {
       fail(entity, field, `${path}.input`, `required entity field '${name}' is not supplied or defaulted`);
     }
   }
@@ -284,22 +293,22 @@ function validateEntityActionDeclaration(entity: string, field: string, ann: any
 
 // -- Declarative annotation / measurement descriptor constructors --
 
-function freezeAnnotationActions(actions: any, owner: string): any {
+function freezeAnnotationActions(actions: unknown, owner: string): Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>> {
   if (!actions || typeof actions !== 'object' || Array.isArray(actions) || Object.getPrototypeOf(actions) !== Object.prototype) {
     throw new Error(`annotation '${owner}' actions must be a keyed plain object`);
   }
-  return Object.freeze({ ...actions });
+  return Object.freeze({ ...(actions as Record<string, AnnotatedTextDeclaredActionDescriptor>) });
 }
 
 /**
  * Normalize the `editOverlap` annotation option (Decision 0025 policy 4).
  * Returns the frozen behavior record or null when the family declares none.
  */
-function normalizeEditOverlap(owner: string, editOverlap: any): any {
+function normalizeEditOverlap(owner: string, editOverlap: unknown): AnnotatedTextEditOverlapBehavior {
   if (editOverlap === null || editOverlap === undefined) return null;
   if (editOverlap === 'remove') return Object.freeze({ kind: 'remove' });
   if (editOverlap && typeof editOverlap === 'object' && !Array.isArray(editOverlap) && Object.getPrototypeOf(editOverlap) === Object.prototype) {
-    const { fields, ...rest } = editOverlap;
+    const { fields, ...rest } = editOverlap as { readonly fields?: unknown };
     if (Object.keys(rest).length > 0) {
       throw new Error(`annotation '${owner}' editOverlap must be 'remove' or { fields }`);
     }
@@ -316,7 +325,7 @@ function normalizeEditOverlap(owner: string, editOverlap: any): any {
   throw new Error(`annotation '${owner}' editOverlap must be 'remove' or { fields }`);
 }
 
-export function annotation(name: string, { appliesTo = 'text-range', cardinality = 'many', fields = {} as any, actions = {}, empty = 'delete', editOverlap = null }: any = {}): any {
+export function annotation(name: string, { appliesTo = 'text-range', cardinality = 'many', fields = {}, actions = {}, empty = 'delete', editOverlap = null }: { appliesTo?: 'text-range'; cardinality?: 'many' | 'one'; fields?: Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>; actions?: Record<string, AnnotatedTextDeclaredActionDescriptor>; empty?: 'delete' | 'orphan'; editOverlap?: 'remove' | { readonly fields: Readonly<Record<string, unknown>> } | null } = {}): AnnotatedTextAnnotationDescriptor {
   if (typeof name !== 'string' || !IDENTIFIER.test(name)) {
     throw new Error(`annotation name '${name}' is not a valid identifier`);
   }
@@ -337,24 +346,19 @@ export function annotation(name: string, { appliesTo = 'text-range', cardinality
   // 'remove' deletes them; { fields } merges the patch into their stored
   // fields. Null (default) keeps historical behavior: overlaps only shrink.
   const editOverlapBehavior = normalizeEditOverlap(name, editOverlap);
-  const frozenFields: Record<string, any> = {};
-  for (const [k, v] of Object.entries(fields as Record<string, any>)) {
+  const frozenFields: Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>> = {};
+  for (const [k, v] of Object.entries(fields)) {
     frozenFields[k] = Object.freeze({ ...v });
   }
   const frozenActions = freezeAnnotationActions(actions, name);
   return Object.freeze({
-    kind: 'annotation',
-    annotationName: name,
-    appliesTo,
-    cardinality,
-    fields: Object.freeze(frozenFields),
-    actions: frozenActions,
-    empty,
+    kind: 'annotation' as const, annotationName: name, appliesTo, cardinality,
+    fields: Object.freeze(frozenFields), actions: frozenActions, empty,
     editOverlap: editOverlapBehavior,
   });
 }
 
-export function protectingAnnotation(name: string, { fields = {} as any, protects = null, placeholder = '[Restricted]', access = null, actions = {}, empty = 'delete' }: any = {}): any {
+export function protectingAnnotation(name: string, { fields = {}, protects = null, placeholder = '[Restricted]', access = null, actions = {}, empty = 'delete' }: { fields?: Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>; protects?: string | null; placeholder?: string; access?: AnnotatedTextProtectingAccess | null; actions?: Record<string, AnnotatedTextDeclaredActionDescriptor>; empty?: 'delete' | 'orphan' } = {}): AnnotatedTextProtectingAnnotationDescriptor {
   if (typeof name !== 'string' || !IDENTIFIER.test(name)) {
     throw new Error(`protectingAnnotation name '${name}' is not a valid identifier`);
   }
@@ -372,24 +376,18 @@ export function protectingAnnotation(name: string, { fields = {} as any, protect
   if (access !== null && typeof access !== 'function') {
     throw new Error(`protectingAnnotation '${name}' access must be a function or null`);
   }
-  const frozenFields: Record<string, any> = {};
-  for (const [k, v] of Object.entries(fields as Record<string, any>)) {
+  const frozenFields: Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>> = {};
+  for (const [k, v] of Object.entries(fields)) {
     frozenFields[k] = Object.freeze({ ...v });
   }
   const frozenActions = freezeAnnotationActions(actions, name);
   return Object.freeze({
-    kind: 'protectingAnnotation',
-    annotationName: name,
-    fields: Object.freeze(frozenFields),
-    protects,
-    placeholder,
-    access,
-    actions: frozenActions,
-    empty,
+    kind: 'protectingAnnotation' as const, annotationName: name, fields: Object.freeze(frozenFields),
+    protects, placeholder, access, actions: frozenActions, empty,
   });
 }
 
-export function measurement(name: string, { extension = null, formatVersion = 1, queries = [] }: any = {}): any {
+export function measurement(name: string, { extension = null, formatVersion = 1, queries = [] }: { extension?: string | null; formatVersion?: number; queries?: readonly string[] } = {}): AnnotatedTextMeasurementDescriptor {
   if (typeof name !== 'string' || !IDENTIFIER.test(name)) {
     throw new Error(`measurement name '${name}' is not a valid identifier`);
   }
@@ -405,16 +403,10 @@ export function measurement(name: string, { extension = null, formatVersion = 1,
       throw new Error(`measurement '${name}' query '${String(q)}' is not a valid identifier`);
     }
   }
-  return Object.freeze({
-    kind: 'measurement',
-    measurementName: name,
-    extension,
-    formatVersion,
-    queries: frozenQueries,
-  });
+  return Object.freeze({ kind: 'measurement' as const, measurementName: name, extension, formatVersion, queries: frozenQueries, });
 }
 
-function assertDirectSynchronousFunction(fn: any, label: string): void {
+function assertDirectSynchronousFunction(fn: unknown, label: string): void {
   if (typeof fn !== 'function') throw new Error(`annotationAction ${label} must be a function`);
   const source = Function.prototype.toString.call(fn);
   if (source.startsWith('async ') || source.includes('[native code]')) {
@@ -423,19 +415,19 @@ function assertDirectSynchronousFunction(fn: any, label: string): void {
   Object.freeze(fn);
 }
 
-export function annotationAction({ input = {}, authorize = null, change }: any = {}): any {
+export function annotationAction({ input = {}, authorize = null, change }: Omit<AnnotatedTextActionDescriptor, 'kind'> = {} as Omit<AnnotatedTextActionDescriptor, 'kind'>): AnnotatedTextActionDescriptor {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.getPrototypeOf(input) !== Object.prototype) throw new Error('annotationAction input must be a plain object of field descriptors');
   if (authorize !== null && typeof authorize !== 'function') throw new Error('annotationAction authorize must be a function or null');
   if (typeof change !== 'function') throw new Error('annotationAction requires a change function');
   assertDirectSynchronousFunction(change, 'change');
   if (authorize !== null) assertDirectSynchronousFunction(authorize, 'authorize');
-  return Object.freeze({ kind: 'annotationAction', input: Object.freeze({ ...input }), authorize, change });
+  return Object.freeze({ kind: 'annotationAction' as const, input: Object.freeze({ ...input }), authorize, change });
 }
 
 /** Declare the one Workbench-owned action which joins a related entity row to
  * an annotation.  The descriptor is deliberately data-only; the compiler
  * supplies the handler and all identities. */
-export function annotationEntityAction(options: any = {}): any {
+export function annotationEntityAction(options: Omit<AnnotatedTextAnnotationEntityActionDescriptor, 'kind'> = {} as Omit<AnnotatedTextAnnotationEntityActionDescriptor, 'kind'>): AnnotatedTextAnnotationEntityActionDescriptor {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('annotationEntityAction options must be an object');
   if (Object.getPrototypeOf(options) !== Object.prototype) throw new Error('annotationEntityAction options must be a plain object');
   const optionKeys = ['relation', 'project', 'author', 'capability', 'input'];
@@ -448,7 +440,7 @@ export function annotationEntityAction(options: any = {}): any {
   for (const [publicName, entityField] of Object.entries(options.input)) {
     if (!IDENTIFIER.test(publicName) || typeof entityField !== 'string' || !IDENTIFIER.test(entityField)) throw new Error('annotationEntityAction input must map identifiers to entity fields');
   }
-  return Object.freeze({ kind: 'annotationEntityAction', ...options, input: Object.freeze({ ...options.input }) });
+  return Object.freeze({ kind: 'annotationEntityAction' as const, ...options, input: Object.freeze({ ...options.input }) });
 }
 
 /** Declare the lifecycle inverse of `annotationEntityAction`: one generated
@@ -460,7 +452,7 @@ export function annotationEntityAction(options: any = {}): any {
  * check that runs inside the handler transaction and — exactly like
  * `authorize`/`change` on `annotationAction` — must never be serialized into
  * any compiled or browser-visible handle. */
-export function annotationEntityRemoveAction(options: any = {}): any {
+export function annotationEntityRemoveAction(options: Omit<AnnotatedTextAnnotationEntityRemoveActionDescriptor, 'kind'> = {} as Omit<AnnotatedTextAnnotationEntityRemoveActionDescriptor, 'kind'>): AnnotatedTextAnnotationEntityRemoveActionDescriptor {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('annotationEntityRemoveAction options must be an object');
   if (Object.getPrototypeOf(options) !== Object.prototype) throw new Error('annotationEntityRemoveAction options must be a plain object');
   const optionKeys = ['relation', 'project', 'author', 'stale', 'capability', 'invariant'];
@@ -474,13 +466,13 @@ export function annotationEntityRemoveAction(options: any = {}): any {
     if (source.startsWith('async ') || source.includes('[native code]')) throw new Error('annotationEntityRemoveAction invariant must be a direct synchronous function');
     Object.freeze(options.invariant);
   }
-  return Object.freeze({ kind: 'annotationEntityRemoveAction', ...options });
+  return Object.freeze({ kind: 'annotationEntityRemoveAction' as const, ...options });
 }
 
 // -- Main validation and compilation --
 
-export function validateAnnotatedTextDeclaration(entity: string, field: string, descriptor: any, fields: any): any {
-  for (const key of ['project', 'owner']) {
+export function validateAnnotatedTextDeclaration(entity: string, field: string, descriptor: AnnotatedTextFieldDeclaration, fields: Readonly<Record<string, FieldDescriptor>>): AnnotatedTextDeclarationResult {
+  for (const key of ['project', 'owner'] as const) {
     const name = descriptor[key];
     if (typeof name !== 'string' || !IDENTIFIER.test(name) || !fields[name]) {
       fail(entity, field, key, 'must name an enclosing ref field');
@@ -507,7 +499,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     if (!presenceField || presenceField.kind !== 'ephemeral') {
       fail(entity, field, 'carets.field', 'must name an enclosing ephemeral field');
     }
-    if (!Object.hasOwn(presenceField.cells ?? {}, spec.cell)) {
+    if (!Object.hasOwn((presenceField.cells ?? {}) as Readonly<Record<string, unknown>>, spec.cell)) {
       fail(entity, field, 'carets.cell', 'must name a declared ephemeral cell');
     }
     caret = Object.freeze({ field: spec.field, cell: spec.cell });
@@ -518,7 +510,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     fail(entity, field, 'annotations', 'must be an array of annotation descriptors');
   }
   const annotationNames = new Set<string>();
-  const annotationFields: Record<string, any> = {};
+  const annotationFields: Record<string, { readonly fields: string[]; readonly descriptor: AnnotatedTextAnnotationOrProtectingDescriptor }> = {};
   for (const ann of descriptor.annotations) {
     if (!ann || typeof ann !== 'object' || !Object.isFrozen(ann)) {
       fail(entity, field, 'annotations', 'each annotation must be a frozen descriptor');
@@ -533,11 +525,12 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     if (ann.empty !== 'delete' && ann.empty !== 'orphan') {
       fail(entity, field, `annotations.${name}.empty`, "must be 'delete' or 'orphan'");
     }
-    const appliesTo = ann.appliesTo === undefined ? 'text-range' : ann.appliesTo;
+    const entry: AnnotatedTextDeclarationEntry = ann;
+    const appliesTo = entry.appliesTo === undefined ? 'text-range' : entry.appliesTo;
     if (appliesTo !== 'text-range') {
       fail(entity, field, `annotations.${name}.appliesTo`, "must be 'text-range' (issue #33: blocks are removed)");
     }
-    const cardinality = ann.cardinality === undefined ? 'many' : ann.cardinality;
+    const cardinality = entry.cardinality === undefined ? 'many' : entry.cardinality;
     if (cardinality !== 'many' && cardinality !== 'one') {
       fail(entity, field, `annotations.${name}.cardinality`, "must be 'many' or 'one'");
     }
@@ -550,8 +543,11 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     assertName(entity, field, `annotations.${name}`, name);
     annotationNames.add(name);
     const annFields = assertScalarFields(entity, field, `annotations.${name}`, ann.fields, RESERVED_ANNOTATION_COLUMNS);
-    for (const [childName, child] of Object.entries(ann.fields ?? {})) {
-      if ((child as any).type === 'ref' && typeof (child as any).target !== 'string' && !(child as any).target?.name) fail(entity, field, `annotations.${name}.fields.${childName}`, 'ref target must be a registered entity handle or name');
+    for (const [childName, child] of Object.entries(ann.fields ?? {}) as Array<[string, WorkbenchFieldDescriptor<unknown, FieldMode>]>) {
+      if (child.type === 'ref') {
+        const childTarget = (child as { readonly target?: unknown }).target;
+        if (typeof childTarget !== 'string' && !((childTarget as { readonly name?: unknown } | null | undefined)?.name)) fail(entity, field, `annotations.${name}.fields.${childName}`, 'ref target must be a registered entity handle or name');
+      }
     }
     annotationFields[name] = { fields: annFields, descriptor: ann };
   }
@@ -560,13 +556,12 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
   for (const ann of descriptor.annotations) {
     if (ann.kind === 'protectingAnnotation' && ann.protects !== null) {
       if (!annotationNames.has(ann.protects)) {
-        fail(entity, field, `annotations.${ann.annotationName}.protects`,
-          `'${ann.protects}' does not name a declared annotation family`);
+        fail(entity, field, `annotations.${ann.annotationName}.protects`, `'${ann.protects}' does not name a declared annotation family`);
       }
       if (typeof ann.access !== 'function') {
         fail(entity, field, `annotations.${ann.annotationName}.access`, 'must be a function');
       }
-      assertGuarded(ann.access, { where: `annotatedText protecting annotation '${ann.annotationName}' access` });
+      assertGuarded(ann.access as (...args: unknown[]) => unknown, { where: `annotatedText protecting annotation '${ann.annotationName}' access` });
     }
   }
 
@@ -575,7 +570,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     fail(entity, field, 'measurements', 'must be an array of measurement descriptors');
   }
   const measurementNames = new Set<string>();
-  const measurementConfigs: Record<string, any> = {};
+  const measurementConfigs: Record<string, AnnotatedTextMeasurementDescriptor> = {};
   for (const meas of descriptor.measurements) {
     if (!meas || typeof meas !== 'object' || !Object.isFrozen(meas)) {
       fail(entity, field, 'measurements', 'each measurement must be a frozen descriptor');
@@ -595,13 +590,11 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     // resolves BOTH a registered semantic contract of kind 'measurement' AND
     // a matching registered structural adapter.
     if (meas.extension === null) {
-      fail(entity, field, `measurements.${name}.extension`,
-        'measurement must declare an extension');
+      fail(entity, field, `measurements.${name}.extension`, 'measurement must declare an extension');
     }
     const extContract = contractRegistry.get(meas.extension);
     if (!extContract) {
-      fail(entity, field, `measurements.${name}.extension`,
-        `'${meas.extension}' is not a registered contract`);
+      fail(entity, field, `measurements.${name}.extension`, `'${meas.extension}' is not a registered contract`);
     }
     if (extContract.kind !== 'measurement') {
       fail(entity, field, `measurements.${name}.extension`,
@@ -663,10 +656,9 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
 
   // Reject handlers/reducers/SQL callbacks at T3 boundary
   for (const ann of descriptor.annotations) {
-    for (const action of Object.values(ann.actions) as any[]) {
+    for (const action of Object.values(ann.actions) as Array<Readonly<Record<string, unknown>>>) {
       if (action && typeof action === 'object' && (action.handler || action.reducer || action.sql || action.SQL)) {
-        fail(entity, field, `annotations.${ann.annotationName}.actions`,
-          'T3 does not accept action handlers, reducers, or SQL callbacks');
+        fail(entity, field, `annotations.${ann.annotationName}.actions`, 'T3 does not accept action handlers, reducers, or SQL callbacks');
       }
     }
   }
@@ -690,40 +682,41 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
   // the declaration and never enter the compiled public handle.
   for (const ann of descriptor.annotations) {
     if (!ann.actions || typeof ann.actions !== 'object' || Array.isArray(ann.actions)) fail(entity, field, `annotations.${ann.annotationName}.actions`, 'must be a keyed object');
-    for (const [actionName, action] of Object.entries(ann.actions) as Array<[string, any]>) {
+    for (const [actionName, action] of Object.entries(ann.actions)) {
       assertName(entity, field, `annotations.${ann.annotationName}.actions.${actionName}`, actionName);
       if (typeof action !== 'object' || !action || !Object.isFrozen(action)) {
-        fail(entity, field, `annotations.${ann.annotationName}.actions`,
-          'each action must be a frozen object');
+        fail(entity, field, `annotations.${ann.annotationName}.actions`, 'each action must be a frozen object');
       }
-      if (action.kind !== 'annotationAction' && action.kind !== 'annotationEntityAction' && action.kind !== 'annotationEntityRemoveAction') {
+      const declaredAction = action as AnnotatedTextDeclaredActionDescriptor;
+      const declaredKind = declaredAction.kind;
+      if (declaredKind !== 'annotationAction' && declaredKind !== 'annotationEntityAction' && declaredKind !== 'annotationEntityRemoveAction') {
         fail(entity, field, `annotations.${ann.annotationName}.actions`,
-          `expected annotationAction descriptor, got '${String(action.kind)}'`);
+          `expected annotationAction descriptor, got '${String(declaredKind)}'`);
       }
-      if (action.kind === 'annotationEntityRemoveAction') {
+      if (declaredAction.kind === 'annotationEntityRemoveAction') {
         for (const key of ['relation', 'project', 'author', 'stale']) if (!Object.hasOwn(action, key)) fail(entity, field, `annotations.${ann.annotationName}.actions`, `entity remove action '${actionName}' is missing '${key}'`);
-        const relation = ann.fields?.[action.relation];
-        if (!relation || relation.type !== 'ref') fail(entity, field, `annotations.${ann.annotationName}.actions`, `relation '${action.relation}' must be a declared ref field`);
-        if (action.capability !== undefined && action.capability !== write) fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}.capability`, 'must be the imported write capability handle');
-        if (!IDENTIFIER.test(action.project) || !IDENTIFIER.test(action.author) || !IDENTIFIER.test(action.stale)) fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}`, 'project, author, and stale must be identifiers');
-        if (action.invariant !== undefined && typeof action.invariant !== 'function') fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}.invariant`, 'must be a function');
-        validateEntityActionDeclaration(entity, field, ann, { ...action, actionName }, targetName(fields[descriptor.project])!, targetName(fields[descriptor.owner])!);
-      } else if (action.kind === 'annotationEntityAction') {
+        const relation = ann.fields?.[declaredAction.relation];
+        if (!relation || relation.type !== 'ref') fail(entity, field, `annotations.${ann.annotationName}.actions`, `relation '${declaredAction.relation}' must be a declared ref field`);
+        if (declaredAction.capability !== undefined && declaredAction.capability !== write) fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}.capability`, 'must be the imported write capability handle');
+        if (!IDENTIFIER.test(declaredAction.project) || !IDENTIFIER.test(declaredAction.author) || !IDENTIFIER.test(declaredAction.stale)) fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}`, 'project, author, and stale must be identifiers');
+        if (declaredAction.invariant !== undefined && typeof declaredAction.invariant !== 'function') fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}.invariant`, 'must be a function');
+        validateEntityActionDeclaration(entity, field, ann, { ...declaredAction, actionName }, targetName(fields[descriptor.project])!, targetName(fields[descriptor.owner])!);
+      } else if (declaredAction.kind === 'annotationEntityAction') {
         for (const key of ['relation', 'project', 'author', 'capability', 'input']) if (!Object.hasOwn(action, key)) fail(entity, field, `annotations.${ann.annotationName}.actions`, `entity action '${actionName}' is missing '${key}'`);
-        const relation = ann.fields?.[action.relation];
-        if (!relation || relation.type !== 'ref') fail(entity, field, `annotations.${ann.annotationName}.actions`, `relation '${action.relation}' must be a declared ref field`);
-        if (action.capability !== write) fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}.capability`, 'must be the imported write capability handle');
-        if (!IDENTIFIER.test(action.project) || !IDENTIFIER.test(action.author)) fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}`, 'project and author must be identifiers');
-        validateEntityActionDeclaration(entity, field, ann, { ...action, actionName }, targetName(fields[descriptor.project])!, targetName(fields[descriptor.owner])!);
-        for (const [publicName, entityField] of Object.entries(action.input ?? {})) {
+        const relation = ann.fields?.[declaredAction.relation];
+        if (!relation || relation.type !== 'ref') fail(entity, field, `annotations.${ann.annotationName}.actions`, `relation '${declaredAction.relation}' must be a declared ref field`);
+        if (declaredAction.capability !== write) fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}.capability`, 'must be the imported write capability handle');
+        if (!IDENTIFIER.test(declaredAction.project) || !IDENTIFIER.test(declaredAction.author)) fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}`, 'project and author must be identifiers');
+        validateEntityActionDeclaration(entity, field, ann, { ...declaredAction, actionName }, targetName(fields[descriptor.project])!, targetName(fields[descriptor.owner])!);
+        for (const [publicName, entityField] of Object.entries(declaredAction.input ?? {})) {
           if (!IDENTIFIER.test(publicName) || typeof entityField !== 'string' || !IDENTIFIER.test(entityField)) fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}.input`, 'public names and entity fields must be identifiers');
         }
       } else {
         if (Object.keys(action).some((key) => !['kind', 'input', 'authorize', 'change'].includes(key))) fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}`, 'has an unknown key');
-        if (typeof action.change !== 'function' || (action.authorize !== null && typeof action.authorize !== 'function')) fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}`, 'requires a change function and optional authorize function');
-        assertScalarFields(entity, field, `annotations.${ann.annotationName}.actions.${actionName}.input`, action.input, new Set());
-        for (const declaredInput of Object.values(action.input)) {
-          if ((declaredInput as any).type === 'ref') fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}.input`, 'ref inputs are not supported');
+        if (typeof declaredAction.change !== 'function' || (declaredAction.authorize !== null && typeof declaredAction.authorize !== 'function')) fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}`, 'requires a change function and optional authorize function');
+        assertScalarFields(entity, field, `annotations.${ann.annotationName}.actions.${actionName}.input`, declaredAction.input, new Set());
+        for (const declaredInput of Object.values(declaredAction.input)) {
+          if (declaredInput.type === 'ref') fail(entity, field, `annotations.${ann.annotationName}.actions.${actionName}.input`, 'ref inputs are not supported');
         }
       }
     }
@@ -734,8 +727,8 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
   const measurementFamilyList = [...measurementNames].sort();
 
   // Build action identifiers per annotation
-  const annotationActionIds: Record<string, any> = {};
-  const protectingFamilies: Record<string, any> = {};
+  const annotationActionIds: Record<string, readonly string[]> = {};
+  const protectingFamilies: Record<string, { readonly placeholder: string; readonly access: AnnotatedTextProtectingAccess | null }> = {};
   for (const ann of descriptor.annotations) {
     const actionIds = Object.keys(ann.actions);
     annotationActionIds[ann.annotationName] = Object.freeze([...actionIds]);
@@ -749,7 +742,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
   const projectTarget = targetName(fields[descriptor.project]);
   const projectField = descriptor.project;
 
-  const compiled = {
+  const compiled: AnnotatedTextCompiledMetadata = {
     blockFields,
     families,
     annotationFields,
@@ -762,35 +755,30 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     projectTarget,
     // Create frozen typed runtime static handles
     annotationHandles: Object.freeze(
-      Object.fromEntries([...annotationNames].map((n: any) => {
-        const annConfig = descriptor.annotations.find((a: any) => a.annotationName === n);
-        const actionEntries = Object.entries(annConfig?.actions ?? {}).map(([actionName, action]: any) => [actionName, Object.freeze({
-          family: n, actionName, kind: action.kind,
-          entityName: entity,
-          fieldName: field,
+      Object.fromEntries([...annotationNames].map((n) => {
+        const annConfig = descriptor.annotations.find((a) => a.annotationName === n);
+        const annEntry: AnnotatedTextDeclarationEntry | undefined = annConfig;
+        const actionEntries = Object.entries(annConfig?.actions ?? {}).map(([actionName, action]) => [actionName, Object.freeze({
+          family: n, actionName, kind: action.kind, entityName: entity, fieldName: field,
           ...(action.kind === 'annotationAction' ? { inputNames: Object.freeze(Object.keys(action.input)) } : {}),
           // Data-only handles: the server-side `invariant` of a remove action
           // stays on the declaration and never reaches the compiled handle.
           ...(action.kind === 'annotationEntityAction' ? { input: action.input, relation: action.relation, project: action.project, author: action.author, capability: action.capability } : {}),
           ...(action.kind === 'annotationEntityRemoveAction' ? { relation: action.relation, project: action.project, author: action.author, stale: action.stale, capability: action.capability } : {}),
-        })]);
+        })] as unknown as Array<[string, AnnotatedTextAnnotationActionHandle]>);
         const actionHandles = Object.freeze(Object.fromEntries(actionEntries));
         return [n, Object.freeze({
-          family: n,
-          annotationName: n,
-          appliesTo: 'text-range',
-          cardinality: annConfig?.cardinality === undefined ? 'many' : annConfig.cardinality,
-          actions: actionHandles,
-          empty: (annConfig && annConfig.empty) || 'delete',
-          editOverlap: (annConfig && annConfig.editOverlap) || null,
+          family: n, annotationName: n, appliesTo: 'text-range' as const,
+          cardinality: annEntry?.cardinality === undefined ? 'many' : annEntry.cardinality, actions: actionHandles,
+          empty: (annConfig && annConfig.empty) || 'delete', editOverlap: (annEntry && annEntry.editOverlap) || null,
         })];
-      }))
+      }) as unknown as Array<[string, AnnotatedTextAnnotationHandle]>)
     ),
     measurementHandles: Object.freeze(
-      Object.fromEntries([...measurementNames].map((n: any) => {
+      Object.fromEntries([...measurementNames].map((n) => {
         const measDesc = measurementConfigs[n];
         const queryNames = measDesc ? measDesc.queries : [];
-        const handle: Record<string, any> = { family: n, measurementName: n };
+        const handle: Record<string, unknown> = { family: n, measurementName: n };
         // Attach query facade methods only for declared query names
         for (const qn of queryNames) {
           handle[qn] = () => {
@@ -798,10 +786,10 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
           };
         }
         return [n, Object.freeze(handle)];
-      }))
+      }) as unknown as Array<[string, AnnotatedTextMeasurementHandle]>)
     ),
     capabilityHandles: descriptor.capabilities
-      ? Object.freeze(Object.fromEntries(Object.keys(descriptor.capabilities).map((n: any) => [n, Object.freeze({ name: n })])))
+      ? Object.freeze(Object.fromEntries(Object.keys(descriptor.capabilities).map((n) => [n, Object.freeze({ name: n })]) as unknown as Array<[string, AnnotatedTextCapabilityHandle]>))
       : null,
     caret,
   };
@@ -811,34 +799,37 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
 }
 
 /** Validate the target-dependent half once the application entity registry exists. */
-export function validateAnnotatedTextEntityActions(entities: Iterable<any>) {
-  const byName = new Map([...entities].map((candidate: any) => [candidate.name, candidate]));
+export function validateAnnotatedTextEntityActions(entities: Iterable<{ readonly name: string; readonly fields?: Readonly<Record<string, FieldDescriptor>> }>) {
+  const byName = new Map([...entities].map((candidate) => [candidate.name, candidate] as const));
   for (const owner of byName.values()) for (const [fieldName, descriptor] of Object.entries(owner.fields ?? {})) {
-    if ((descriptor as any).kind !== 'annotatedText') continue;
-    const projectTarget = targetName(owner.fields[(descriptor as any).project]);
-    const ownerTarget = targetName(owner.fields[(descriptor as any).owner]);
-    for (const ann of (descriptor as any).annotations ?? []) for (const [actionName, action] of Object.entries(ann.actions ?? {}) as Array<[string, any]>) {
+    if (descriptor.kind !== 'annotatedText') continue;
+    const declaration = descriptor as unknown as AnnotatedTextFieldDeclaration;
+    const projectTarget = targetName(owner.fields?.[declaration.project]);
+    const ownerTarget = targetName(owner.fields?.[declaration.owner]);
+    for (const ann of declaration.annotations ?? []) for (const [actionName, action] of Object.entries(ann.actions ?? {})) {
       if (action.kind !== 'annotationEntityAction' && action.kind !== 'annotationEntityRemoveAction') continue;
       validateEntityActionDeclaration(owner.name, fieldName, ann, { ...action, actionName }, projectTarget!, ownerTarget!, (name) => byName.get(name));
     }
   }
 }
 
-function columnType(descriptor: any): string {
-  if (descriptor.type === 'boolean' || descriptor.type === 'date') return 'INTEGER';
-  if (descriptor.type === 'number') return 'REAL';
+function columnType(descriptor: unknown): string {
+  const type = (descriptor as { readonly type?: unknown }).type;
+  if (type === 'boolean' || type === 'date') return 'INTEGER';
+  if (type === 'number') return 'REAL';
   return 'TEXT';
 }
 
-function extensionColumns(fields: any, names: string[]): string[] {
+function extensionColumns(fields: Readonly<Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>>, names: string[]): string[] {
   return names.map((name) => `${name} ${columnType(fields[name])}${fields[name].nullable || fields[name].optional ? '' : ' NOT NULL'}`);
 }
 
-export function annotatedTextDDL(entity: string, field: string, descriptor: any, fields: any): string[] {
-  const { families, measurements } = validateAnnotatedTextDeclaration(entity, field, descriptor, fields);
+export function annotatedTextDDL(entity: string, field: string, descriptor: FieldDescriptor, fields: Readonly<Record<string, FieldDescriptor>>): string[] {
+  const declaration = descriptor as unknown as AnnotatedTextFieldDeclaration;
+  const { families, measurements } = validateAnnotatedTextDeclaration(entity, field, declaration, fields);
   const prefix = `${entity}_${field}`;
-  const projectTarget = targetName(fields[descriptor.project]);
-  const ownerTarget = targetName(fields[descriptor.owner]);
+  const projectTarget = targetName(fields[declaration.project]);
+  const ownerTarget = targetName(fields[declaration.owner]);
   const annotation = `${prefix}_annotation`;
   const orphan = `${prefix}${ORPHAN_TABLE_SUFFIX}`;
   const protectedTarget = `${prefix}_annotation_protected_target`;
@@ -850,13 +841,13 @@ export function annotatedTextDDL(entity: string, field: string, descriptor: any,
   const statements = [
     `CREATE TABLE IF NOT EXISTS ${retired} (\n  document_id TEXT PRIMARY KEY,\n  generation TEXT NOT NULL,\n  retired_at TEXT NOT NULL\n);`,
     `CREATE TABLE IF NOT EXISTS ${state} (\n  document_id TEXT PRIMARY KEY,\n  structure_version INTEGER NOT NULL CHECK (structure_version >= 0),\n  family_checkpoint TEXT NOT NULL CHECK (json_valid(family_checkpoint)),\n  FOREIGN KEY (document_id) REFERENCES ${entity}(id) ON DELETE CASCADE\n);`,
-    `CREATE TABLE IF NOT EXISTS ${annotation} (\n  id TEXT PRIMARY KEY,\n  document_id TEXT NOT NULL,\n  project_id TEXT NOT NULL,\n  owner_id TEXT NOT NULL,\n  family TEXT NOT NULL CHECK (family IN (${families.map((name: any) => `'${name}'`).join(', ')})),\n  UNIQUE (id, document_id),\n  FOREIGN KEY (document_id) REFERENCES ${entity}(id) ON DELETE CASCADE,\n  FOREIGN KEY (project_id) REFERENCES ${projectTarget}(id) ON DELETE CASCADE,\n  FOREIGN KEY (owner_id) REFERENCES ${ownerTarget}(id) ON DELETE CASCADE\n);`,
+    `CREATE TABLE IF NOT EXISTS ${annotation} (\n  id TEXT PRIMARY KEY,\n  document_id TEXT NOT NULL,\n  project_id TEXT NOT NULL,\n  owner_id TEXT NOT NULL,\n  family TEXT NOT NULL CHECK (family IN (${families.map((name) => `'${name}'`).join(', ')})),\n  UNIQUE (id, document_id),\n  FOREIGN KEY (document_id) REFERENCES ${entity}(id) ON DELETE CASCADE,\n  FOREIGN KEY (project_id) REFERENCES ${projectTarget}(id) ON DELETE CASCADE,\n  FOREIGN KEY (owner_id) REFERENCES ${ownerTarget}(id) ON DELETE CASCADE\n);`,
     `CREATE TABLE IF NOT EXISTS ${protectedTarget} (\n  annotation_id TEXT NOT NULL,\n  target_annotation_id TEXT NOT NULL,\n  PRIMARY KEY (annotation_id, target_annotation_id),\n  FOREIGN KEY (annotation_id) REFERENCES ${annotation}(id) ON DELETE CASCADE,\n  FOREIGN KEY (target_annotation_id) REFERENCES ${annotation}(id) ON DELETE RESTRICT\n);`,
     `CREATE INDEX IF NOT EXISTS idx_${prefix}_annotation_protected_target_target ON ${protectedTarget} (target_annotation_id, annotation_id);`,
     `CREATE TABLE IF NOT EXISTS ${orphan} (\n  annotation_id TEXT PRIMARY KEY,\n  saved_quote TEXT NOT NULL,\n  last_range TEXT NOT NULL CHECK (json_valid(last_range)),\n  FOREIGN KEY (annotation_id) REFERENCES ${annotation}(id) ON DELETE CASCADE\n);`,
   ];
   for (const family of families) {
-    const annConfig = descriptor.annotations.find((a: any) => a.annotationName === family);
+    const annConfig = declaration.annotations.find((a) => a.annotationName === family);
     const annFields = annConfig ? annConfig.fields : {};
     const names = Object.keys(annFields).sort();
      const refs = names.filter((name: string) => annFields[name]?.type === 'ref').map((name: string) => {
@@ -876,7 +867,7 @@ export function annotatedTextDDL(entity: string, field: string, descriptor: any,
     `CREATE TABLE IF NOT EXISTS ${range} (\n  id INTEGER PRIMARY KEY,\n  document_id TEXT NOT NULL,\n  start_point TEXT NOT NULL CHECK (json_valid(start_point)),\n  end_point TEXT NOT NULL CHECK (json_valid(end_point)),\n  UNIQUE (document_id, start_point, end_point),\n  UNIQUE (id, document_id),\n  FOREIGN KEY (document_id) REFERENCES ${entity}(id) ON DELETE CASCADE\n);`,
     `CREATE TRIGGER IF NOT EXISTS ${prefix}_range_immutable_update BEFORE UPDATE ON ${range} BEGIN SELECT RAISE(ABORT, 'annotated-text ranges are immutable'); END;`,
     `CREATE TABLE IF NOT EXISTS ${membership} (\n  annotation_id TEXT NOT NULL,\n  range_id INTEGER NOT NULL,\n  document_id TEXT NOT NULL,\n  ordinal INTEGER NOT NULL CHECK (ordinal >= 0),\n  PRIMARY KEY (annotation_id, range_id),\n  UNIQUE (annotation_id, ordinal),\n  FOREIGN KEY (annotation_id, document_id) REFERENCES ${annotation}(id, document_id) ON DELETE CASCADE,\n  FOREIGN KEY (range_id, document_id) REFERENCES ${range}(id, document_id) ON DELETE CASCADE\n);`,
-    `CREATE TABLE IF NOT EXISTS ${measurement} (\n  id TEXT PRIMARY KEY,\n  document_id TEXT NOT NULL,\n  family TEXT NOT NULL CHECK (family IN (${measurements.map((name: any) => `'${name}'`).join(', ')})),\n  format_version INTEGER NOT NULL CHECK (format_version > 0),\n  payload TEXT NOT NULL CHECK (json_valid(payload)),\n  FOREIGN KEY (document_id) REFERENCES ${entity}(id) ON DELETE CASCADE\n);`,
+    `CREATE TABLE IF NOT EXISTS ${measurement} (\n  id TEXT PRIMARY KEY,\n  document_id TEXT NOT NULL,\n  family TEXT NOT NULL CHECK (family IN (${measurements.map((name) => `'${name}'`).join(', ')})),\n  format_version INTEGER NOT NULL CHECK (format_version > 0),\n  payload TEXT NOT NULL CHECK (json_valid(payload)),\n  FOREIGN KEY (document_id) REFERENCES ${entity}(id) ON DELETE CASCADE\n);`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_${prefix}_measurement_once ON ${measurement} (document_id, family);`,
   );
   return statements;
@@ -902,7 +893,7 @@ const annotatedTextContribution = {
   validateEntityFields(entity, fields) {
     for (const [fieldName, descriptor] of Object.entries(fields)) {
       if (descriptor?.kind !== 'annotatedText') continue;
-      validateAnnotatedTextDeclaration(entity, fieldName, descriptor, fields);
+      validateAnnotatedTextDeclaration(entity, fieldName, descriptor as unknown as AnnotatedTextFieldDeclaration, fields);
     }
     const owningRefs = new Set(Object.values(fields)
       .filter((descriptor) => descriptor?.kind === 'annotatedText')

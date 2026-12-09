@@ -124,6 +124,8 @@ test('annotated contribution admission rejects malformed contribution and top-le
     ['wrong fact version', privateFact(contribution(), { version: 1 })],
     ['empty documentId', privateFact(contribution(), { documentId: '' })],
     ['extra top-level key', privateFact(contribution(), { unexpected: true })],
+    // Contract pin (never-admit/never-write): missing contribution names the admitted shape, not either gate alone.
+    // exactKeys itself is pinned by the 'extra top-level key' sibling above.
     ['missing contribution', (() => { const fact = privateFact(contribution()); delete fact.contribution; return fact; })()],
   ];
 
@@ -158,7 +160,8 @@ test('annotated contribution admission rejects malformed contribution and top-le
 });
 
 test('compensation admission rejects malformed contribution shapes through its shared gate', async (t) => {
-  const malformed = compensationFact(contribution({ scalarCount: 0 }));
+  // Valid redo isolates the contribution clause: only validContribution(fact.contribution) can reject this.
+  const malformed = compensationFact(contribution({ scalarCount: 0 }), { redo: contribution() });
   const result = await dispatchFact(t, malformed, 'invalid-compensation');
   assertRejected(result, 'invalid-compensation');
 });

@@ -135,6 +135,48 @@ test('an initial-empty collection delivers its authoritative empty state without
   }
 });
 
+test('a re-subscribe after the collection emptied while disconnected receives the authoritative empty baseline (#168)', async () => {
+  const { db, entity, rule, authorization } = setup();
+  try {
+    const delivered = [];
+    const makeSubscription = () => createCollectionSubscription({ db, entity, principal: { type: 'user', id: 'u1' }, rule, authorization, mayVerb: async () => true, deliver: (change) => delivered.push(change) });
+
+    // Subscribe with rows: the client now holds a non-empty view.
+    const first = makeSubscription();
+    const initial = await first.refresh();
+    const clientRows = initial.rows.map((row) => row.id);
+    assert.deepEqual(clientRows, ['b', 'a'], 'the client subscribes with rows');
+
+    // Disconnect, then empty the collection server-side. The disconnected
+    // client is notified of nothing.
+    first.close();
+    db.exec('DELETE FROM Note');
+    await first.notify();
+    assert.equal(delivered.length, 0, 'the disconnected client receives nothing while the collection empties');
+
+    // Re-subscribe: a fresh subscription must answer with its authoritative
+    // baseline even though the collection is empty — silence here would
+    // leave the client holding its stale rows forever.
+    const resubscribed = makeSubscription();
+    const baseline = await resubscribed.refresh();
+    assert.ok(baseline, 're-subscribe is answered with a baseline, not silence');
+    assert.deepEqual(baseline.rows, [], 'the re-subscribe baseline is authoritatively empty');
+    assert.equal(baseline.overflow, null);
+    assert.deepEqual(baseline.additions, []);
+    assert.deepEqual(baseline.removals, []);
+
+    // Wire contract: the baseline is a `state` membership replacement, so
+    // folding it replaces the client's stale rows with none.
+    const envelope = collectionDeliveryEnvelope(baseline, { entityName: 'Note', revision: 1 });
+    assert.deepEqual(envelope, { type: 'state', entity: 'Note', id: 'Note', seq: 1, additions: [], removals: [], reorderings: [], rows: [] });
+    assert.deepEqual(envelope.rows, [], 'folding the re-subscribe baseline empties the stale client view');
+
+    assert.equal(await resubscribed.refresh(), null, 'unchanged refreshes after the baseline stay silent');
+  } finally {
+    db.close();
+  }
+});
+
 test('collection connection and pending-delivery limits fail instead of dropping updates', async () => {
   const { db, entity, rule, authorization } = setup();
   try {

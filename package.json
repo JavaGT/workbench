@@ -68,8 +68,8 @@
 		"bench:compare": "node bench/hot-path.mjs --compare bench/baseline.json",
 		"test:playwright": "playwright test",
 		"test:coverage": "node scripts/check-coverage.mjs 0",
-		"typecheck": "tsc --noEmit",
-		"typecheck:browser": "tsc -p tsconfig.browser.json --noEmit",
+		"typecheck": "tsrs --noEmit",
+		"typecheck:browser": "tsrs -p tsconfig.browser.json --noEmit",
 		"check:annotated-text-single-authority": "node scripts/check-annotated-text-single-authority.mjs",
 		"check:architecture-map": "node scripts/check-architecture-map.mjs",
 		"check:dep-graph": "node scripts/check-dep-graph.mjs",
@@ -90,6 +90,7 @@
 		"globals": "^17.7.0",
 		"idb": "^8.0.4",
 		"jsdom": "^29.1.1",
+		"tsrs": "7.1.0-rc.2",
 		"typescript": "^7.0.2",
 		"xstate": "6.0.0-beta.5"
 	},

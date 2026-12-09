@@ -7,7 +7,7 @@ import { entity } from '../build/entity/compile.mjs';
 import { text } from '../build/field.mjs';
 import { grant, read, write } from '../build/grant.mjs';
 import { allowAnonymous } from '../build/route-gate.mjs';
-import { createLog, getLog } from '../build/log.mjs';
+import { createLog, getLog, isNoSuchTableError, reportSwallowedError, withLog } from '../build/log.mjs';
 
 test('constructing another application does not replace the first application logger', () => {
   const messagesA = [];
@@ -232,6 +232,77 @@ test('human format produces colorized output', () => {
   assert.ok(lines[0].includes('entity=Note'), 'has context key-value');
   assert.ok(lines[1].includes('[WARN'));
   assert.ok(lines[1].includes('ENOENT'), 'error message in context');
+});
+
+test('reportSwallowedError: expected logs at debug, unexpected at warn, payload-safe ctx', () => {
+  const lines = [];
+  const log = createLog({ level: 'trace', output: (level, channel, message, ctx) => lines.push({ level, channel, message, ctx }) });
+  const secret = 'row-secret-value';
+  const expectedErr = Object.assign(new TypeError(`boom ${secret}`), { code: 'ERR_SQLITE_ERROR' });
+  const unexpectedErr = new Error(`kapow ${secret}`);
+  withLog(log, () => {
+    reportSwallowedError('dispatch', 'composite-before-evidence', 'expected', expectedErr, { entity: 'Ghost', field: 'payload' });
+    reportSwallowedError('projected', 'projected-deserialize', 'unexpected', unexpectedErr, { entity: 'Post' });
+    // Closed context shape: non-string identifiers and undeclared keys drop.
+    reportSwallowedError('dispatch', 'deserialize', 'unexpected', 'thrown string', { entity: 42, field: 'x', row: secret });
+  });
+  assert.equal(lines.length, 3);
+  assert.deepEqual(lines[0], {
+    level: 'debug',
+    channel: 'dispatch',
+    message: 'swallowed error',
+    ctx: { phase: 'composite-before-evidence', classification: 'expected', errorName: 'TypeError', code: 'ERR_SQLITE_ERROR', entity: 'Ghost', field: 'payload' },
+  });
+  assert.deepEqual(lines[1], {
+    level: 'warn',
+    channel: 'projected',
+    message: 'swallowed error',
+    ctx: { phase: 'projected-deserialize', classification: 'unexpected', errorName: 'Error', entity: 'Post' },
+  });
+  assert.deepEqual(lines[2].ctx, { phase: 'deserialize', classification: 'unexpected', errorName: 'Error', field: 'x' });
+  for (const line of lines) {
+    assert.equal('message' in line.ctx, false, 'err.message is never emitted');
+    assert.equal('stack' in line.ctx, false, 'err.stack is never emitted');
+    assert.equal('err' in line.ctx, false, 'the raw error is never emitted');
+  }
+  assert.equal(JSON.stringify(lines).includes(secret), false, 'no row values or error messages leak');
+});
+
+test('isNoSuchTableError matches only the node:sqlite missing-table shape', () => {
+  assert.equal(isNoSuchTableError(Object.assign(new Error('no such table: Ghost'), { code: 'ERR_SQLITE_ERROR' })), true);
+  assert.equal(isNoSuchTableError(Object.assign(new Error('NO SUCH TABLE: Ghost'), { code: 'ERR_SQLITE_ERROR' })), true);
+  assert.equal(isNoSuchTableError(Object.assign(new Error('no such table: Ghost'), { code: 'EOTHER' })), false);
+  assert.equal(isNoSuchTableError(Object.assign(new Error('some other sqlite failure'), { code: 'ERR_SQLITE_ERROR' })), false);
+  assert.equal(isNoSuchTableError(new Error('no such table: Ghost')), false);
+  assert.equal(isNoSuchTableError(null), false);
+  assert.equal(isNoSuchTableError(undefined), false);
+  assert.equal(isNoSuchTableError('no such table: Ghost'), false);
+  const db = new DatabaseSync(':memory:');
+  let realErr;
+  try {
+    db.prepare('SELECT * FROM GhostMissing WHERE id = ?').get('g1');
+  } catch (err) {
+    realErr = err;
+  } finally {
+    db.close();
+  }
+  assert.ok(realErr, 'real missing-table error captured');
+  assert.equal(realErr.code, 'ERR_SQLITE_ERROR');
+  assert.equal(isNoSuchTableError(realErr), true);
+});
+
+test('eventWithParsedHandle: an unparseable type logs debug-expected without the type string', async () => {
+  const { eventWithParsedHandle } = await import('../build/pipeline-event-core.mjs');
+  const lines = [];
+  const log = createLog({ level: 'trace', output: (level, channel, message, ctx) => lines.push({ level, channel, message, ctx }) });
+  const event = { type: 'bogus-custom-type-secret', scope: 'Ghost:g1', data: { id: 'g1' } };
+  const out = withLog(log, () => eventWithParsedHandle(event));
+  assert.equal(out, event, 'fallback unchanged: the original event is returned');
+  const diag = lines.filter((line) => line.ctx?.phase === 'event-handle-parse');
+  assert.equal(diag.length, 1);
+  assert.equal(diag[0].level, 'debug');
+  assert.equal(diag[0].ctx.classification, 'expected');
+  assert.equal(JSON.stringify(diag[0].ctx).includes('bogus-custom-type-secret'), false, 'the type string is never emitted');
 });
 
 test('deserializeRow ordering and empty row guard', () => {

@@ -1,9 +1,12 @@
-import { deserializeField, structCellColumn, verifyHash, type FieldDescriptor } from '../field-strategy.ts';
+import { deserializeField, NON_STRATEGY_FIELD_KINDS, structCellColumn, verifyHash, type FieldDescriptor } from '../field-strategy.ts';
 import { materializeText, restoreTextCheckpoint } from '../annotated-text.ts';
+import { reportSwallowedError } from '../log.ts';
 
 // Convert one SQLite result into the field values an application declared.
-// This is deliberately pure: it installs no database-backed collection handles,
-// so it is safe for lifecycle callbacks and projection computations.
+// It installs no database-backed collection handles, so it is safe for
+// lifecycle callbacks and projection computations. Its only side effect is
+// classify-and-log diagnostics for swallowed deserialize/compute failures —
+// the raw-value fallbacks are unchanged and no row values are emitted.
 export function materializeStoredRow(
   storedRow: Record<string, unknown> | null | undefined,
   fields: Record<string, FieldDescriptor>,
@@ -43,17 +46,22 @@ export function materializeStoredRow(
         : Object.freeze({ verify: (plaintext: unknown) => verifyHash(plaintext, stored) });
       continue;
     }
-    try {
-      row[fieldName] = deserializeField(descriptor, row[fieldName]);
-    } catch {
-      // A descriptor without a persistence strategy has no stored-cell
-      // conversion. Its raw value is retained for compatibility.
+    // Non-strategy kinds have no stored-cell conversion: skip silently and
+    // retain the raw value, exactly as the previous catch-all did.
+    if (!NON_STRATEGY_FIELD_KINDS.has(descriptor.kind)) {
+      try {
+        row[fieldName] = deserializeField(descriptor, row[fieldName]);
+      } catch (err) {
+        reportSwallowedError('dispatch', 'deserialize', 'unexpected', err, { field: fieldName });
+      }
     }
   }
 
   for (const [fieldName, descriptor] of Object.entries(fields)) {
     if (descriptor.kind !== 'computed' || descriptor.mode !== 'pull') continue;
-    try { row[fieldName] = (descriptor.compute as (row: Record<string, unknown>) => unknown)(row); } catch {}
+    try { row[fieldName] = (descriptor.compute as (row: Record<string, unknown>) => unknown)(row); } catch (err) {
+      reportSwallowedError('dispatch', 'computed-pull', 'unexpected', err, { field: fieldName });
+    }
   }
 
   return freeze ? Object.freeze(row) as Record<string, unknown> : row;

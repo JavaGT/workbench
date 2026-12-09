@@ -3,6 +3,7 @@
 
 import type { DbHandle } from './driver.ts';
 import { routeCompositeEvent, recordCompositeChanges, type CompositeChangeInput } from './composite-journal.ts';
+import { isNoSuchTableError, reportSwallowedError } from './log.ts';
 import type { CompositeEvidence, CompositeJournalConfig } from './pipeline-event-core.ts';
 
 export function captureCompositeBeforeEvidence(
@@ -24,8 +25,9 @@ export function captureCompositeBeforeEvidence(
         if (!rows) evidence.before.set(entityName, rows = new Map());
         rows.set(String(rowId), { ...row });
       }
-    } catch {
-      // No such table: the router invalidates on missing evidence instead of guessing.
+    } catch (err) {
+      reportSwallowedError('dispatch', 'composite-before-evidence', isNoSuchTableError(err) ? 'expected' : 'unexpected', err, { entity: entityName });
+      // Missing evidence: the router invalidates instead of guessing.
     }
   }
   return evidence;
@@ -52,8 +54,9 @@ export function recordCompositeJournalEvidence(
         if (!rows) evidence.after.set(entityName, rows = new Map());
         rows.set(String(rowId), { ...row });
       }
-    } catch {
-      // Absent table/row: the router invalidates on missing evidence.
+    } catch (err) {
+      reportSwallowedError('dispatch', 'composite-after-evidence', isNoSuchTableError(err) ? 'expected' : 'unexpected', err, { entity: entityName });
+      // Missing evidence: the router invalidates instead of guessing.
     }
   }
   const inputs: CompositeChangeInput[] = [];

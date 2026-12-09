@@ -11,6 +11,16 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 
 import workbench, { entity, generateFrameworkDDL } from '../build/internal.mjs';
+import { createLog, withLog } from '../build/log.mjs';
+import { materializeStoredRow } from '../build/entity/materialize-row.mjs';
+import { createEntityProjection } from '../build/entity/projection.mjs';
+import { parseEventType } from '../build/event-handle.mjs';
+
+function captureSwallowed() {
+  const lines = [];
+  const log = createLog({ level: 'trace', output: (level, channel, message, ctx) => lines.push({ level, channel, message, ctx }) });
+  return { lines, run: (operation) => withLog(log, operation) };
+}
 
 test('entity-projection: create — handler emits event — entity.projection writes row', async () => {
   const db = new DatabaseSync(':memory:');
@@ -331,4 +341,82 @@ test('entity-projection: projection failure rolls back the whole txn', async () 
   assert.equal(logRows.length, 0, 'Log rollback on projection failure');
   const entityRows = db.prepare('SELECT * FROM Note').all();
   assert.equal(entityRows.length, 0, 'entity row rollback on projection failure');
+});
+
+// --- Swallowed-error diagnostics in materializeStoredRow (#210): a throwing
+// pull-compute logs warn-unexpected once and retains the prior value; a
+// corrupt strategy cell does the same at deserialize; non-strategy kinds
+// skip silently with no diagnostic at all. Fallbacks are unchanged.
+test('materialize: computed-pull throw logs warn once and retains the prior value', () => {
+  const { lines, run } = captureSwallowed();
+  const fields = {
+    title: { kind: 'value', type: 'text' },
+    shout: { kind: 'computed', mode: 'pull', compute: () => { throw new Error('pull exploded secret-row-value'); } },
+  };
+  const row = run(() => materializeStoredRow({ id: '1', title: 'hi', shout: 'stored-raw' }, fields));
+  assert.equal(row.shout, 'stored-raw', 'failed pull-compute retains the prior value');
+  assert.equal(row.title, 'hi');
+  const diag = lines.filter((line) => line.ctx?.phase === 'computed-pull');
+  assert.equal(diag.length, 1, 'exactly one computed-pull diagnostic');
+  assert.equal(diag[0].level, 'warn');
+  assert.equal(diag[0].ctx.classification, 'unexpected');
+  assert.equal(diag[0].ctx.field, 'shout');
+  assert.equal(JSON.stringify(lines).includes('secret-row-value'), false, 'error messages are never emitted');
+});
+
+test('materialize: corrupt strategy cell logs warn at deserialize and retains the raw cell', () => {
+  const { lines, run } = captureSwallowed();
+  const fields = { payload: { kind: 'value', type: 'json' } };
+  const corrupt = run(() => materializeStoredRow({ id: '1', payload: '{corrupt-secret' }, fields));
+  assert.equal(corrupt.payload, '{corrupt-secret', 'failed deserialize retains the raw stored cell');
+  const diag = lines.filter((line) => line.ctx?.phase === 'deserialize');
+  assert.equal(diag.length, 1, 'exactly one deserialize diagnostic');
+  assert.equal(diag[0].level, 'warn');
+  assert.equal(diag[0].ctx.classification, 'unexpected');
+  assert.equal(diag[0].ctx.field, 'payload');
+  const valid = run(() => materializeStoredRow({ id: '1', payload: '{"a":1}' }, fields));
+  assert.deepEqual(valid.payload, { a: 1 }, 'valid cells still deserialize');
+  assert.equal(lines.filter((line) => line.ctx?.phase === 'deserialize').length, 1, 'no diagnostic for a valid cell');
+});
+
+test('materialize: non-strategy kinds deserialize silently — no diagnostic, raw retained', () => {
+  const { lines, run } = captureSwallowed();
+  const fields = {
+    note: { kind: 'ephemeral' },
+    ann: { kind: 'annotatedText' },
+  };
+  const row = run(() => materializeStoredRow({ id: '1', note: 'raw-ephemeral', ann: 'raw-annotated' }, fields));
+  assert.equal(row.note, 'raw-ephemeral');
+  assert.equal(row.ann, 'raw-annotated');
+  assert.equal(lines.length, 0, 'non-strategy kinds emit nothing, not even at trace');
+});
+
+test('projection: stored-computed failure rethrows with the original error as cause', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const projection = createEntityProjection({
+      name: 'CauseNote',
+      fields: { body: { kind: 'value', type: 'text' } },
+      verbs: {
+        created: { type: 'CauseNote.created' },
+        updated: { type: 'CauseNote.updated' },
+        removed: { type: 'CauseNote.removed' },
+      },
+      storedComputedFields: [['double', { compute: () => { throw new Error('compute-secret'); } }]],
+      sideTableStrategyEntries: [],
+    });
+    const event = {
+      type: 'CauseNote.created',
+      handle: parseEventType('CauseNote.created'),
+      data: { id: 'n1', body: 'hi' },
+    };
+    assert.throws(
+      () => projection.apply(event, db),
+      (err) => err.message === 'CauseNote.double computed.stored compute failed'
+        && err.cause instanceof Error
+        && err.cause.message === 'compute-secret',
+    );
+  } finally {
+    db.close();
+  }
 });

@@ -1,7 +1,7 @@
 // projected.async — stored computed fields updated by post-commit projection
 // (ADR #12, SPEC §5.3).
 
-import { text, number, computed, projected, raster, polyline, ref, scope, grant, read, write, subscribe, never, everyone } from '../build/index.mjs';
+import { text, number, json, computed, projected, raster, polyline, ref, scope, grant, read, write, subscribe, never, everyone } from '../build/index.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import workbench, {
   entity, resolveStrategy, validateMutation, ValidationError, createProjectedAsyncConsumer, resolveProjectedAsyncTriggerTypes, reconcileProjectedRecovery } from '../build/internal.mjs';
 import { readProjectedCursorFence } from '../build/projected-async.mjs';
+import { createLog, withLog } from '../build/log.mjs';
 import { principal } from '../build/principal.mjs';
 import { defineSqliteSchema, frameworkTableNames } from '../build/server.mjs';
 
@@ -1174,5 +1175,47 @@ test('reconcileProjectedRecovery skips scopes for entities with no projected.asy
   const result = await reconcileProjectedRecovery(db, entities);
   assert.equal(result.recomputed, 0, 'non-projected entity not touched');
   assert.equal(result.cleaned, 0, 'non-projected entity: nothing cleaned');
+  db.close();
+});
+
+test('projected.async: a corrupt json cell logs warn-unexpected and compute still receives the raw cell', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE PostDiag (id TEXT, payload TEXT, score REAL, ranked TEXT)');
+  db.exec("INSERT INTO PostDiag (id, payload, score) VALUES ('p1', 'corrupt{secret-row-value', 3)");
+  const seenPayloads = [];
+  const PostDiag = entity('PostDiag', {
+    payload: json(),
+    score: number(),
+    ranked: projected.async({
+      from: 'updated',
+      compute: async (row) => {
+        seenPayloads.push(row.payload);
+        return 1;
+      },
+    }),
+    grant: () => [scope(() => everyone()).can(() => grant(read, write, subscribe))],
+  });
+  const { executeFrameworkDDL } = await import('../build/ddl.mjs');
+  executeFrameworkDDL(db);
+  const consumer = createProjectedAsyncConsumer({ entities: new Map([[PostDiag.name, PostDiag]]) });
+  const lines = [];
+  const log = createLog({ level: 'trace', output: (level, channel, message, ctx) => lines.push({ level, channel, message, ctx }) });
+
+  await withLog(log, () => consumer([{ type: 'PostDiag.updated', scope: 'PostDiag:p1', data: { id: 'p1' } }], { db }));
+
+  // Fallback byte-identical: compute received the raw stored cell, and the
+  // consumer still wrote its result back.
+  assert.deepEqual(seenPayloads, ['corrupt{secret-row-value']);
+  const row = db.prepare("SELECT ranked FROM PostDiag WHERE id = 'p1'").get();
+  assert.equal(JSON.parse(row.ranked), 1, 'compute result still written back');
+  const diag = lines.filter((line) => line.ctx?.phase === 'projected-deserialize');
+  assert.equal(diag.length, 1, 'exactly one projected-deserialize diagnostic');
+  assert.equal(diag[0].level, 'warn');
+  assert.equal(diag[0].channel, 'projected');
+  assert.equal(diag[0].ctx.classification, 'unexpected');
+  assert.equal(diag[0].ctx.entity, 'PostDiag');
+  assert.equal(diag[0].ctx.field, 'payload');
+  assert.equal(diag[0].ctx.errorName, 'SyntaxError');
+  assert.equal(JSON.stringify(diag[0].ctx).includes('secret-row-value'), false, 'row values are never emitted');
   db.close();
 });

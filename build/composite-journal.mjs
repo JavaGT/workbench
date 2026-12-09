@@ -201,12 +201,10 @@ function parentScopesFor(db          , plans                                    
         return null;
       }
     } else {
-      // Forward step: parent rows holding fk = this row's id. Bounded reverse
-      // lookup; each match is one candidate scope path.
+      // Forward step: parents holding fk = this id; a failed lookup swallows to null, caller invalidates.
       const identifier = step.fk.replace(/[^A-Za-z0-9_]/g, '');
       if (!identifier || identifier !== step.fk || index !== 0) return null;
-      const rows = db.prepare(`SELECT id FROM ${step.parentEntity} WHERE ${identifier} = ?`).all(currentRow.id);
-      return rows.map((parent) => `${plan.declaration}:${String(parent.id)}`);
+      try { return db.prepare(`SELECT id FROM ${step.parentEntity} WHERE ${identifier} = ?`).all(currentRow.id).map((parent) => `${plan.declaration}:${String(parent.id)}`); } catch { return null; }
     }
   }
   return null;
@@ -619,7 +617,9 @@ export function routeCompositeEvent(db          , plans                         
         continue;
       }
       const scope = `${plan.declaration}:${parentId}`;
-      const childRows = db.prepare(`SELECT id FROM ${branch.entity} WHERE ${require.childRef.replace(/[^A-Za-z0-9_]/g, '')} = ?`).all(row.id);
+      // A failed child lookup invalidates here, never propagates (see above).
+      let childRows                           ;
+      try { childRows = db.prepare(`SELECT id FROM ${branch.entity} WHERE ${require.childRef.replace(/[^A-Za-z0-9_]/g, '')} = ?`).all(row.id); } catch { add({ scope: '', declaration: plan.declaration, actionId: event.actionId, affected: [], invalidating: true }); continue; }
       for (const child of childRows) {
         add({
           scope, declaration: plan.declaration, actionId: event.actionId,

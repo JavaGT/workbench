@@ -972,3 +972,88 @@ test('REGRESSION: require-carrying branch projects an update as put-keyed, not r
   );
   assert.ok(!ops.some((op) => op.op === 'remove-keyed' && op.id === 'c1'), 'the renamed row is never removed');
 });
+
+// REGRESSION (forward parent lookup): a 'one' relation resolves its owning
+// scope by reverse lookup on the PARENT table (Project.leadCodeId -> Code).
+// When that parent table is gone (schema drift), the failed lookup must take
+// the existing null -> declaration-wide invalidation path: the unrelated Code
+// mutation still commits. Pre-fix the raw SQLite throw propagated through
+// the journal hook and rolled the mutation back (dispatch ok:false).
+// Positive control (parent present) routes precisely, with no invalidation.
+test('REGRESSION forward parent lookup failure invalidates without rolling back the mutation', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    CREATE TABLE Code (id TEXT PRIMARY KEY, label TEXT);
+    CREATE TABLE Project (id TEXT PRIMARY KEY, name TEXT, leadCodeId TEXT REFERENCES Code(id));
+  `);
+  const Code = entity('Code', {
+    label: text(),
+    grant: () => grant(read, subscribe),
+  });
+  const Project = entity('Project', {
+    name: text(),
+    leadCodeId: ref(Code, { optional: true }),
+    grant: [scope(() => everyone()).can(() => grant(read, subscribe))],
+  });
+  const app = workbench({
+    db,
+    entities: [Project, Code],
+    actions: [
+      crudAction('Project', (payload) => `Project:${payload.row.id}`, () => true),
+      crudAction('Code', (payload) => `Project:${payload.projectId}`, () => true),
+    ],
+  });
+  app.attachLiveDelivery({
+    principalOf: () => alice,
+    snapshots: [snapshot(Project, {
+      output: object({
+        name: select(Project.field.name),
+        lead: _one(Code, { via: Project.field.leadCodeId, select: select(Code.field.label) }),
+      }),
+    })],
+  });
+  await app.ddl();
+  app.listen(0);
+  await app.ready;
+  t.after(async () => {
+    app.httpServer.closeAllConnections?.();
+    await app.shutdown();
+    db.close();
+  });
+
+  // Seed: Project exists (leading nowhere yet), Code code1 exists, then the
+  // parent pointer is aimed at code1 (direct SQL, as other tests seed drift).
+  await dispatchOk(app, { actionId: 'fwd-p1', type: 'project.write', scope: 'Project:p1', payload: { exists: false, row: { id: 'p1', name: 'R', leadCodeId: null } }, principal: alice });
+  await dispatchOk(app, { actionId: 'fwd-seed', type: 'code.write', scope: 'Project:p1', payload: { exists: false, projectId: 'p1', row: { id: 'code1', label: 'Lead' } }, principal: alice });
+  db.prepare("UPDATE Project SET leadCodeId = 'code1' WHERE id = 'p1'").run();
+
+  // Positive control: parent present, the forward lookup routes precisely.
+  await dispatchOk(app, { actionId: 'fwd-pos', type: 'code.write', scope: 'Project:p1', payload: { exists: true, projectId: 'p1', row: { id: 'code1', label: 'Lead2' } }, principal: alice });
+  const posEntries = db.prepare("SELECT * FROM _CompositeChange WHERE actionId = 'fwd-pos'").all();
+  assert.equal(posEntries.length, 1, 'positive control journals exactly one entry');
+  assert.equal(Number(posEntries[0].invalidating), 0, 'positive control does not invalidate');
+  assert.equal(posEntries[0].scope, 'Project:p1', 'positive control routes to the owning scope');
+  assert.deepEqual(JSON.parse(posEntries[0].affected), [{ branch: 'lead', entity: 'Code', id: 'code1', reason: 'update' }], 'positive control affected fact is precise');
+
+  // Schema drift: the forward parent table disappears. The next Code
+  // mutation must still commit and journal a declaration-wide invalidation
+  // carrying no partial affected fact.
+  db.exec('ALTER TABLE Project RENAME TO Project_drifted');
+  try {
+    let drift;
+    try {
+      drift = await app.dispatch({ actionId: 'fwd-drift', type: 'code.write', scope: 'Project:p1', payload: { exists: false, projectId: 'p1', row: { id: 'code2', label: 'Drift' } }, principal: alice });
+    } catch (err) {
+      drift = { ok: false, error: String(err) };
+    }
+    assert.equal(drift.ok, true, `mutation commits despite failed forward lookup: ${JSON.stringify(drift).slice(0, 300)}`);
+    assert.equal(db.prepare("SELECT label FROM Code WHERE id = 'code2'").get()?.label, 'Drift', 'mutation row committed (no rollback)');
+    const driftEntries = db.prepare("SELECT * FROM _CompositeChange WHERE actionId = 'fwd-drift'").all();
+    assert.equal(driftEntries.length, 1, 'drift journals exactly one entry');
+    assert.equal(Number(driftEntries[0].invalidating), 1, 'drift entry invalidates declaration-wide');
+    assert.equal(driftEntries[0].scope, '', 'drift entry is declaration-wide (no guessed scope)');
+    assert.deepEqual(JSON.parse(driftEntries[0].affected), [], 'no partial affected fact written');
+  } finally {
+    db.exec('ALTER TABLE Project_drifted RENAME TO Project');
+  }
+});

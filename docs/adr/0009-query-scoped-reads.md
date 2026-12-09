@@ -154,6 +154,46 @@ Optimistic apply stays a visible placeholder. The query page is not a second
 fold. An acknowledged write must not disappear under an older page:
 `acceptQueryPage` rejects `incoming.revision < held.revision`.
 
+### 6. One filter, two projections
+
+The typed filter grammar is declared once and compiled once. `compileQueryContract`
+normalizes it to a tree of terms, and the SQL compiler is the only leaf
+compiler. `compileQueryRowFilter` projects that **same normalized tree** into a
+JavaScript decision over rows a caller already holds, so a client or an overlay
+can ask the server's question without a database.
+
+This is not a second grammar and not a second authorization path: it re-decides
+nothing about which fields, operators or values are legal, and it reuses the
+three-valued reference implementation the authorization scope established
+(`scope-sql.ts`: `sqlNull`, `sqliteEqual`, `UNEVALUABLE`) together with the SQL
+compiler's own value binding and field typing.
+
+Four verdicts carry the semantics, and the distinction between the last two is
+load-bearing:
+
+| Verdict | Meaning | Effect at the top | Under `not` |
+| --- | --- | --- | --- |
+| `true` / `false` | the database decides | keep / drop | inverted |
+| SQL NULL | a comparison against a NULL cell | drop | **true**, via the compiler's `COALESCE(..., 0)` |
+| unevaluable | the row omits a filtered field | uncertain | still uncertain |
+
+An unevaluable row is never flippable into membership, which is what makes the
+`decide` verdict safe for an overlay: `uncertain` must fall back to a bounded
+refetch rather than being treated as a drop.
+
+The grammar admits range operators only on `number`, `date` and `epoch` fields,
+so a text-to-text ordering comparison cannot be expressed through this contract
+today. The projection still compares text as BINARY (code point) order rather
+than JavaScript's UTF-16 order, so a caller reusing it over a dynamic column
+does not silently inherit a different collation.
+
+`test/query-filter-agreement.test.mjs` holds the two projections together: one
+seeded corpus, every operator and boolean shape, and for each case the ids the
+SQL page keeps must equal the ids the row filter keeps. The corpus carries the
+cells where a naive predicate diverges — NULL versus empty text, numeric text,
+LIKE metacharacters in needle and cell, ASCII-only case folding, astral
+ordering, and a text cell in a date column.
+
 ## Module
 
 `src/query-scoped-read.ts` — contract compiler, authorized page execution,
@@ -172,6 +212,9 @@ compiled host grants, the revision fence, keyset pagination, and invalidation
 signals. Dynamic sort-by-property-value and multi-field dynamic AND/OR in one
 request are deferred; phase 2 sorts declared host fields and applies one
 dynamic predicate.
+
+`src/query-row-filter.ts` — the JavaScript projection of a compiled contract's
+filter (§6). It reads the compiled tree; it does not parse or validate one.
 
 ## Resolved decisions (owner, 2026-09-13)
 

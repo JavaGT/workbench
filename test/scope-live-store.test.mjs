@@ -8,7 +8,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function fakeChannel() {
+function fakeChannel({ ackSeq = 1, queuedOnSubscribe = [] } = {}) {
   let onEvent;
   let onCheckpoint;
   return {
@@ -17,7 +17,10 @@ function fakeChannel() {
       this.scope = scope;
       onEvent = listener;
       onCheckpoint = options.onCheckpoint;
-      return Promise.resolve({ currentSeq: 1 });
+      // Frames arriving during the subscribe await queue behind bootstrap
+      // (the store is not ready yet), exactly as on a real channel.
+      for (const seq of queuedOnSubscribe) this.emit(seq, 'Value.added', { value: `v${seq}` }, `a${seq}`);
+      return Promise.resolve({ currentSeq: ackSeq });
     },
     unsubscribeScope() { return Promise.resolve(); },
     close() {},
@@ -35,8 +38,8 @@ function response(body) {
   return { ok: true, status: 200, json: async () => body };
 }
 
-function setup({ sendAction, replay = [] } = {}) {
-  const channel = fakeChannel();
+function setup({ sendAction, replay = [], ackSeq, queuedOnSubscribe } = {}) {
+  const channel = fakeChannel({ ackSeq, queuedOnSubscribe });
   const fetchImpl = async (url) => String(url).includes('/snapshot')
     ? response({ snapshot: { values: [] }, cursors: { 'project:p1': 1 } })
     : response({ scope: 'project:p1', events: replay });
@@ -199,6 +202,38 @@ describe('ScopeLiveStore', () => {
     assert.equal(store.cursor, 1, 'empty replay must not advance the cursor');
     assert.deepEqual(store.snapshot, { values: [] });
     assert.equal(store.status, 'stale', 'a known-ahead checkpoint with an empty replay must escalate, not idle');
+    store.close();
+  });
+
+  it('does not silently idle when the subscribe ack jumps past a queued gap frame', async () => {
+    const { store } = setup({
+      ackSeq: 5,
+      queuedOnSubscribe: [3],
+      replay: [{ scope: 'project:p1', seq: 2, type: 'Value.added', data: { value: 'two' }, actionId: 'a2' }],
+    });
+    await store.ready;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.equal(store.cursor, 1, 'replay reaching only seq 2 must not settle below the ack seq 5');
+    assert.deepEqual(store.snapshot, { values: [] }, 'the queued seq-3 frame stays unapplied');
+    assert.equal(store.status, 'stale', 'an ack floor the replay cannot cover must escalate, not idle');
+    store.close();
+  });
+
+  it('settles idle when bootstrap replay covers the subscribe ack past a queued frame', async () => {
+    const { store } = setup({
+      ackSeq: 5,
+      queuedOnSubscribe: [3],
+      replay: [2, 3, 4, 5].map((seq) => ({
+        scope: 'project:p1', seq, type: 'Value.added', data: { value: `v${seq}` }, actionId: `a${seq}`,
+      })),
+    });
+    await store.ready;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.equal(store.cursor, 5);
+    assert.deepEqual(store.snapshot, { values: ['v2', 'v3', 'v4', 'v5'] });
+    assert.equal(store.status, 'idle', 'a covered ack floor must not strand a healthy bootstrap');
     store.close();
   });
 });

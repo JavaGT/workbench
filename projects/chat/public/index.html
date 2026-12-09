@@ -72,7 +72,7 @@
 
   <script type="module">
     import { createAuthClient, createLiveStore } from '/workbench.mjs';
-    import { submitDraft } from './chat-messages.mjs';
+    import { isNearBottom, markSeen, stickToBottomOnAppend, submitDraft } from './chat-messages.mjs';
 
     const auth = createAuthClient({ baseUrl: '' });
     const me = { id: null, username: null };
@@ -148,6 +148,11 @@
 
     // --- one chat open ---
     async function openChat(chatId) {
+      // Reset the seen set only when switching chats. Re-opening the SAME
+      // chat (loadChats refreshes via openChat) must not re-count the whole
+      // history as newly appended — that is what yanked scrolled-up readers
+      // to the bottom on every refresh.
+      if (chatId !== currentChatId) seenMessageIds = new Set();
       currentChatId = chatId;
       // refresh the active highlight
       for (const el of $('chatlist').children) {
@@ -155,7 +160,6 @@
       }
       $('send').classList.remove('hidden');
       $('senderr').textContent = '';
-      seenMessageIds = new Set();
       await renderMessages();
       startPolling();
     }
@@ -171,17 +175,21 @@
       if (!res.ok) { $('messages').innerHTML = '<p style="color:#b91c1c">cannot read this chat</p>'; return; }
       const rows = await res.json();
       const box = $('messages');
+      // Capture near-bottom BEFORE the rebuild below resets scroll metrics:
+      // a reader scrolled up must not be yanked to the bottom when a poll
+      // appends. On first open the box is empty, which counts as near the
+      // bottom, so a fresh chat still opens at the latest message.
+      const wasNearBottom = isNearBottom(box);
       box.innerHTML = '';
-      let appended = false;
+      const appended = markSeen(rows, seenMessageIds);
       for (const m of rows) {
-        if (!seenMessageIds.has(m.id)) { appended = true; seenMessageIds.add(m.id); }
         const div = document.createElement('div');
         div.className = 'msg' + (m.author === me.id ? ' mine' : '');
         const when = new Date(m.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         div.innerHTML = `<span class="meta">@${escapeHtml(m.author)} ${when}</span>${escapeHtml(m.body)}`;
         box.appendChild(div);
       }
-      if (appended) box.scrollTop = box.scrollHeight;
+      stickToBottomOnAppend(box, { appended, wasNearBottom });
     }
 
     function startPolling() {

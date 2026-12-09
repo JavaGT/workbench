@@ -11,7 +11,7 @@ import { projectAnnotatedTextSnapshot } from './annotated-text-snapshot.mjs';
 import { authoringRedactionsForRecipient } from './annotated-text-recipient-projection.mjs';
 import { tryParseScopeKey } from './scope-handle.mjs';
 
-import { readSeq } from './committed-log.mjs';
+import { readSeq, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES } from './committed-log.mjs';
 import { invalidationRecovery } from './invalidation-ledger.mjs';
 import { readSnapshotTxn } from './driver.mjs';
 import { compileSnapshots, captureSnapshot, authorizeSnapshot, projectSnapshot } from './snapshot-projection.mjs';
@@ -196,12 +196,16 @@ function jsonSnapshot(value         , path = 'snapshot', ancestors = new Set    
 
 
 
+
+
+
 // Package-private assembly for an application-owned activation. The public
 // factory below deliberately returns only the delivery protocol; application
 // lifecycle wiring retains the committed consumer, the shared core (which the
 // WebSocket transport presents over the same authority), and shutdown.
-export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, snapshots, principalSnapshots, principalSnapshotAuthorize, schema, log = null, maxCatchupEvents = 1000, includeActionId = true }                          )                                                                                                                                                                                                   {
+export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, snapshots, principalSnapshots, principalSnapshotAuthorize, schema, log = null, maxCatchupEvents = DEFAULT_MAX_CATCHUP_EVENTS, maxCatchupBytes = DEFAULT_MAX_CATCHUP_BYTES, includeActionId = true }                          )                                                                                                                                                                                                   {
   if (!Number.isSafeInteger(maxCatchupEvents) || maxCatchupEvents < 1) throw new TypeError('maxCatchupEvents must be a positive safe integer');
+  if (!Number.isSafeInteger(maxCatchupBytes) || maxCatchupBytes < 1) throw new TypeError('maxCatchupBytes must be a positive safe integer');
   const resolveEntity = typeof entities === 'function' ? entities : (name        ) => entities.get(name);
   const composites = compileSnapshots(snapshots, resolveEntity, db         )                                ;
   // Composite patch plans derive from the SAME compiled declarations (#122):
@@ -417,6 +421,11 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
       }
     },
     log,
+    // The same budgets gate the subscribe/catchUp loop inside the core, so
+    // a long gap arriving over a live subscription is bounded too — not
+    // just the one-shot catch-up pre-checks below (#332).
+    maxCatchupEvents,
+    maxCatchupBytes,
   });
 
   const delivery                    = {
@@ -585,7 +594,7 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
       if (input.document) {
         // Document-bound catch-up may still fold sequential text envelopes when
         // the core can project them; long gaps and non-foldable ops bootstrap.
-        if (core.exceedsCatchupLimit(input.scope, typeof input.after === 'object' ? input.after?.anchor ?? 0 : input.after ?? 0, maxCatchupEvents)) {
+        if (core.exceedsCatchupBudget(input.scope, typeof input.after === 'object' ? input.after?.anchor ?? 0 : input.after ?? 0)) {
           return this.bootstrap({ principal: input.principal, scope: input.scope, document: input.document });
         }
         const row = await this.authorizeAnnotatedTextDocument(input.document, input.principal);
@@ -615,6 +624,12 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
         if (!cursor || typeof cursor !== 'object' || !('aggregate' in cursor) || cursor.aggregate !== aggregateRevision()) {
           return this.bootstrap({ principal: input.principal, scope: input.scope });
         }
+        // Bounded composite catch-up (#332): the same pre-decode budget the
+        // plain path runs, before the core re-reads the anchor history. Any
+        // fallback is the full authorized snapshot — never a partial.
+        if (typeof cursor.anchor === 'number' && core.exceedsCatchupBudget(input.scope, cursor.anchor)) {
+          return this.bootstrap({ principal: input.principal, scope: input.scope });
+        }
         const result = await core.catchup({ ...input, after: cursor.anchor });
         // Core admission awaits authorization. Never return an anchor catch-up
         // paired with the aggregate revision observed before that await.
@@ -625,7 +640,7 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
       }      // Never materialize an unbounded retained history merely to discover it
       // cannot fit a transport frame. A fresh paired recipient snapshot is the
       // canonical opaque recovery for a long gap.
-      if (core.exceedsCatchupLimit(input.scope, input.after         , maxCatchupEvents)) {
+      if (core.exceedsCatchupBudget(input.scope, input.after         )) {
         return this.bootstrap({ principal: input.principal, scope: input.scope });
       }
       return core.catchup(input                                                                                          )                                           ;

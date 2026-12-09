@@ -4,8 +4,12 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { createLiveDeliveryCore } from '../build/live-delivery-core.mjs';
 import { createLiveEnvelopeBuilder } from '../build/live-delivery-envelope.mjs';
+import { createLiveDelivery } from '../build/live-delivery-public.mjs';
+import { readSincePage, historyBudget } from '../build/committed-log.mjs';
 import { executeFrameworkDDL } from '../build/ddl.mjs';
 import { scope } from '../build/scope.mjs';
+import { grant, read, subscribe } from '../build/grant.mjs';
+import { snapshot } from '../build/index.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -1847,4 +1851,147 @@ test('(24) terminal abort still revokes exactly once alongside an explicitly uns
 
   core.close();
   assert.equal(revokes, 1, 'no double-release from close after abort');
+});
+
+// ---- (#332) bounded catch-up history: budget pre-check + capped page ----
+
+test('(25) readSincePage returns the exact bounded page in seq order from a mid cursor', () => {
+  const db = makeDb();
+  insertRow(db, 'n1', 'hello');
+  for (let seq = 1; seq <= 5; seq += 1) appendEvent(db, 'Note:n1', seq, 'Note.updated', { title: `t${seq}` });
+
+  assert.deepEqual(readSincePage(db, 'Note:n1', 0, 2).map((event) => event.seq), [1, 2]);
+  assert.deepEqual(readSincePage(db, 'Note:n1', 2, 2).map((event) => event.seq), [3, 4], 'mid-cursor remainder pages forward');
+  assert.deepEqual(readSincePage(db, 'Note:n1', 3, 10).map((event) => event.seq), [4, 5]);
+  assert.deepEqual(readSincePage(db, 'Note:n1', 5, 10), []);
+  assert.throws(() => readSincePage(db, 'Note:n1', 0, 0), /readSincePage limit/);
+
+  const stored = (seq) => JSON.stringify({ title: `t${seq}` }).length;
+  assert.deepEqual(historyBudget(db, 'Note:n1', 0), { count: 5, storedBytes: stored(1) + stored(2) + stored(3) + stored(4) + stored(5) });
+  assert.deepEqual(historyBudget(db, 'Note:n1', 3), { count: 2, storedBytes: stored(4) + stored(5) });
+  assert.deepEqual(historyBudget(db, 'Note:n0', 0), { count: 0, storedBytes: 0 });
+});
+
+test('(26) subscribe after 0 over the catch-up budget delivers only a resync and keeps the cursor', async () => {
+  const db = makeDb();
+  insertRow(db, 'n1', 'hello');
+  for (let seq = 1; seq <= 5; seq += 1) appendEvent(db, 'Note:n1', seq, 'Note.updated', { title: `t${seq}` });
+
+  const batches = [];
+  const core = createLiveDeliveryCore({
+    db,
+    entities: new Map([['Note', makeEntityRecord('Note')]]),
+    mayVerb: alwaysAllow,
+    projectRecipient: simpleProjector,
+    maxCatchupEvents: 2,
+  });
+
+  const subscription = await core.subscribe({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1', after: 0, paused: true, signal: null,
+    deliver: async (batch) => { batches.push(batch); },
+  });
+  assert.equal(await subscription.activate(), 0, 'the cursor must not advance on an over-budget replay');
+  assert.equal(batches.length, 1, 'exactly one delivery');
+  assert.deepEqual(batches[0], [{ type: 'resync', entity: 'Note', id: 'n1', seq: 0, reason: 'recipient-snapshot-required' }], 'one resync control, no event envelopes');
+
+  // Recovery converges from a snapshot at the head, not from the replay.
+  const boot = await core.bootstrap({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1',
+    snapshot: ({ principal, scope }) => core.snapshot({ principal, scope }),
+  });
+  assert.equal(boot.kind, 'snapshot');
+  assert.equal(boot.cursor, 5, 'bootstrap converges at the committed head');
+
+  const atHead = [];
+  await core.subscribe({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1', after: boot.cursor, signal: null,
+    deliver: async (batch) => { atHead.push(...batch); },
+  });
+  assert.equal(atHead.length, 0, 'nothing is owed past the snapshot cursor');
+  core.close();
+});
+
+test('(27) a few huge events over the byte budget resync even under the event budget', async () => {
+  const db = makeDb();
+  insertRow(db, 'n1', 'hello');
+  appendEvent(db, 'Note:n1', 1, 'Note.updated', { title: 'x'.repeat(200) });
+  appendEvent(db, 'Note:n1', 2, 'Note.updated', { title: 'y'.repeat(200) });
+
+  const batches = [];
+  const core = createLiveDeliveryCore({
+    db,
+    entities: new Map([['Note', makeEntityRecord('Note')]]),
+    mayVerb: alwaysAllow,
+    projectRecipient: simpleProjector,
+    maxCatchupEvents: 1000,
+    maxCatchupBytes: 64,
+  });
+  assert.equal(core.exceedsCatchupBudget('Note:n1', 0), true, 'count is under, stored bytes are over');
+  assert.equal(core.exceedsCatchupBudget('Note:n1', 2), false);
+
+  const subscription = await core.subscribe({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1', after: 0, paused: true, signal: null,
+    deliver: async (batch) => { batches.push(batch); },
+  });
+  assert.equal(await subscription.activate(), 0, 'cursor unmoved on the byte arm');
+  assert.deepEqual(batches, [[{ type: 'resync', entity: 'Note', id: 'n1', seq: 0, reason: 'recipient-snapshot-required' }]]);
+  core.close();
+});
+
+test('(28) a terminal-removal-only batch bypasses the catch-up byte budget', async () => {
+  const db = makeDb();
+  appendEvent(db, 'Note:n1', 1, 'Note.removed', { id: 'n1' });
+
+  const delivered = [];
+  let revokes = 0;
+  const core = createLiveDeliveryCore({
+    db,
+    entities: new Map([['Note', makeEntityRecord('Note')]]),
+    mayVerb: alwaysAllow,
+    projectRecipient: simpleProjector,
+    maxCatchupBytes: 1,
+  });
+
+  const subscription = await core.subscribe({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1', after: 0, paused: true, signal: null, allowTerminal: true,
+    deliver: async (batch) => { delivered.push(...batch); },
+    revoke: () => { revokes += 1; },
+  });
+  assert.equal(await subscription.activate(), 1, 'the terminal removal is acknowledged past the budget');
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].type, 'Note.removed');
+  assert.equal(revokes, 1, 'the terminal path still revokes exactly once');
+  core.close();
+});
+
+test('(29) composite catchup over the budget falls back to a snapshot', async () => {
+  const db = makeDb();
+  db.exec('CREATE TABLE Project (id TEXT PRIMARY KEY, name TEXT)');
+  db.prepare('INSERT INTO Project VALUES (?, ?)').run('p1', 'One');
+  for (let seq = 1; seq <= 3; seq += 1) appendEvent(db, 'Project:p1', seq, 'Project.updated', { id: 'p1', name: 'One' });
+
+  const project = {
+    name: 'Project',
+    fields: { name: { kind: 'value', type: 'text' } },
+    field: { id: { fieldName: 'id' }, name: { fieldName: 'name' } },
+    grant: () => [scope(() => true).can(() => grant(read, subscribe))],
+    scopeFilter: () => ({ sql: '1=1', params: {} }),
+    hydrate: (row) => ({ ...row }),
+  };
+  const declaration = snapshot(project, { output: snapshot.object({ name: snapshot.select(project.field.name) }) });
+  const delivery = createLiveDelivery({
+    db,
+    entities: new Map([['Project', project], ['Note', makeEntityRecord('Note')]]),
+    mayVerb: alwaysAllow,
+    snapshots: [declaration],
+    maxCatchupEvents: 2,
+  });
+
+  const result = await delivery.catchup({
+    principal: { type: 'user', id: 'u1' }, scope: 'Project:p1',
+    after: { anchor: 0, aggregate: 0 },
+  });
+  assert.equal(result.kind, 'snapshot', 'an over-budget composite replay snapshots instead of catching up');
+  assert.equal(result.cursor.anchor, 3, 'the snapshot pairs with the committed head');
+  assert.equal(result.snapshot.name, 'One');
 });

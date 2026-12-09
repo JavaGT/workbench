@@ -28,7 +28,7 @@
 // projectors that suppress certain event types — the consumer has acknowledged
 // them and should not re-deliver on reconnect.
 
-import { readSeq, readSince } from './committed-log.mjs';
+import { readSeq, readSincePage, historyBudget, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES } from './committed-log.mjs';
 
 import { prepareCached } from './driver.mjs';
 import { readRevision } from './live-revision.mjs';
@@ -58,6 +58,12 @@ function deniedError(scope        )                            {
   (error                     ).code = 'live-delivery-revoked';
   return error;
 }
+
+
+
+
+
+
 
 
 
@@ -165,6 +171,10 @@ function deniedError(scope        )                            {
 
 
 
+                                
+
+
+
 
 
 
@@ -186,11 +196,13 @@ export function classifyLiveScope(
   return entity?.tier === 'live' ? Object.freeze({ kind: 'collection', entity }) : null;
 }
 
-export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, projectRecipient, createProjectRecipient, scopeVisible = () => true, log = null }                         )                   {
+export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, projectRecipient, createProjectRecipient, scopeVisible = () => true, log = null, maxCatchupEvents = DEFAULT_MAX_CATCHUP_EVENTS, maxCatchupBytes = DEFAULT_MAX_CATCHUP_BYTES }                         )                   {
   if (!db) throw new Error('live-delivery-core: db is required');
   if (!entities) throw new Error('live-delivery-core: entities is required');
   if (!mayVerb) throw new Error('live-delivery-core: mayVerb is required');
   if (typeof projectRecipient !== 'function') throw new Error('live-delivery-core: projectRecipient must be a function');
+  if (!Number.isSafeInteger(maxCatchupEvents) || maxCatchupEvents < 1) throw new TypeError('maxCatchupEvents must be a positive safe integer');
+  if (!Number.isSafeInteger(maxCatchupBytes) || maxCatchupBytes < 1) throw new TypeError('maxCatchupBytes must be a positive safe integer');
 
   const resolveEntity = typeof entities === 'function' ? entities : (name        ) => entities.get(name);
   const subs = new Map                 ();
@@ -266,11 +278,13 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
   // unchanged maxSeq; population is cheap enough (Map set, shared timer) that
   // no subscriber-count gating is needed — one-shot catch-up storms and wake
   // bursts reuse the cache alike.
-  function readSinceShared(scope        , cursor        , maxSeq        )             {
-    const key = `${scope}\u0000${cursor}`;
+  function readSinceShared(scope        , cursor        , maxSeq        , limit        )             {
+    // The limit is part of the identity: a budget+1 page must never satisfy
+    // a different page size from cache (the +1 row is the hasMore proof).
+    const key = `${scope}\u0000${cursor}\u0000${limit}`;
     const hit = sharedReads.get(key);
     if (hit && hit.turn === readTurn && hit.maxSeq === maxSeq) return hit.events;
-    const events = readSince(db         , scope, cursor);
+    const events = readSincePage(db         , scope, cursor, limit);
     sharedReads.set(key, { events, maxSeq, turn: readTurn });
     if (sharedReads.size > SHARED_READ_MAX_ENTRIES) {
       const oldest = sharedReads.keys().next().value;
@@ -439,6 +453,11 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
     const row = db.prepare('SELECT COUNT(*) AS count FROM _Log WHERE scope = :scope AND seq > :after')
       .get({ scope, after });
     return Number(row?.count ?? 0) > limit;
+  }
+
+  function exceedsCatchupBudget(scope        , after        )          {
+    const budget = historyBudget(db         , scope, after);
+    return budget.count > maxCatchupEvents || budget.storedBytes > maxCatchupBytes;
   }
 
   // ---- Wake-burst shared reauthorization row ---------------------------------
@@ -681,8 +700,11 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
         // same synchronous stretch as both shared reads it validates.
         const maxSeq = sharedReadMaxSeq(sub.scope);
         let events                                                            ;
+        // Bounded page (#332): budget+1 rows — the extra row proves a longer
+        // history exists (hasMore) without decoding all of it.
+        const pageLimit = maxCatchupEvents + 1;
         try {
-          events = readSinceShared(sub.scope, sub.cursor, maxSeq)                                                                         ;
+          events = readSinceShared(sub.scope, sub.cursor, maxSeq, pageLimit)                                                                         ;
         } catch (err) {
           log?.error?.('live', 'readSince failed', { scope: sub.scope, cursor: sub.cursor, err: String(err) });
           removeSub(subId);
@@ -698,7 +720,11 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
         // removals for this entity may be projected; other committed rows in
         // the catch-up batch stay fail-closed. The terminal subscription is
         // then removed without acknowledging withheld events.
-        const terminalRemoval = !auth && events.length > 0 && events.every((event) => isTerminalRemoval(event                                           , sub.entityRec.name));
+        const hasMore = events.length > maxCatchupEvents;
+        // Fail closed on a truncated page: rows past the page could be
+        // non-terminal, so a hasMore page can never classify as a
+        // terminal-removal-only batch.
+        const terminalRemoval = !auth && !hasMore && events.length > 0 && events.every((event) => isTerminalRemoval(event                                           , sub.entityRec.name));
         const deliverableEvents = auth
           ? events
           : terminalRemoval ? events : [];
@@ -717,6 +743,28 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
           removeSub(subId); log?.error?.('live', 'subscribe denied', { scope: sub.scope }); return;
         }
         if (!sub.active) return;
+        // Catch-up budget (#332): re-authorization has passed (or this is a
+        // terminal-removal batch, which bypasses the shortcut entirely).
+        // An over-budget replay is never projected event by event — deliver
+        // only the resync envelope through the existing resync mechanism
+        // and leave the cursor unmoved, so recovery converges from a fresh
+        // snapshot at the head instead of a fabricated seq span.
+        if (auth && events.length > 0) {
+          const budget = historyBudget(db         , sub.scope, sub.cursor);
+          if (hasMore || budget.count > maxCatchupEvents || budget.storedBytes > maxCatchupBytes) {
+            const pendingResync = sub.resyncEnvelope;
+            const envelope = pendingResync ?? { type: 'resync', entity: handle.entity, id: handle.id, seq: sub.cursor, reason: 'recipient-snapshot-required' };
+            try {
+              await sub.deliver([envelope]);
+            } catch (err) {
+              log?.error?.('live', 'delivery callback threw', { scope: sub.scope, err: String(err) });
+              removeSub(subId);
+              throw new Error(`delivery callback threw for scope '${sub.scope}'`);
+            }
+            if (pendingResync && sub.resyncEnvelope === pendingResync) sub.resyncEnvelope = null;
+            return;
+          }
+        }
         const resyncEnvelope = sub.resyncEnvelope;
         if (events.length === 0 && !resyncEnvelope) {
           revocationsOwed -= 1;
@@ -834,10 +882,14 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
     let auth = handle ? reauthFor(entityRec, principal, handle) : null;
     if (!isCollection && !auth) {
       const terminalAuth = isLiveEntity(entityRec) ? reauthFor(entityRec, principal, parsedHandle , true) : null;
-      const unread = allowTerminal && !isLiveEntity(entityRec) ? readSince(db         , scope, after) : [];
+      // Page-capped (#332): budget+1 rows prove whether the unread suffix is
+      // fully visible; a hasMore page denies the terminal path (fail closed)
+      // because unseen rows could be non-terminal.
+      const unread = allowTerminal && !isLiveEntity(entityRec) ? readSincePage(db         , scope, after, maxCatchupEvents + 1) : [];
+      const unreadHasMore = unread.length > maxCatchupEvents;
       if (terminalAuth && terminalAuth.terminal && readRevision(db         , scope) > after) {
         auth = terminalAuth;
-      } else if (unread.length > 0 && unread.every((event) => isTerminalRemoval(event, entityRec.name))) {
+      } else if (!unreadHasMore && unread.length > 0 && unread.every((event) => isTerminalRemoval(event, entityRec.name))) {
         // A catch-up may begin immediately after deletion. Only a fully
         // contiguous suffix of this anchor's terminal removals is safe to
         // deliver without a current authorization row.
@@ -1011,10 +1063,12 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
       const terminalAuth = entityRec && handle && isLiveEntity(entityRec)
         ? reauthFor(entityRec, principal, handle, true)
         : null;
-      const unread = entityRec && !isLiveEntity(entityRec) ? readSince(db         , scope, after) : [];
+      // Page-capped (#332): a hasMore page denies the terminal path below.
+      const unread = entityRec && !isLiveEntity(entityRec) ? readSincePage(db         , scope, after, maxCatchupEvents + 1) : [];
+      const unreadHasMore = unread.length > maxCatchupEvents;
       if (terminalAuth?.terminal && readRevision(db         , scope) > after && await checkMayRow(entityRec , terminalAuth.row, principal)) {
         // The deletion anchor authorizes exactly one terminal absence delivery.
-      } else if (!entityRec || unread.length === 0 || !unread.every((event) => isTerminalRemoval(event, entityRec.name))) {
+      } else if (!entityRec || unread.length === 0 || unreadHasMore || !unread.every((event) => isTerminalRemoval(event, entityRec.name))) {
         return { kind: 'revoked' };
       }
     }
@@ -1052,5 +1106,5 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
     }
   }
 
-  return { bootstrap, catchup, subscribe, wake, resync, resyncScope, resyncEntity, onRevocation, revoke, close, snapshot, exceedsCatchupLimit };
+  return { bootstrap, catchup, subscribe, wake, resync, resyncScope, resyncEntity, onRevocation, revoke, close, snapshot, exceedsCatchupLimit, exceedsCatchupBudget };
 }

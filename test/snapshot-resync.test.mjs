@@ -353,3 +353,65 @@ test('snapshot row + cursor are read atomically — no split pair across the aut
   assert.equal(snap.snapshot.body, 'v0', 'row is the pre-commit snapshot');
   assert.equal(snap.seq, 0, 'cursor matches the row — no split pair across the auth await');
 });
+
+// ---- (#332) bounded events-since replay: budget pre-check before decode ----
+
+function seedLogEvent(db, scope, seq, type, data) {
+  db.prepare(
+    `INSERT INTO _Log (scope, seq, eventType, eventData, actionId, committedAt)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(scope, seq, type, JSON.stringify(data), `seed-${seq}`, new Date().toISOString());
+}
+
+function assertStale(body) {
+  assert.equal(body.resync, 'stale');
+  assert.equal(body.reason, 'recipient-snapshot-required');
+  assert.equal(body.events, undefined, 'no partial events on a budget hard-fail');
+}
+
+test('events-since over the event budget stales on both route shapes (#332)', async (t) => {
+  const { app, db, base } = await harness(t);
+  app.entities.get('Note').insert({ id: 'n1', body: 'hello', owner: 'u1' });
+  for (let seq = 1; seq <= 3; seq += 1) seedLogEvent(db, 'Note:n1', seq, 'Note.updated', { id: 'n1', body: `v${seq}` });
+  app.maxCatchupEvents = 2;
+
+  assertStale(await json(await fetch(`${base}/events-since/Note/n1?cursor=0`)));
+  assertStale(await json(await fetch(`${base}/events-since?scope=${encodeURIComponent('Note:n1')}&cursor=0`)));
+
+  // Under budget from a nearer cursor the replay still serves normally.
+  const ok = await json(await fetch(`${base}/events-since/Note/n1?cursor=2`));
+  assert.equal(ok.events.length, 1);
+  assert.equal(ok.events[0].seq, 3);
+});
+
+test('events-since byte budget: huge events under the count budget still stale (#332)', async (t) => {
+  const { app, db, base } = await harness(t);
+  app.entities.get('Note').insert({ id: 'n1', body: 'hello', owner: 'u1' });
+  for (let seq = 1; seq <= 2; seq += 1) seedLogEvent(db, 'Note:n1', seq, 'Note.updated', { id: 'n1', body: 'x'.repeat(400) });
+  app.maxCatchupBytes = 64;
+
+  assertStale(await json(await fetch(`${base}/events-since/Note/n1?cursor=0`)));
+  assertStale(await json(await fetch(`${base}/events-since?scope=${encodeURIComponent('Note:n1')}&cursor=0`)));
+});
+
+test('unauthorized over-budget events-since is denied, never a stale oracle (#332)', async (t) => {
+  const db2 = new DatabaseSync(':memory:');
+  const other = workbench({ db: db2 });
+  other.mount('/notes', ownedNote());
+  await other.ddl();
+  other.listen(0, { principalOf: () => ({ id: 'u2' }) });
+  await other.ready;
+  t.after(() => { other.httpServer.close(); db2.close(); });
+  const base = `http://127.0.0.1:${other.httpServer.address().port}`;
+
+  other.entities.get('Note').insert({ id: 'n1', body: 'hello', owner: 'u1' });
+  for (let seq = 1; seq <= 3; seq += 1) seedLogEvent(db2, 'Note:n1', seq, 'Note.updated', { id: 'n1', body: `v${seq}` });
+  other.maxCatchupEvents = 2;
+
+  for (const path of ['/events-since/Note/n1?cursor=0', `/events-since?scope=${encodeURIComponent('Note:n1')}&cursor=0`]) {
+    const response = await fetch(`${base}${path}`);
+    assert.ok([403, 404].includes(response.status), `unauthorized principal is denied, got ${response.status}`);
+    const body = await json(response);
+    assert.notEqual(body.resync, 'stale', 'authorization precedes any stale response — no budget oracle');
+  }
+});

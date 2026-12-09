@@ -374,6 +374,44 @@ export function readSince(db          , scope        , cursor        )          
   })            );
 }
 
+// Default catch-up history budgets (#332): a replay longer than this many
+// events, or carrying more than this many stored eventData characters,
+// must not be decoded or projected at all — the delivery seam answers
+// with the existing snapshot/resync recovery instead. `storedBytes` is a
+// stored-size proxy (SUM(LENGTH(eventData))), never a decoded size.
+export const DEFAULT_MAX_CATCHUP_EVENTS = 1000;
+export const DEFAULT_MAX_CATCHUP_BYTES = 8 * 1024 * 1024;
+
+// readSincePage — readSince bounded to `limit` rows (same SQL, same strict
+// decode). Callers read `budget + 1` rows: one row past the budget proves
+// a longer history exists without decoding all of it.
+export function readSincePage(db          , scope        , cursor        , limit        )             {
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new TypeError('readSincePage limit must be a positive safe integer');
+  }
+  const rows = prepareCached(db,
+    'SELECT * FROM _Log WHERE scope = :scope AND seq > :cursor ORDER BY seq LIMIT :limit',
+  ).all({ scope, cursor, limit });
+  return rows.map((r) => ({
+    ...r,
+    data: decodeLogRowData(r                         ),
+  })            );
+}
+
+// historyBudget — the size of the replay a cursor still owes, computed
+// WITHOUT decoding any row: COUNT(*) plus SUM(LENGTH(eventData)) over
+// seq > cursor. This is the pre-check every bounded catch-up path runs
+// before it decides to decode (and project) a page.
+export function historyBudget(db          , scope        , cursor        )                                         {
+  const row = prepareCached(db,
+    'SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(eventData)), 0) AS storedBytes FROM _Log WHERE scope = :scope AND seq > :cursor',
+  ).get({ scope, cursor });
+  return {
+    count: Number(row?.count ?? 0),
+    storedBytes: Number(row?.storedBytes ?? 0),
+  };
+}
+
 // minSeqForScope — the oldest retained event seq for a scope. Used by the
 // resync route to detect a gap that can never be filled (cursor-behind-retention).
 // Returns null when the scope has no events.

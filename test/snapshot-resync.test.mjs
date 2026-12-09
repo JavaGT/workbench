@@ -6,7 +6,7 @@
 // `{resync:'stale'}` — forcing a full re-bootstrap. Never a silent truncate
 // (eng-review §3.6, the single non-negotiable correctness property; spec #1, D6/D7).
 
-import { text, ref, scope, grant, read, write, subscribe } from '../build/index.mjs';
+import { text, ref, scope, grant, read, write, subscribe, annotatedText } from '../build/index.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -457,4 +457,52 @@ test('events-since budget override at MAX_SAFE_INTEGER fails closed to defaults 
 
   const ok = await json(await fetch(`${base}/events-since/Note/n1?cursor=0`));
   assert.equal(ok.events.length, 3, 'MAX_SAFE_INTEGER override falls back to defaults instead of overflowing budget+1');
+});
+
+// The retired-annotated-document scope lookup must page the log in budget
+// batches (#332): the target event is the OLDEST row, five junk rows are
+// newer, and the batch budget is 2 — resolving Project:p1 requires paging
+// newest-first (2+2+2), never one unbounded whole-log materialization.
+test('retired annotated document scope lookup pages the log in budget batches (#332)', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  const app = workbench({ db });
+  app.mount('/docs', entity('RetiredDoc', {
+    project: ref('Project'),
+    body: annotatedText({ project: 'project', owner: 'owner' }),
+    owner: ref('User', { role: 'owner', readonly: true }),
+    grant: () => [
+      scope(({ is }) => is.owner()).can(async ({ is }) =>
+        (await is.owner()) ? grant(read, write, subscribe) : grant(read)),
+    ],
+  }));
+  await app.ddl();
+  app.listen(0, { principalOf: () => ({ id: 'u1' }) });
+  await app.ready;
+  t.after(() => { app.httpServer.close(); db.close(); });
+  const base = `http://127.0.0.1:${app.httpServer.address().port}`;
+
+  seedLogEvent(db, 'Project:p1', 1, 'RetiredDoc.created', { id: 'd1' });
+  for (let seq = 1; seq <= 5; seq += 1) seedLogEvent(db, 'Other:x', seq, 'Other.updated', { id: `o${seq}` });
+  db.prepare("INSERT INTO _Cursor (scope, lastSeq) VALUES ('Project:p1', 7)").run();
+  db.prepare("INSERT INTO _DeletedRowAnchor (entity, id, row, deletedAt) VALUES ('RetiredDoc', 'd1', ?, '2026-01-01T00:00:00Z')")
+    .run(JSON.stringify({ id: 'd1', owner: 'u1', body: '' }));
+  app.maxCatchupEvents = 2;
+
+  // Bound proof: no single _Log/rowid statement may return more than one batch.
+  let maxBatch = 0;
+  const originalPrepare = db.prepare.bind(db);
+  db.prepare = (sql, ...rest) => {
+    const stmt = originalPrepare(sql, ...rest);
+    if (!sql.includes('_Log') || !sql.includes('rowid')) return stmt;
+    return {
+      get: (...args) => stmt.get(...args),
+      run: (...args) => stmt.run(...args),
+      all: (...args) => { const rows = stmt.all(...args); maxBatch = Math.max(maxBatch, rows.length); return rows; },
+    };
+  };
+
+  const body = await json(await fetch(`${base}/events-since/RetiredDoc/d1?cursor=0`));
+  assert.equal(body.resync, 'deleted', 'historical deleted-anchor disposition for a retired annotated document');
+  assert.equal(body.seq, 7, 'scope resolved from the paged lookup (Project:p1 cursor), not the RetiredDoc:d1 fallback');
+  assert.ok(maxBatch >= 1 && maxBatch <= 2, `lookup materialized at most one budget batch per statement, saw ${maxBatch}`);
 });

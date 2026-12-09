@@ -21,12 +21,19 @@ import { readableFieldNames } from './field-admission.mjs';
 import { handleBlobReadRoute } from './http-routes-blobs.mjs';
 import {                                                             reject, routeAuthorization } from './http-routes-shared.mjs';
 
-// Bounded replay (#332) for the events-since routes: runs only after authorization + retention; a pre-decode budget (positive safe integers strictly below MAX_SAFE_INTEGER from app settings — set by attachLiveDelivery — else defaults) reads budget+1 rows — over budget answers stale/snapshot-required (null).
+// The ONE catch-up budget source for these routes (#332): positive safe integers strictly below MAX_SAFE_INTEGER from app settings (set by attachLiveDelivery), else defaults. boundedSinceRows and the retired-document lookup below both read through here — one mechanism, no parallel limit.
+function catchupBudgets(app              ) {
+  const pick = (v         , d        ) => (Number.isSafeInteger(v) && (v          ) >= 1 && (v          ) < Number.MAX_SAFE_INTEGER ? (v          ) : d);
+  return {
+    maxEvents: pick((app                                  ).maxCatchupEvents, DEFAULT_MAX_CATCHUP_EVENTS),
+    maxBytes: pick((app                                 ).maxCatchupBytes, DEFAULT_MAX_CATCHUP_BYTES),
+  };
+}
+
+// Bounded replay (#332) for the events-since routes: runs only after authorization + retention; the pre-decode budget above reads budget+1 rows — over budget answers stale/snapshot-required (null).
 function boundedSinceRows(app              , res                  , scope        , cursor        ) {
   const db = app.db                        ;
-  const pick = (v         , d        ) => (Number.isSafeInteger(v) && (v          ) >= 1 && (v          ) < Number.MAX_SAFE_INTEGER ? (v          ) : d);
-  const maxEvents = pick((app                                  ).maxCatchupEvents, DEFAULT_MAX_CATCHUP_EVENTS);
-  const maxBytes = pick((app                                 ).maxCatchupBytes, DEFAULT_MAX_CATCHUP_BYTES);
+  const { maxEvents, maxBytes } = catchupBudgets(app);
   const owed = historyBudget(db, scope, cursor);
   const rows = owed.count > maxEvents || owed.storedBytes > maxBytes ? null : readSincePage(db, scope, cursor, maxEvents + 1);
   if (rows === null || rows.length > maxEvents) { sendJson(res, 200, { resync: 'stale', reason: 'recipient-snapshot-required' }); return null; }
@@ -40,22 +47,22 @@ function boundedSinceRows(app              , res                  , scope       
  * bypassed v16 validation: a tampered v16 row now throws instead of silently
  * mismatching. Newest-first, matching the prior query's ordering.
  */
-function findRetiredAnnotatedDocumentScope(db                                                                                                  , documentId        )                     {
-  const rows = db.prepare('SELECT scope, seq, eventType, eventData FROM _Log ORDER BY rowid DESC').all()                                                                                   ;
-  for (const row of rows) {
-    let data         ;
-    try {
-      data = decodeLogRowData(row         );
-    } catch {
-      // A tampered v16 row must not silently mismatch — rethrow so the tamper
-      // surfaces rather than serving a wrong scope for a deleted document.
-      throw new Error('retired annotated document lookup hit a tampered v16 event');
+function findRetiredAnnotatedDocumentScope(db                                                                                                  , documentId        , batchLimit        )                     {
+  // Page newest-first in budget-sized batches (#332): one batch materialized at a time, stop at match; order/tamper-throw unchanged.
+  let beforeRowid                = null;
+  for (;;) {
+    const page = db.prepare('SELECT rowid AS rowid, scope, seq, eventType, eventData FROM _Log WHERE (:before IS NULL OR rowid < :before) ORDER BY rowid DESC LIMIT :limit').all({ before: beforeRowid, limit: batchLimit })                                                                                                   ;
+    if (page.length === 0) return undefined;
+    for (const row of page) {
+      let data         ;
+      try { data = decodeLogRowData(row         ); } catch { throw new Error('retired annotated document lookup hit a tampered v16 event'); } // a tampered row must surface, never silently mismatch
+      if (data && typeof data === 'object' && !Array.isArray(data) && (data                    ).id === documentId && typeof row.scope === 'string') {
+        return row.scope;
+      }
     }
-    if (data && typeof data === 'object' && !Array.isArray(data) && (data                    ).id === documentId && typeof row.scope === 'string') {
-      return row.scope;
-    }
+    if (page.length < batchLimit) return undefined;
+    beforeRowid = page[page.length - 1].rowid          ;
   }
-  return undefined;
 }
 
 // The CRDT-text reducer checkpoints this principal may receive. A CRDT
@@ -140,7 +147,7 @@ function resolveEntityScopeKey(app              , entity            , id        
   const annotatedEntry = Object.entries(entity.fields).find(([, field]) => field.kind === 'annotatedText');
   const [, descriptor] = annotatedEntry ?? [];
   const retiredScope = !row && descriptor
-    ? findRetiredAnnotatedDocumentScope(db, id)
+    ? findRetiredAnnotatedDocumentScope(db, id, catchupBudgets(app).maxEvents)
     : undefined;
   return descriptor
     ? (row ? resolveAnnotatedTextOwningScope(descriptor, entity.fields, row).key : (retiredScope                      ) ?? scopeOf(entity.name, id).key)

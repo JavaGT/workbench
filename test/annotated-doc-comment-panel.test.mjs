@@ -6,6 +6,9 @@
 // local add. The panel logic under test lives in
 // projects/annotated-doc/public/comment-panel.mjs, which index.html imports;
 // these tests drive that module directly under jsdom — no server, no browser.
+// The trailing static tests pin the host page theme/contrast contract from
+// issue #255 (pinned light color-scheme, explicit button text color, and a
+// placeholder token that clears 4.5:1), recomputed from the CSS values.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -165,4 +168,81 @@ test('annotated-doc page refreshes comment threads from the live session render 
   // (foreign-event) refresh path.
   const refreshSites = html.match(/refreshCommentThreads\(\)/g) ?? [];
   assert.ok(refreshSites.length >= 3, `expected definition + local + live refresh sites, found ${refreshSites.length}`);
+});
+
+// --- Host theme/contrast contract (#255) ---------------------------------
+// Static assertions over index.html: the palette is fixed-light, so the host
+// must pin `color-scheme: light` (UA selects/buttons then render light even
+// under a dark OS preference), buttons must set an explicit text `color`
+// next to their panel `background`, and the empty-editor placeholder must
+// use a token clearing 4.5:1 on the editor panel. Ratios are recomputed
+// here from the hex values actually declared in the page.
+
+function hexChannels(hex) {
+  const raw = hex.replace('#', '');
+  const full = raw.length === 3 ? [...raw].map((ch) => ch + ch).join('') : raw;
+  return [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16) / 255);
+}
+
+function relativeLuminance(hex) {
+  const [r, g, b] = hexChannels(hex).map((v) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(fgHex, bgHex) {
+  const [hi, lo] = [relativeLuminance(fgHex), relativeLuminance(bgHex)].sort((a, b) => b - a);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function rootToken(html, name) {
+  const found = html.match(new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{3,8})`));
+  assert.ok(found, `expected a --${name} hex token in the host page`);
+  return found[1];
+}
+
+function resolveCssColor(value, html) {
+  const trimmed = value.trim();
+  const varFound = trimmed.match(/^var\(--([\w-]+)\)$/);
+  if (varFound) return rootToken(html, varFound[1]);
+  assert.match(trimmed, /^#[0-9a-fA-F]{3,8}$/, `expected a hex or var() color, got ${trimmed}`);
+  return trimmed;
+}
+
+function ruleBody(html, pattern) {
+  const found = html.match(pattern);
+  assert.ok(found, `expected a CSS rule matching ${pattern}`);
+  return found[1];
+}
+
+test('annotated-doc host pins color-scheme to light over its fixed-light palette (#255)', () => {
+  const html = readFileSync(PAGE, 'utf-8');
+  assert.match(html, /:root\s*\{[^}]*color-scheme:\s*light\s*;/, 'host must pin color-scheme: light');
+  assert.doesNotMatch(html, /color-scheme:\s*light\s+dark/, 'host must not declare dark support over a fixed-light palette');
+  assert.doesNotMatch(html, /prefers-color-scheme:\s*dark/, 'no dark token overrides may sneak back in');
+});
+
+test('annotated-doc buttons set an explicit text color on the panel background (#255)', () => {
+  const html = readFileSync(PAGE, 'utf-8');
+  const body = ruleBody(html, /^\s*button\s*\{([^}]*)\}/m);
+  assert.match(body, /background:\s*var\(--panel\)/, 'base button rule keeps the panel background');
+  const colorDecl = body.match(/(?:^|;)\s*color:\s*([^;]+);/);
+  assert.ok(colorDecl, 'base button rule must set color alongside background');
+  const fg = resolveCssColor(colorDecl[1], html);
+  const bg = rootToken(html, 'panel');
+  const ratio = contrastRatio(fg, bg);
+  assert.ok(ratio >= 4.5, `button text ${fg} on panel ${bg} must clear 4.5:1, got ${ratio.toFixed(2)}:1`);
+});
+
+test('annotated-doc empty-editor placeholder uses --muted at >= 4.5:1 on the editor panel (#255)', () => {
+  const html = readFileSync(PAGE, 'utf-8');
+  const placeholderBody = ruleBody(html, /#editor:empty::before\s*\{([^}]*)\}/);
+  assert.match(placeholderBody, /color:\s*var\(--muted\)/, 'placeholder must use the --muted token');
+  const editorBody = ruleBody(html, /#editor\s*\{([^}]*)\}/);
+  const bgDecl = editorBody.match(/background:\s*([^;]+);/);
+  assert.ok(bgDecl, 'editor rule must declare its background');
+  const fg = rootToken(html, 'muted');
+  const bg = resolveCssColor(bgDecl[1], html);
+  const ratio = contrastRatio(fg, bg);
+  assert.ok(ratio >= 4.5, `placeholder ${fg} on editor ${bg} must clear 4.5:1, got ${ratio.toFixed(2)}:1`);
+  assert.doesNotMatch(html, /#98a2b3/i, 'the 2.58:1 placeholder grey must not remain anywhere in the host');
 });

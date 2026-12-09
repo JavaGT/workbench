@@ -309,10 +309,18 @@ export function createScopeLiveStore({
     if (closed) throw new ClientClosedError('Scope live store is closed');
     const ack = await resolvedChannel.subscribeScope(scope, {
       onCheckpoint({ currentSeq }) {
-        if (ready && currentSeq > cursor) resync().catch(() => {});
+        if (ready && currentSeq > cursor) {
+          // Checkpoint seq is server-seen past our cursor: remember it as the
+          // gap floor so an empty replay escalates instead of idling.
+          noteGapFloor(currentSeq);
+          resync().catch(() => {});
+        }
       },
     }, onLive);
-    if (ack.currentSeq > cursor) await resync();
+    if (ack.currentSeq > cursor) {
+      noteGapFloor(ack.currentSeq);
+      await resync();
+    }
     ready = true;
     drainQueued();
     if (!closed && !stalled) setStoreStatus('idle');

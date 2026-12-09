@@ -107,6 +107,18 @@ describe('ScopeLiveStore', () => {
     store.close();
   });
 
+  it('does not apply a queued gap frame when replay returns an empty batch', async () => {
+    const { store, channel } = setup({ replay: [] });
+    await store.ready;
+    channel.emit(3, 'Value.added', { value: 'three' }, 'a3');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.equal(store.cursor, 1, 'empty replay must not advance the cursor');
+    assert.deepEqual(store.snapshot, { values: [] }, 'the gapped seq-3 frame stays unapplied');
+    assert.equal(store.status, 'stale', 'an unfillable gap surfaces stale instead of ready-and-stuck');
+    store.close();
+  });
+
   it('rolls back a failed optimistic projection and keeps failure visible', async () => {
     const { store } = setup({ sendAction: async () => ({ ok: false, failure: { message: 'denied' } }) });
     await store.ready;
@@ -175,6 +187,18 @@ describe('ScopeLiveStore', () => {
 
     assert.equal(store.cursor, 2);
     assert.deepEqual(store.snapshot, { values: ['reconnected'] });
+    store.close();
+  });
+
+  it('does not silently idle when a checkpoint ahead of the cursor gets an empty replay', async () => {
+    const { store, channel } = setup({ replay: [] });
+    await store.ready;
+    channel.reconnect(3);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.equal(store.cursor, 1, 'empty replay must not advance the cursor');
+    assert.deepEqual(store.snapshot, { values: [] });
+    assert.equal(store.status, 'stale', 'a known-ahead checkpoint with an empty replay must escalate, not idle');
     store.close();
   });
 });

@@ -126,7 +126,7 @@ export function native(
   });
 }
 
-export function parseEventType(type        )                      {
+function parseEventTypeUncached(type        )                      {
   if (typeof type !== 'string') {
     throw new Error(`event type must be a string, got ${typeof type}`);
   }
@@ -144,6 +144,37 @@ export function parseEventType(type        )                      {
     return native(entity, field, nativeName);
   }
   throw new Error(`invalid event type '${type}'`);
+}
+
+/**
+ * Bounded memo for parseEventType (issue #208). The commit and delivery loops
+ * parse the same small event-type vocabulary once per event per loop, and an
+ * uncached parse allocates a frozen handle (defineProperty + freeze) every
+ * time. Handles are immutable and identified by their type string, so caching
+ * successes is sound. Only successes are cached: invalid input still runs
+ * parseEventTypeUncached and throws identically. At capacity the oldest entry
+ * (insertion order) is evicted, so a re-parse after eviction returns a fresh
+ * but equal handle — identity is not stable across eviction, and no caller
+ * relies on handle === (all compare brand/kind/entity/field). Measured
+ * 2026-12, lane commit for #208: fresh-string parse ~298 ns/op uncached vs
+ * ~63 ns/op cached; parseEventType was ~10% of CPU self time in the
+ * profiled commit/live-delivery bench.
+ */
+const PARSED_EVENT_TYPE_CACHE_LIMIT = 1024;
+const parsedEventTypeCache = new Map                             ();
+
+export function parseEventType(type        )                      {
+  if (typeof type !== 'string') {
+    throw new Error(`event type must be a string, got ${typeof type}`);
+  }
+  const cached = parsedEventTypeCache.get(type);
+  if (cached) return cached;
+  const handle = parseEventTypeUncached(type);
+  parsedEventTypeCache.set(type, handle);
+  if (parsedEventTypeCache.size > PARSED_EVENT_TYPE_CACHE_LIMIT) {
+    parsedEventTypeCache.delete(parsedEventTypeCache.keys().next().value          );
+  }
+  return handle;
 }
 
 export function lifecycleVerb(

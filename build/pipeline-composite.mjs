@@ -3,6 +3,7 @@
 
 
 import { routeCompositeEvent, recordCompositeChanges,                           } from './composite-journal.mjs';
+import { isNoSuchTableError, reportSwallowedError } from './log.mjs';
 
 
 // Entity names are interpolated into evidence reads below, and a handle's
@@ -17,12 +18,14 @@ function readEvidenceRow(
   db          ,
   entityName        ,
   rowId        ,
+  phase                                                          ,
 )                                      {
   if (typeof entityName !== 'string' || !SQL_IDENTIFIER.test(entityName)) return undefined;
   try {
     return db.prepare(`SELECT * FROM ${entityName} WHERE id = ?`).get(rowId)                                       ;
-  } catch {
-    // No such table: the router invalidates on missing evidence instead of guessing.
+  } catch (err) {
+    reportSwallowedError('dispatch', phase, isNoSuchTableError(err) ? 'expected' : 'unexpected', err, { entity: entityName });
+    // Missing evidence: the router invalidates instead of guessing.
     return undefined;
   }
 }
@@ -39,7 +42,7 @@ export function captureCompositeBeforeEvidence(
     const rowId          = ev?.data?.id;
     if (!entityName || typeof rowId !== 'string') continue;
     if (!/\.updated$|\.removed$/.test(ev.type)) continue;
-    const row = readEvidenceRow(db, entityName, rowId);
+    const row = readEvidenceRow(db, entityName, rowId, 'composite-before-evidence');
     if (row) {
       let rows = evidence.before.get(entityName);
       if (!rows) evidence.before.set(entityName, rows = new Map());
@@ -63,7 +66,7 @@ export function recordCompositeJournalEvidence(
     const rowId          = ev?.data?.id;
     if (!entityName || typeof rowId !== 'string') continue;
     if (!/\.created$|\.updated$/.test(ev.type)) continue;
-    const row = readEvidenceRow(db, entityName, rowId);
+    const row = readEvidenceRow(db, entityName, rowId, 'composite-after-evidence');
     if (row) {
       let rows = evidence.after.get(entityName);
       if (!rows) evidence.after.set(entityName, rows = new Map());

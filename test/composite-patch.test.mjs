@@ -14,6 +14,8 @@ import { DatabaseSync } from 'node:sqlite';
 import workbench, { entity, inherit, ref, text, grant, read, subscribe, write as _write, scope, everyone, snapshot } from '../build/index.mjs';
 const { object, select, include: _include, keyed, many, one: _one, count, orderBy } = snapshot;
 import { executeDDL } from '../build/internal.mjs';
+import { createLog, withLog } from '../build/log.mjs';
+import { captureCompositeBeforeEvidence, recordCompositeJournalEvidence } from '../build/pipeline-composite.mjs';
 import { createLiveDeliverySession } from '../public/workbench-client.mjs';
 
 const alice = { type: 'user', id: 'alice', attributes: {} };
@@ -972,3 +974,59 @@ test('REGRESSION: require-carrying branch projects an update as put-keyed, not r
   );
   assert.ok(!ops.some((op) => op.op === 'remove-keyed' && op.id === 'c1'), 'the renamed row is never removed');
 });
+
+// --- Swallowed evidence-read diagnostics (#210): missing table is an
+// expected debug; any other read failure is an unexpected warn. Either way
+// no evidence is captured, so the router still invalidates instead of
+// guessing — the fallback behavior is unchanged.
+test('composite evidence: missing table logs debug-expected, zero warn, captures nothing', () => {
+  const lines = [];
+  const log = createLog({ level: 'trace', output: (level, channel, message, ctx) => lines.push({ level, channel, message, ctx }) });
+  const db = new DatabaseSync(':memory:'); // no Ghost table
+  try {
+    const updated = [{ type: 'Ghost.updated', scope: 'Ghost:g1', seq: 1, handle: { entity: 'Ghost' }, data: { id: 'g1' } }];
+    const created = [{ type: 'Ghost.created', scope: 'Ghost:g1', seq: 2, handle: { entity: 'Ghost' }, data: { id: 'g1' } }];
+    const evidence = withLog(log, () => captureCompositeBeforeEvidence(db, updated, evidenceOnlyPlans()));
+    withLog(log, () => recordCompositeJournalEvidence(
+      db, created, { plans: new Map() }, null,
+      { actionId: 'a-diag', now: '2026-01-01T00:00:00.000Z', privateFact: undefined },
+    ));
+    // Invalidation precondition unchanged: no row evidence for Ghost.
+    assert.equal(evidence.before.size, 0);
+    assert.equal(lines.filter((line) => line.level === 'warn').length, 0, 'no warn for a missing table');
+    const phases = lines.filter((line) => line.ctx?.phase?.startsWith('composite-')).map((line) => line.ctx);
+    assert.deepEqual(phases.map((ctx) => ctx.phase).sort(), ['composite-after-evidence', 'composite-before-evidence']);
+    for (const ctx of phases) {
+      assert.equal(ctx.classification, 'expected');
+      assert.equal(ctx.entity, 'Ghost');
+      assert.equal(ctx.code, 'ERR_SQLITE_ERROR');
+      assert.equal(ctx.errorName, 'Error');
+    }
+    assert.ok(lines.every((line) => line.level === 'debug' || !line.ctx?.phase?.startsWith('composite-')));
+  } finally {
+    db.close();
+  }
+});
+
+test('composite evidence: a generic read failure logs warn-unexpected and still captures nothing', () => {
+  const lines = [];
+  const log = createLog({ level: 'trace', output: (level, channel, message, ctx) => lines.push({ level, channel, message, ctx }) });
+  const stubDb = { prepare() { throw new Error('stub prepare exploded secret-row-value'); } };
+  const updated = [{ type: 'Ghost.updated', scope: 'Ghost:g1', seq: 1, handle: { entity: 'Ghost' }, data: { id: 'g1' } }];
+  const evidence = withLog(log, () => captureCompositeBeforeEvidence(stubDb, updated, evidenceOnlyPlans()));
+  assert.equal(evidence.before.size, 0, 'fallback unchanged: no evidence, no throw');
+  const diag = lines.filter((line) => line.ctx?.phase === 'composite-before-evidence');
+  assert.equal(diag.length, 1);
+  assert.equal(diag[0].level, 'warn');
+  assert.equal(diag[0].channel, 'dispatch');
+  assert.equal(diag[0].ctx.classification, 'unexpected');
+  assert.equal(diag[0].ctx.entity, 'Ghost');
+  assert.equal('code' in diag[0].ctx, false, 'a codeless error emits no code');
+  assert.equal(JSON.stringify(lines).includes('secret-row-value'), false, 'error messages are never emitted');
+});
+
+function evidenceOnlyPlans() {
+  // captureCompositeBeforeEvidence only requires the config to be defined;
+  // evidence capture never reads the plans.
+  return { plans: new Map() };
+}

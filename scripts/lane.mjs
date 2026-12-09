@@ -32,15 +32,12 @@ export function isValidLaneName(name) {
 }
 
 export function isValidOwnedPath(entry) {
-  return (
-    typeof entry === 'string' &&
-    entry !== '' &&
-    entry.trim() === entry &&
-    !entry.startsWith('/') &&
-    !entry.startsWith('-') &&
-    !entry.split('/').includes('..') &&
-    !/[*?[\]{}!]/.test(entry)
-  );
+  if (typeof entry !== 'string' || entry === '' || entry.trim() !== entry) return false;
+  if (entry.startsWith('/') || entry.startsWith('-') || entry.includes('\\')) return false;
+  if (/[*?[\]{}!]/.test(entry)) return false;
+  const canonical = entry.replace(/\/+$/, '');
+  if (canonical === '') return false;
+  return canonical.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
 }
 
 export function pathsOverlap(a, b) {
@@ -216,6 +213,30 @@ function trackedPathExists(repo, ref, path) {
   return (gitOptional(repo, ['ls-tree', '-r', '--name-only', ref, '--', path]) ?? '') !== '';
 }
 
+function treeEntryType(repo, ref, path) {
+  const output = gitOptional(repo, ['ls-tree', ref, '--', path]);
+  if (!output) return null;
+  for (const line of output.split('\n')) {
+    const [meta, entryPath] = line.split('\t');
+    if (entryPath !== path) continue;
+    return meta.split(/\s+/)[1] ?? null;
+  }
+  return null;
+}
+
+// A path is claimable when it is already tracked at the ref, or when it is new
+// but its parent directory exists there as a tree (repo root counts). A parent
+// that is a tracked file does not qualify: nothing can be created beneath it.
+function ownedPathClaimable(repo, ref, path) {
+  const normalized = path.replace(/\/+$/, '');
+  if (trackedPathExists(repo, ref, normalized)) return true;
+  const slash = normalized.lastIndexOf('/');
+  if (slash < 0) return true;
+  const parent = normalized.slice(0, slash).replace(/\/+$/, '');
+  if (parent === '') return false;
+  return treeEntryType(repo, ref, parent) === 'tree';
+}
+
 function changedFiles(repo, lane) {
   const base = lane.base ?? integrationRef(repo);
   return git(repo, ['diff', '--name-only', `${base}..${lane.branch}`])
@@ -294,8 +315,10 @@ function cmdCreate(repo, root, name, options) {
       }
     }
     for (const owned of options.owns) {
-      if (!trackedPathExists(repo, startRef, owned)) {
-        throw new Error(`owned path '${owned}' matches no tracked files at ${startRef}`);
+      if (!ownedPathClaimable(repo, startRef, owned)) {
+        throw new Error(
+          `owned path '${owned}' is not tracked at ${startRef} and its parent directory does not exist there`,
+        );
       }
     }
 
@@ -397,8 +420,10 @@ function cmdExtend(repo, root, name, additions) {
     const current = manifest.lanes[name];
     if (!current || current.status !== 'active') throw new Error(`active lane '${name}' not found`);
     for (const addition of additions) {
-      if (!trackedPathExists(repo, current.base, addition)) {
-        throw new Error(`owned path '${addition}' matches no tracked files at the lane base`);
+      if (!ownedPathClaimable(repo, current.base, addition)) {
+        throw new Error(
+          `owned path '${addition}' is not tracked at the lane base and its parent directory does not exist there`,
+        );
       }
       for (const other of Object.values(manifest.lanes)) {
         if (other.name === name || other.status !== 'active') continue;

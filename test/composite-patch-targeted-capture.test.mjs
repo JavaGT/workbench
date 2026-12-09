@@ -971,3 +971,76 @@ test('#212 recordCompositeJournalEvidence: accepted residual — identifier-shap
     db.close();
   }
 });
+
+// #196: projectCompositePatch resolves the anchor id through the Scope
+// handle grammar (parseScopeKey) instead of an ad-hoc colon slice. The
+// parser splits at the FIRST colon, so colon-containing ids keep working,
+// while malformed scopes throw inside the function's fail-closed contract
+// (callers convert throws into full-snapshot recovery).
+function anchorPatchInput(parts, scope, affectedId) {
+  return {
+    db: parts.db,
+    principal: alice,
+    scope,
+    plan: parts.projectPlan,
+    declaration: parts.compiledDeclaration,
+    mayVerb: parts.delivery.mayVerb,
+    authorization: parts.delivery.authorization,
+    from: { anchor: 0, composite: 0 },
+    to: { anchor: 1, composite: 1 },
+    changes: [{
+      actionId: 'scope-grammar',
+      scope,
+      declaration: 'Project',
+      affected: [{ branch: 'anchor', entity: 'Project', id: affectedId, reason: 'update' }],
+      invalidating: false,
+    }],
+    includeActionId: true,
+    priorVisible: new Map(),
+    priorAddresses: new Map(),
+    readCompositeSeq: () => 1,
+    readAnchorSeq: () => 0,
+  };
+}
+
+test('scope grammar (#196): a valid scope projects the anchor as before', async (t) => {
+  const parts = await setup(t);
+  parts.db.exec(`INSERT INTO Project (id, name, owner) VALUES ('p1', 'Research', 'alice');`);
+  const result = await projectCompositePatch(anchorPatchInput(parts, 'Project:p1', 'p1'));
+  assert.equal(result.revokedAnchor, false, 'anchor row captured');
+  const op = result.operations.find((operation) => operation.op === 'replace-fields' && operation.path.length === 0);
+  assert.ok(op, 'anchor replace-fields emitted');
+  assert.equal(op.value.id, 'p1');
+  assert.equal(op.value.name, 'Research');
+  await parts.app.shutdown();
+});
+
+test('scope grammar (#196): an id containing colons resolves whole', async (t) => {
+  const parts = await setup(t);
+  parts.db.exec(`INSERT INTO Project (id, name, owner) VALUES ('a:b:c', 'Colon Project', 'alice');`);
+  const result = await projectCompositePatch(anchorPatchInput(parts, 'Project:a:b:c', 'a:b:c'));
+  assert.equal(result.revokedAnchor, false, 'anchor row captured by the full colon-containing id');
+  const op = result.operations.find((operation) => operation.op === 'replace-fields' && operation.path.length === 0);
+  assert.ok(op, 'anchor replace-fields emitted');
+  assert.equal(op.value.id, 'a:b:c', 'handleId is everything after the first colon');
+  assert.equal(op.value.name, 'Colon Project');
+  await parts.app.shutdown();
+});
+
+test('scope grammar (#196): malformed scopes throw (fail closed)', async (t) => {
+  const parts = await setup(t);
+  const malformed = [
+    ['Projectp1', /invalid scope key/, 'no colon'],
+    ['Project:', /invalid scope key/, 'empty id'],
+    [':p1', /invalid scope key/, 'empty entity'],
+    ['E.n:p1', /scope entity/, 'dotted entity'],
+  ];
+  for (const [scope, matcher, label] of malformed) {
+    await assert.rejects(
+      projectCompositePatch(anchorPatchInput(parts, scope, 'p1')),
+      matcher,
+      `${label} ('${scope}') must throw through the Scope handle grammar`,
+    );
+  }
+  await parts.app.shutdown();
+});

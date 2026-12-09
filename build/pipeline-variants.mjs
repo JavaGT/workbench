@@ -15,6 +15,7 @@ import {
   runPostProjectionAdmission, runInTxnEffects,
 
 
+
 } from './pipeline-event-core.mjs';
 
 function createMutationVariant        ({
@@ -35,7 +36,7 @@ function createMutationVariant        ({
 
 
 
- ) {
+ )                  {
   const {
     projectionConsumers = [],
     admission = noAdmission()                     ,
@@ -52,7 +53,7 @@ function createMutationVariant        ({
   const effectsExecutor = effectEventsFor(effectsRegistry, executeEffectsForEvent);
   const variant = {
     name,
-    async applyInTxn(db         , events       , args                ) {
+    async applyInTxn(db          , events                 , args                ) {
       const {
         now,
         actionId,
@@ -113,7 +114,7 @@ function createMutationVariant        ({
 
       return finalizedEvents;
     },
-    requiresPrivateFact(events       , actionType         ) {
+    requiresPrivateFact(events                 , actionType         ) {
       return projectionConsumers.some((consumer) => consumer.privateFact === true
         && (consumer.actionType === undefined || consumer.actionType === actionType)
         && events.some((event) => consumer.eventTypes.includes(event.type)));

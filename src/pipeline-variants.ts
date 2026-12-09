@@ -15,6 +15,7 @@ import {
   runPostProjectionAdmission, runInTxnEffects,
   type PostCommitConsumerErrorHook, type SharedMutationVariantOptions, type MutationAdmission,
   type ApplyInTxnArgs, type CompositeEvidence, type CompositeJournalConfig,
+  type PipelineEvent, type MutationVariant,
 } from './pipeline-event-core.ts';
 
 function createMutationVariant<TState>({
@@ -30,12 +31,12 @@ function createMutationVariant<TState>({
   name: string;
   label: string;
   options: SharedMutationVariantOptions;
-  beforeApply?: (db: DbHandle, args: ApplyInTxnArgs) => any[] | null;
-  prepareEvents: (db: DbHandle, events: any[], args: ApplyInTxnArgs) => { finalizedEvents: any[]; state: TState };
-  afterAnnotatedAdmission?: (db: DbHandle, finalizedEvents: any[], args: ApplyInTxnArgs, state: TState) => void;
-  afterEffects?: (db: DbHandle, finalizedEvents: any[], args: ApplyInTxnArgs, state: TState) => void;
+  beforeApply?: (db: DbHandle, args: ApplyInTxnArgs) => PipelineEvent[] | null;
+  prepareEvents: (db: DbHandle, events: PipelineEvent[], args: ApplyInTxnArgs) => { finalizedEvents: PipelineEvent[]; state: TState };
+  afterAnnotatedAdmission?: (db: DbHandle, finalizedEvents: PipelineEvent[], args: ApplyInTxnArgs, state: TState) => void;
+  afterEffects?: (db: DbHandle, finalizedEvents: PipelineEvent[], args: ApplyInTxnArgs, state: TState) => void;
   recursiveArgs: (args: ApplyInTxnArgs, effectPrincipal: unknown, nextDepth: number) => ApplyInTxnArgs;
-}) {
+}): MutationVariant {
   const {
     projectionConsumers = [],
     admission = noAdmission() as MutationAdmission,
@@ -52,7 +53,7 @@ function createMutationVariant<TState>({
   const effectsExecutor = effectEventsFor(effectsRegistry, executeEffectsForEvent);
   const variant = {
     name,
-    async applyInTxn(db: unknown, events: any[], args: ApplyInTxnArgs) {
+    async applyInTxn(db: DbHandle, events: PipelineEvent[], args: ApplyInTxnArgs) {
       const {
         now,
         actionId,
@@ -113,7 +114,7 @@ function createMutationVariant<TState>({
 
       return finalizedEvents;
     },
-    requiresPrivateFact(events: any[], actionType: unknown) {
+    requiresPrivateFact(events: PipelineEvent[], actionType: unknown) {
       return projectionConsumers.some((consumer) => consumer.privateFact === true
         && (consumer.actionType === undefined || consumer.actionType === actionType)
         && events.some((event) => consumer.eventTypes.includes(event.type)));

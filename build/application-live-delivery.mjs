@@ -14,6 +14,10 @@ import { validatePrincipalSnapshotDeclarations } from './principal-snapshot-deli
 import { collapseForAdmission,                } from './principal.mjs';
 
 
+import { DEFAULT_MAX_CATCHUP_BYTES, DEFAULT_MAX_CATCHUP_EVENTS } from './committed-log.mjs';
+
+
+
 
 
 
@@ -63,6 +67,7 @@ export function attachApplicationLiveDelivery(app                    , {
   principalSnapshots,
   principalSnapshotAuthorize,
   maxCatchupEvents,
+  maxCatchupBytes,
   authorization,
   authorizationDependencies,
 }                                )                     {
@@ -97,6 +102,7 @@ export function attachApplicationLiveDelivery(app                    , {
     schema: app.schema,
     log: app.log,
     maxCatchupEvents,
+    maxCatchupBytes,
     // Ordinary lifecycle envelopes omit actionId (public receipt privacy).
     // Annotated-text fold envelopes attach actionId themselves for own-echo.
     includeActionId: false,
@@ -105,6 +111,9 @@ export function attachApplicationLiveDelivery(app                    , {
   // compilation of the declared snapshots; the commit pipeline routes journal
   // entries from them. The patch lane itself is owned INSIDE the delivery
   // (one ledger, one compilation); no second lane is created here.
+  // One budget source (#332): createOwnedLiveDelivery validated the budgets above; store the effective values on the app so /events-since reads the same config (boundedSinceRows) — no second source.
+  app.maxCatchupEvents = maxCatchupEvents ?? DEFAULT_MAX_CATCHUP_EVENTS;
+  app.maxCatchupBytes = maxCatchupBytes ?? DEFAULT_MAX_CATCHUP_BYTES;
   app._compositeJournalPlans = owned.patchPlans?.size ? owned.patchPlans : null;
   app._compositeAuthorizationDependencies = authorizationDependencies ?? null;
   const handler = createLiveDeliveryHttpHandler({

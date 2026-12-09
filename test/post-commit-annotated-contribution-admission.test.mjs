@@ -51,6 +51,14 @@ function compensationFact(contributionValue, overrides = {}) {
   };
 }
 
+// Dispatch sanitizes validator throws into a generic failure, so assert the
+// diagnostic shape available at the seam, never the exact shared message text.
+function assertRejected(result, label) {
+  assert.equal(result.ok, false, `${label}: ${JSON.stringify(result)}`);
+  assert.equal(typeof result.failure?.message, 'string', `${label}: ${JSON.stringify(result)}`);
+  assert.ok(result.failure.message.length > 0, `${label}: ${JSON.stringify(result)}`);
+}
+
 async function dispatchFact(t, fact, actionId = 'fact') {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE PrivateProjection (value TEXT)');
@@ -77,31 +85,51 @@ async function dispatchFact(t, fact, actionId = 'fact') {
   });
 }
 
-test('annotated contribution admission accepts v2 and legacy blockId facts at both history gates', async (t) => {
+// The legacy blockId shape crosses only the v2 shape gate in
+// annotatedContribution; this test claims only the post-commit admission seam.
+test('annotated contribution admission accepts v2, legacy blockId, and undo compensation facts at the post-commit seam', async (t) => {
   const v2 = await dispatchFact(t, privateFact(contribution()), 'v2-origin');
   assert.equal(v2.ok, true, JSON.stringify(v2));
 
   const legacy = await dispatchFact(t, privateFact(contribution({ blockId: 'block-1' })), 'legacy-origin');
-  assert.equal(legacy.ok, true, legacy.failure?.message);
+  assert.equal(legacy.ok, true, JSON.stringify(legacy));
 
   const compensation = await dispatchFact(t, compensationFact(contribution()), 'compensation');
-  assert.equal(compensation.ok, true, compensation.failure?.message);
+  assert.equal(compensation.ok, true, JSON.stringify(compensation));
+
+  const overlap = await dispatchFact(t, privateFact(contribution({
+    overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, protectedTargetIds: [], memberships: [] }],
+  })), 'overlap-origin');
+  assert.equal(overlap.ok, true, JSON.stringify(overlap));
 });
 
-test('annotated contribution admission rejects malformed contribution shapes without durable writes', async (t) => {
+test('annotated contribution admission rejects malformed contribution and top-level fact shapes without durable writes', async (t) => {
   const cases = [
-    ['invalid kind', contribution({ kind: 'text.delete' })],
-    ['missing key', (() => { const value = contribution(); delete value.text; return value; })()],
-    ['extra key', contribution({ unexpected: true })],
-    ['zero scalarCount', contribution({ scalarCount: 0 })],
-    ['fractional scalarCount', contribution({ scalarCount: 1.5 })],
-    ['malformed overlap removals', contribution({ overlapRemovals: [{}] })],
-    ['overlap removal with extra key', contribution({ overlapRemovals: [{
+    ['invalid kind', privateFact(contribution({ kind: 'text.delete' }))],
+    ['missing key', privateFact((() => { const value = contribution(); delete value.text; return value; })())],
+    ['extra key', privateFact(contribution({ unexpected: true }))],
+    ['zero scalarCount', privateFact(contribution({ scalarCount: 0 }))],
+    ['negative scalarCount', privateFact(contribution({ scalarCount: -1 }))],
+    ['fractional scalarCount', privateFact(contribution({ scalarCount: 1.5 }))],
+    ['null contribution', privateFact(null)],
+    ['string contribution', privateFact('hi')],
+    ['array contribution', privateFact([])],
+    ['malformed overlap removals', privateFact(contribution({ overlapRemovals: [{}] }))],
+    ['overlap removal missing memberships', privateFact(contribution({
+      overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, protectedTargetIds: [] }],
+    }))],
+    ['overlap removal with extra key', privateFact(contribution({ overlapRemovals: [{
       annotationId: 'a1', family: 'timing', fields: {}, protectedTargetIds: [], memberships: [], extra: true,
-    }] })],
+    }] }))],
+    ['wrong fact version', privateFact(contribution(), { version: 1 })],
+    ['empty documentId', privateFact(contribution(), { documentId: '' })],
+    ['extra top-level key', privateFact(contribution(), { unexpected: true })],
+    // Contract pin (never-admit/never-write): missing contribution names the admitted shape, not either gate alone.
+    // exactKeys itself is pinned by the 'extra top-level key' sibling above.
+    ['missing contribution', (() => { const fact = privateFact(contribution()); delete fact.contribution; return fact; })()],
   ];
 
-  for (const [name, value] of cases) {
+  for (const [name, fact] of cases) {
     const db = new DatabaseSync(':memory:');
     db.exec('CREATE TABLE PrivateProjection (value TEXT)');
     const app = workbench({
@@ -111,7 +139,7 @@ test('annotated contribution admission rejects malformed contribution shapes wit
         authorize: () => true,
         handler: () => ({
           events: [{ type: 'annotated.fact.committed', scope: 'owner:owner', data: {} }],
-          privateFact: privateFact(value),
+          privateFact: fact,
         }),
         projections: [{ eventTypes: ['annotated.fact.committed'], apply: () => {} }],
       }],
@@ -125,14 +153,46 @@ test('annotated contribution admission rejects malformed contribution shapes wit
       payload: {},
       principal,
     });
-    assert.equal(result.ok, false, name);
+    assertRejected(result, name);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _PrivateActionFact').get().count, 0, name);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _ActionReceipt').get().count, 0, name);
   }
 });
 
 test('compensation admission rejects malformed contribution shapes through its shared gate', async (t) => {
-  const malformed = compensationFact(contribution({ scalarCount: 0 }));
+  // Valid redo isolates the contribution clause: only validContribution(fact.contribution) can reject this.
+  const malformed = compensationFact(contribution({ scalarCount: 0 }), { redo: contribution() });
   const result = await dispatchFact(t, malformed, 'invalid-compensation');
-  assert.equal(result.ok, false);
+  assertRejected(result, 'invalid-compensation');
+});
+
+test('compensation admission accepts noop linkage without contribution or redo', async (t) => {
+  const linkage = { rootActionId: 'origin', targetActionId: 'target', direction: 'undo', outcome: 'noop' };
+  const noop = compensationFact(contribution(), { linkage });
+  delete noop.contribution;
+  delete noop.redo;
+  const accepted = await dispatchFact(t, noop, 'noop-compensation');
+  assert.equal(accepted.ok, true, JSON.stringify(accepted));
+
+  const withContribution = await dispatchFact(t, compensationFact(contribution(), { linkage }), 'noop-with-contribution');
+  assertRejected(withContribution, 'noop with contribution');
+});
+
+test('compensation admission accepts redo direction without a redo key and rejects redo-shape violations', async (t) => {
+  const redoLinkage = { rootActionId: 'origin', targetActionId: 'target', direction: 'redo', outcome: 'applied' };
+  const redoDirection = compensationFact(contribution(), { linkage: redoLinkage });
+  delete redoDirection.redo;
+  const accepted = await dispatchFact(t, redoDirection, 'redo-compensation');
+  assert.equal(accepted.ok, true, JSON.stringify(accepted));
+
+  const withRedo = await dispatchFact(t, compensationFact(contribution(), { linkage: redoLinkage }), 'redo-with-redo');
+  assertRejected(withRedo, 'redo direction with redo key');
+
+  const undoNoRedo = compensationFact(contribution());
+  delete undoNoRedo.redo;
+  assertRejected(await dispatchFact(t, undoNoRedo, 'undo-no-redo'), 'undo without redo key');
+
+  const undoInvalidRedo = compensationFact(contribution());
+  undoInvalidRedo.redo = contribution({ scalarCount: 0 });
+  assertRejected(await dispatchFact(t, undoInvalidRedo, 'undo-invalid-redo'), 'undo with invalid redo');
 });

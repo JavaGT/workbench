@@ -195,3 +195,51 @@ export function getLog()               {
   }
   return fallbackLog;
 }
+
+
+
+
+
+
+
+
+// True only for the node:sqlite missing-table failure (code ERR_SQLITE_ERROR
+// with a "no such table" message). The message is read here for classification
+// only and is never emitted by reportSwallowedError.
+export function isNoSuchTableError(err         )          {
+  if (!err || typeof err !== 'object') return false;
+  const { code, message } = err                                         ;
+  return code === 'ERR_SQLITE_ERROR' && typeof message === 'string' && /no such table/i.test(message);
+}
+
+// Classify-and-log for errors a caller deliberately swallows. Reporting never
+// replaces the caller's fallback: 'expected' failures log at debug and
+// 'unexpected' failures at warn, through getLog(). Only the phase,
+// classification, error name, sqlite code, and declared entity/field
+// identifiers are emitted — never err.message, err.stack, or row values.
+export function reportSwallowedError(
+  channel        ,
+  phase        ,
+  classification                              ,
+  err         ,
+  context                        ,
+)       {
+  try {
+    const named = err !== null && (typeof err === 'object' || typeof err === 'function')
+      ? err
+      : null;
+    const ctx                          = {
+      phase,
+      classification,
+      errorName: typeof named?.name === 'string' ? named.name : 'Error',
+    };
+    if (typeof named?.code === 'string') ctx.code = named.code;
+    if (typeof context?.entity === 'string') ctx.entity = context.entity;
+    if (typeof context?.field === 'string') ctx.field = context.field;
+    const log = getLog();
+    if (classification === 'expected') log.debug(channel, 'swallowed error', ctx);
+    else log.warn(channel, 'swallowed error', ctx);
+  } catch {
+    // Reporting must never change the caller's swallowed-error fallback.
+  }
+}

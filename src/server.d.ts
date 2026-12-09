@@ -1575,6 +1575,7 @@ export function createLiveDelivery(options: {
   snapshots?: readonly LiveDeliverySnapshot[];
   log?: { error?: (channel: string, message: string, context?: Record<string, unknown>) => void } | null;
   maxCatchupEvents?: number;
+  maxCatchupBytes?: number;
 }): LiveDelivery;
 
 export function createLiveDeliveryHttpHandler(options: {

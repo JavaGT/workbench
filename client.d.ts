@@ -1261,7 +1261,6 @@ export interface AnnotatedTextDocument {
   readonly orphans?: readonly AnnotatedTextOrphan[];
   readonly measurements?: readonly AnnotatedTextMeasurement[];
   readonly capabilities: readonly string[] | null;
-  readonly capabilityHints?: readonly string[];
   readonly restricted?: boolean;
   readonly redactions?: readonly AnnotatedTextRedactionMarker[];
 }

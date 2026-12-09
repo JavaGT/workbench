@@ -105,6 +105,11 @@ export {
   type QueryInvalidationHub,
 } from './query-scoped-read.ts';
 export {
+  compileQueryRowFilter,
+  type QueryRowFilter,
+  type QueryRowVerdict,
+} from './query-row-filter.ts';
+export {
   compileQueryFamily,
   executeQueryFamily,
   createQueryFamilyRegistry,

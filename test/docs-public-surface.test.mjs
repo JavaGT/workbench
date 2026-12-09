@@ -30,6 +30,11 @@ test('functionality.md documents major public export groups from build/index.mjs
     'entity', 'text', 'grant', 'scope', 'router', 'schedule', 'tick',
     'membership', 'emailSeam', 'User', 'Session', 'LiveChannel', 'createLiveStore',
     'workbench/client', 'workbench/server',
+    // Family anchors for the annotated-text / audit / server-seam surface
+    // (grouped coverage, not an exhaustive export list).
+    'annotatedTextClientHandle', 'createAuditor', 'createDenialAuditor',
+    'openReadMirror', 'machinePrincipal', 'principalSnapshot', 'atomicOperation',
+    'createVectorPlugin', 'createSearchOwnedIndexCapability',
   ];
   for (const name of mustAppear) {
     assert.ok(func.includes(name), `functionality.md should mention ${name}`);

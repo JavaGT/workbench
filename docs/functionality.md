@@ -192,10 +192,42 @@ entity tiers. `tierOf(entity)` resolves an entity/resource to its tier;
 
 Options commonly include `required`, `default`, `readonly`, `validate`, `indexed: 'fts'`.
 
+### Annotated text
+
+Long-form text carrying range annotations (timing/confidence-style measurements
+over spans) is declared with the `annotatedText` field family — a richer shape
+than the `text` scalar above, compiled onto the same entity/commit machinery:
+
+| API | Purpose |
+| --- | --- |
+| `annotatedText(...)`, `annotation(...)`, `protectingAnnotation(...)`, `measurement(...)` | Field + annotation-descriptor constructors |
+| `annotatedTextClientHandle` | Client handle for an `annotatedText` field (browser store binding) |
+| `annotatedTextAction(...)`, `annotatedTextAnnotationAction`, `annotatedTextCreateAction`, `annotatedTextRetireAction` | Build declared actions (edit text, apply/remove annotations, create/retire a document) |
+| `annotationAction`, `annotationEntityAction`, `annotationEntityRemoveAction` | Standalone annotation apply/remove actions |
+| `registerAnnotatedTextContract`, `registerAnnotatedTextStructuralExtension` | Register the field contract / structural extension with the schema |
+| `parseRegionEditDescriptor`, `isRegionEditDescriptor`, `annotatedTextOperation` | Region-edit descriptors and the operation built from them |
+| `exportAnnotatedText(...)`, `readAnnotatedTextForRecipient(...)` | Snapshot export and per-recipient (redacted where required) read |
+
+Author edits through the `annotatedText*Action` builders; they return the same
+declared-action shape (`{ type, payload }`) as registered actions in §1, so
+authorization, sequencing, and delivery follow the one Commit loop.
+
 ### Side-table mutation
 
 Map/ordered/log fields mutate via **row handles** on the loaded entity (HTTP
 imperative routes or field sub-routes), not as opaque blobs in every PATCH body.
+
+### Atomic live-field operations
+
+Live fields also accept **target-state** atomic operations — the caller names
+the known resulting value, never an ambiguous “invert what I last saw outside
+the write coordinator”:
+
+| API | Purpose |
+| --- | --- |
+| `atomicOperation`, `ATOMIC_OPERATION_KINDS` | Operation kind vocabulary (`setAdd`, `setRemove`, `increment`, `claim`, `acknowledge`, `toggleTo`) |
+| `setAdd(field, value)`, `setRemove(field, value)`, `increment(field, by?)`, `claim(field, value)`, `acknowledge(field)`, `toggleTo(field, value)` | Builders for each kind |
+| `executeAtomicOperation(...)`, `executeAtomicOperations(...)`, `isAtomicOperation(...)` | Apply one operation / a batch atomically; recognize an operation value |
 
 ---
 
@@ -243,6 +275,31 @@ Two default-on layers on every entity request:
 Closed kinds include `user`, `anonymous`, `system`, `link`, `apiKey` (and effect-
 tagged system principals for in-txn effects).
 
+Operational work (schedule clock dispatch, the job worker, an app's own
+operational runtime) runs under an attributable **machine principal** with an
+explicit operation allowlist — there is no “internal” grant:
+
+| API | Purpose |
+| --- | --- |
+| `machinePrincipal({ id, operations })` | Mint a `system` principal admitting exactly the named operations |
+| `isMachinePrincipal(...)`, `machineAllows(...)`, `machineOperations(...)` | Recognize a minted machine principal; test / read its allowlist |
+
+A machine principal's type is always `system` — it can never mint or impersonate
+a `user` — and admission keys on an unforgeable module brand, not on attributes
+a caller could copy. An unknown operation name fails at construction (fail
+closed loudly at setup). An operation outside the allowlist is denied.
+
+### Principal snapshots
+
+A **principal snapshot** declaration projects rows for one principal through the
+same grant engine, for apps that hand a scoped read model to an external reader:
+
+| API | Purpose |
+| --- | --- |
+| `principalSnapshot(name, { principalType, output })` | Declare the projection (sources, joins, filters, output shape) |
+| `projectionSource(schema, table)`, `projectionSourcePhysical(table, columns)` | Schema / physical source handles the declaration reads from |
+| `principalSnapshotScope({ declaration, principal })` | Scope key (`PrincipalSnapshot:<declaration>/<type>/<id>`) binding a snapshot read to one principal |
+
 ### Membership sugar
 
 ```js
@@ -276,6 +333,40 @@ Shipped from `workbench` (not redeclared by apps):
 
 `.auth()` mounts registration/login/logout and related routes (passkeys, TOTP, API keys as
 implemented). See `projects/chat` and auth tests for shapes.
+
+### Audit
+
+Security-relevant decisions can be recorded through one audit vocabulary — a
+decision *label*, never payload content. Storage is the app adapter's choice:
+
+```js
+import { createAuditor, createDenialAuditor } from 'workbench';
+
+const auditor = createAuditor({
+  sink, // or sinks: { security, diagnostic }; default is noopAuditSink
+  retentionConfig: { security: '12m', diagnostic: '30d' }, // opaque values, passed through
+});
+auditor.auditSecurity({ principal, operation, resourceCategory, outcome: 'allow' });
+auditor.auditDiagnostic({ /* … */ });
+
+const denialAuditor = createDenialAuditor({ auditor /* , windowMs, now, limiter */ });
+denialAuditor.auditDenial({ principal, operation, resourceCategory, reasonCode });
+```
+
+| API | Purpose |
+| --- | --- |
+| `createAuditor({ sink?, sinks?, retentionConfig, now?, id? })` | Build the emitters; `auditSecurity` / `auditDiagnostic` return the frozen event |
+| `createDenialAuditor({ auditor, windowMs?, now?, limiter? })` | Rate-limited denial emitter: one representative `security` event per (actor, reasonCode) window, the rest suppressed |
+| `noopAuditSink`, `isOpaqueId`, `sanitizeOpaqueId` | Default no-op sink; opaque-id validation / canonicalization |
+
+Two retention classes: `security` (administrative/security decisions, retained)
+and `diagnostic` (operational, rotatable). Actor/resource/operation ids are
+canonicalized to bounded opaque digests at the emitter boundary, so a token,
+alias, filename, or excerpt can never ride the record. Status is an audit
+input, not a decision input: the event records the real principal even where
+admission collapsed it. Ordinary no-history collaboration mutations are **not**
+audit events — they are the committed-log / history tier already; audit never
+builds a hidden second history.
 
 ---
 
@@ -364,6 +455,34 @@ const app = workbench({ db: 'app.db', blobs: { root: '.blobs' } });
 Declared on entities or installed as post-commit consumers; they run **after**
 commit and must not invent a second write path into entity rows outside the
 kernel.
+
+### Read mirror
+
+External readers (a separate process or connection over the writer's database)
+open a **read mirror** — a read-only view enforced at two layers, with no write
+surface at all:
+
+| API | Purpose |
+| --- | --- |
+| `openReadMirror(description)` | Open the read-only connection the app/adapter describes (`mode=ro`, `PRAGMA query_only`, plus a query-class rejector) |
+| `ReadMirrorError` | Refusal for any write / DDL / mutating-PRAGMA statement (`.code`, `.kind` name the class) |
+
+Even a consumer that bypasses the rejector and opens the connection string
+directly stays read-only at the engine.
+
+### Search plugins (`workbench/server`)
+
+```js
+import { createVectorPlugin, createSearchOwnedIndexCapability } from 'workbench/server';
+```
+
+| API | Purpose |
+| --- | --- |
+| `createVectorPlugin(options)` | Model-space-aware persistent `Float32Array` vector-search plugin (derived segments re-authorized per parent row) |
+| `createSearchOwnedIndexCapability(...)` | Census-authorized owned-index access for search plugins — plugins receive gated statements, never a database handle |
+
+Search hits are re-authorized before disclosure; plugins are coat on the one
+Commit/Deliver machine, not a second read or write authority.
 
 ---
 

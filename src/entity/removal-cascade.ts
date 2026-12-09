@@ -77,6 +77,11 @@ export function installRemovalCascades(entities: Map<string, EntityRecord>): Map
       const result: CascadeEntry[] = [];
       async function visit(entity: EntityRecord, row: Record<string, unknown>): Promise<void> {
         const rowId = row.id as string;
+        // Snapshot the pristine row before grant code runs: mayRow exposes
+        // `row` itself to user `.can` bodies, so anything they write there is
+        // discarded with it. The pushed preimage, event id, and child
+        // enumeration all read the snapshot/rowId captured here.
+        const snapshot = { ...row };
         if (authorize && !(await mayRow(entity, 'remove', row, authorize))) {
           throw Object.assign(new Error('forbidden'), { status: 403 });
         }
@@ -84,7 +89,7 @@ export function installRemovalCascades(entities: Map<string, EntityRecord>): Map
           const rows = db.prepare(`SELECT * FROM ${child.name} WHERE ${fieldName} = ? ORDER BY id ASC`).all(rowId);
           for (const childRow of rows) await visit(child, childRow);
         }
-        if (includeRoot || entity !== root || rowId !== id) result.push({ entity, id: rowId, row });
+        if (includeRoot || entity !== root || rowId !== id) result.push({ entity, id: rowId, row: snapshot });
       }
       const initialRow = rootRow ?? rawRow(db, root.name, id);
       if (!initialRow) throw Object.assign(new Error(`${root.name} '${id}' not found`), { status: 404 });

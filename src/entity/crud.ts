@@ -354,7 +354,10 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
         // adapter here so an adapter that denies 'remove' denies a cascading
         // removal too, on every dispatch path.
         const rootRow = rawRow(db, name, payload.id);
-        if (!(await admitGeneratedRemoval(record, rootRow, payload.id, principal, authorization))) {
+        // Admission exposes its row argument to grant code (directly or via
+        // the injected authorization adapter); hand it a clone so a mutating
+        // grant cannot rewrite the row enumeration below carries through.
+        if (!(await admitGeneratedRemoval(record, rootRow ? { ...rootRow } : rootRow, payload.id, principal, authorization))) {
           throw Object.assign(new Error('forbidden'), { status: 403 });
         }
         return record.removalCascade(payload.id, principal, db, rootRow)

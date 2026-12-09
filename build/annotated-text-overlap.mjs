@@ -103,6 +103,9 @@ export function applyOverlapSideEffects(db     , { prefix, descriptor, payload, 
         for (const protectorId of (removal.protectorIds ?? [])            ) edges.set(JSON.stringify([protectorId, removal.annotationId]), [protectorId, removal.annotationId]         );
       }
       const sortedEdges = [...edges.values()].sort((left, right) => left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : left[1] < right[1] ? -1 : left[1] > right[1] ? 1 : 0);
+      // Out-of-order targeted undo past a deleted endpoint fails closed:
+      // this unconditional insert throws on the FK, rolling back the whole
+      // undo rather than silently dropping the edge. LIFO undo is unaffected.
       for (const [protectorId, targetId] of sortedEdges) {
         db.prepare(`INSERT INTO ${prefix}_annotation_protected_target (annotation_id, target_annotation_id) VALUES (?, ?)`).run(protectorId, targetId);
       }

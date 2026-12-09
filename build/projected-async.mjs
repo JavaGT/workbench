@@ -1,5 +1,5 @@
 import { resolveStrategy,                      } from './field-strategy.mjs';
-import { getLog } from './log.mjs';
+import { getLog, reportSwallowedError } from './log.mjs';
 import { consumerCursorMap, upsertConsumerCursor } from './consumer-cursor.mjs';
 import { upsert,               } from './driver.mjs';
 import { tryParseScopeKey } from './scope-handle.mjs';
@@ -31,7 +31,10 @@ function projectedAsyncRow(entityRecord                            , row        
     if (Object.prototype.hasOwnProperty.call(entityRecord.fields, k)) {
       const desc = entityRecord.fields[k]                               ;
       if (desc?.kind === 'value' || desc?.kind === 'projected' || (desc?.kind === 'computed' && desc?.mode === 'stored')) {
-        try { filteredRow[k] = resolveStrategy(desc.kind).deserialize?.(v, desc) ?? v; } catch { filteredRow[k] = v; }
+        try { filteredRow[k] = resolveStrategy(desc.kind).deserialize?.(v, desc) ?? v; } catch (err) {
+          reportSwallowedError('projected', 'projected-deserialize', 'unexpected', err, { entity: entityRecord.name, field: k });
+          filteredRow[k] = v;
+        }
       } else {
         filteredRow[k] = v;
       }

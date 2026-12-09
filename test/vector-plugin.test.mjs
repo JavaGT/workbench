@@ -1229,3 +1229,255 @@ test('benign parent-change reconcile builds into shadow first so failure keeps a
   assert.equal(found.ok, true, found.lastError?.message);
   assert.deepEqual(found.result.hits.map((hit) => hit.id), ['s1']);
 });
+
+// ---- generation counter maintenance (#334) ----------------------------------
+
+function manifestTableOf(plugin) {
+  return plugin.ownedObjects.find((object) => object.kind === 'table' && object.name.endsWith('_generations')).name;
+}
+
+function censusOf(plugin) {
+  const census = new Map();
+  for (const object of plugin.ownedObjects) {
+    census.set(`${object.kind}:${object.name}`.toLowerCase(), {
+      kind: 'plugin', owner: plugin.id, objectKind: object.kind, name: object.name,
+    });
+  }
+  return census;
+}
+
+function recordingIndex(inner, recorded) {
+  return Object.freeze({
+    ...inner,
+    query(statement) { recorded.push(statement.sql); return inner.query(statement); },
+    async write(request) {
+      for (const statement of request.statements) recorded.push(statement.sql);
+      return inner.write(request);
+    },
+  });
+}
+
+async function boundNoteSetup(t, { scopeField } = {}) {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE Note (id TEXT PRIMARY KEY, projectId TEXT, embedding TEXT, embedding_model TEXT, owner TEXT);');
+  const registry = createSearchPluginRegistry();
+  const plugin = createVectorPlugin({
+    id: 'note-vectors',
+    version: '1.0.0',
+    source: {
+      entity: 'Note', vector: 'embedding', model: 'embedding_model',
+      ...(scopeField ? { scopeField } : {}), owns: () => true,
+    },
+    modelSpace: { model: 'embed-v1', dimensions: 2 },
+    admission: {
+      entity: { name: 'Note' },
+      adapter: { registerResource() {}, async admit() { return { admitted: true, reasonCode: null }; } },
+    },
+  });
+  registry.register(plugin);
+  registry.bindSource(db);
+  for (const object of plugin.ownedObjects) for (const sql of object.ddl) db.exec(sql);
+  const queue = createWriteQueue(), recorded = [];
+  const capability = createSearchOwnedIndexCapability({
+    db, census: censusOf(plugin), writeCoordinator: queue, fenceOf: (id) => registry.stateOf(id).fence,
+  });
+  registry.bindIndex((id) => recordingIndex(capability(id), recorded));
+  t.after(async () => { await queue.close(); db.close(); });
+  assert.equal((await registry.prepare('note-vectors')).ok, true);
+  const insert = db.prepare('INSERT INTO Note (id, projectId, embedding, embedding_model, owner) VALUES (?, ?, ?, ?, ?)');
+  const manifestRows = () => db.prepare(
+    `SELECT gen, status, expected_count, indexed_count FROM ${manifestTableOf(plugin)} ORDER BY gen`,
+  ).all().map((row) => ({
+    gen: Number(row.gen), status: String(row.status),
+    expectedCount: Number(row.expected_count), indexedCount: Number(row.indexed_count),
+  }));
+  return {
+    db, registry, plugin, recorded, manifestRows,
+    insert: (id, projectId = 'p1', embedding = [1, 0]) => insert.run(id, projectId, JSON.stringify(embedding), 'embed-v1', 'alice'),
+    reset: () => { recorded.length = 0; },
+    unscopedCounts: () => recorded.filter((sql) => sql.includes('COUNT(*) AS count FROM vec_')).length,
+    counts: () => registry.stateOf('note-vectors').counts.vectors,
+    activeManifest: () => manifestRows().find((row) => row.status === 'active'),
+  };
+}
+
+test('incremental reconcile and row revoke maintain generation counters without full-table COUNTs', async (t) => {
+  const kit = await boundNoteSetup(t);
+  kit.insert('a');
+  kit.insert('b');
+  await rebuild(kit);
+  kit.reset();
+  const expectCounter = (expected) => {
+    assert.equal(kit.counts(), expected);
+    assert.equal(kit.unscopedCounts(), 0, 'no unscoped COUNT(*) AS count FROM vec_… execution');
+    const active = kit.activeManifest();
+    assert.equal(active.indexedCount, expected);
+    assert.equal(active.expectedCount, expected, 'expected_count uses the OLD indexed_count (multi-assignment semantics)');
+  };
+  expectCounter(2);
+
+  kit.insert('c');
+  const created = await kit.registry.reconcile('note-vectors', [{ entity: 'Note', rowId: 'c', kind: 'created' }]);
+  assert.equal(created.ok, true, created.lastError?.message);
+  expectCounter(3);
+
+  kit.db.prepare('UPDATE Note SET embedding = ? WHERE id = ?').run(JSON.stringify([0, 1]), 'c');
+  const updated = await kit.registry.reconcile('note-vectors', [{ entity: 'Note', rowId: 'c', kind: 'updated' }]);
+  assert.equal(updated.ok, true, updated.lastError?.message);
+  expectCounter(3);
+
+  kit.db.prepare('DELETE FROM Note WHERE id = ?').run('c');
+  const removed = await kit.registry.reconcile('note-vectors', [{ entity: 'Note', rowId: 'c', kind: 'removed' }]);
+  assert.equal(removed.ok, true, removed.lastError?.message);
+  expectCounter(2);
+
+  const revoked = await kit.registry.revoke('note-vectors', { kind: 'revocation', entity: 'Note', rowId: 'b' });
+  assert.equal(revoked.ok, true, revoked.lastError?.message);
+  expectCounter(1);
+
+  // A fresh registry over the same DB reads the persisted counters: no rebuild.
+  const registry2 = createSearchPluginRegistry();
+  const plugin2 = persistentNotePlugin();
+  registry2.register(plugin2);
+  registry2.bindSource(kit.db);
+  const queue2 = createWriteQueue();
+  t.after(async () => { await queue2.close(); });
+  registry2.bindIndex(createSearchOwnedIndexCapability({
+    db: kit.db, census: censusOf(plugin2), writeCoordinator: queue2, fenceOf: (id) => registry2.stateOf(id).fence,
+  }));
+  assert.equal((await registry2.prepare('note-vectors')).ok, true);
+  const active = kit.activeManifest();
+  const manifest = plugin2.generationManifest({ index: registry2.ownedIndex('note-vectors') }, active.gen);
+  assert.equal(manifest.indexedCount, active.indexedCount);
+  assert.equal(manifest.expectedCount, active.expectedCount);
+  assert.equal(manifest.indexedCount, manifest.expectedCount);
+  assert.equal(registry2.healthOf('note-vectors').plugin.vectors, active.indexedCount, 'fresh registry health is exact without a rebuild');
+});
+
+test('a reconcile spanning the statement cap keeps counters exact across chunk boundaries', async (t) => {
+  const kit = await boundNoteSetup(t);
+  kit.insert('seed');
+  await rebuild(kit);
+  kit.reset();
+
+  const created = [];
+  for (let index = 0; index < 100; index += 1) {
+    const rowId = `bulk-${index}`;
+    kit.insert(rowId);
+    created.push({ entity: 'Note', rowId, kind: 'created' });
+  }
+  const bulkCreated = await kit.registry.reconcile('note-vectors', created);
+  assert.equal(bulkCreated.ok, true, bulkCreated.lastError?.message);
+  assert.equal(kit.counts(), 101);
+  assert.equal(kit.unscopedCounts(), 0);
+  assert.equal(kit.activeManifest().indexedCount, 101);
+  assert.equal(kit.activeManifest().expectedCount, 101);
+
+  kit.reset();
+  const removed = [];
+  for (let index = 0; index < 50; index += 1) {
+    const rowId = `bulk-${index}`;
+    kit.db.prepare('DELETE FROM Note WHERE id = ?').run(rowId);
+    removed.push({ entity: 'Note', rowId, kind: 'removed' });
+  }
+  const bulkRemoved = await kit.registry.reconcile('note-vectors', removed);
+  assert.equal(bulkRemoved.ok, true, bulkRemoved.lastError?.message);
+  assert.equal(kit.counts(), 51);
+  assert.equal(kit.unscopedCounts(), 0);
+  assert.equal(kit.activeManifest().indexedCount, 51);
+  assert.equal(kit.activeManifest().expectedCount, 51);
+});
+
+test('scope revoke maintains generation counters without full-table COUNTs', async (t) => {
+  const kit = await boundNoteSetup(t, { scopeField: 'projectId' });
+  kit.insert('a', 'p1');
+  kit.insert('b', 'p1');
+  kit.insert('c', 'p2');
+  await rebuild(kit);
+  kit.reset();
+
+  const revoked = await kit.registry.revoke('note-vectors', { kind: 'erasure', entity: 'Note', scopeId: 'p1' });
+  assert.equal(revoked.ok, true, revoked.lastError?.message);
+  assert.equal(kit.counts(), 1);
+  assert.equal(kit.unscopedCounts(), 0);
+  assert.equal(kit.activeManifest().indexedCount, 1);
+  assert.equal(kit.activeManifest().expectedCount, 1);
+});
+
+test('derived parent revoke zeroes both generations manifests', async (t) => {
+  const kit = await derivedSetup(t);
+  kit.note('n1', 'p1');
+  kit.segment('s1', 'n1', 'p1', [1, 0]);
+  kit.segment('s2', 'n1', 'p1', [0, 1]);
+  await kit.rebuild();
+  await kit.rebuild();
+  const rows = () => kit.db.prepare(
+    `SELECT gen, status, expected_count, indexed_count FROM ${manifestTableOf(kit.plugin)} ORDER BY gen`,
+  ).all().map((row) => ({
+    gen: Number(row.gen), status: String(row.status),
+    expectedCount: Number(row.expected_count), indexedCount: Number(row.indexed_count),
+  }));
+  const before = rows();
+  assert.equal(before.length, 2, 'both generations carry a manifest after two rebuilds');
+  assert.deepEqual(before.map((row) => row.status).sort(), ['active', 'ready']);
+  assert.ok(before.every((row) => row.indexedCount === 2 && row.expectedCount === 2));
+
+  const revoked = await kit.registry.revoke('multimodal-vectors', {
+    kind: 'erasure',
+    entity: 'Note',
+    rowId: 'n1',
+  });
+  assert.equal(revoked.ok, true, revoked.lastError?.message);
+  const after = rows();
+  assert.equal(after.length, 2);
+  assert.ok(after.every((row) => row.indexedCount === 0 && row.expectedCount === 0), 'both generations manifests at 0');
+  assert.deepEqual(generationTables(kit.plugin).map((table) => storedCount(kit.db, table, 'parent_key', 'n1')), [0, 0]);
+  assert.equal(kit.registry.healthOf('multimodal-vectors').plugin.vectors, 0);
+});
+
+test('a manifest-less legacy index stays exact through the COUNT fallback', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE Note (id TEXT PRIMARY KEY, embedding TEXT, embedding_model TEXT, owner TEXT);');
+  for (const sql of [
+    legacyState,
+    ...legacyGeneration(`${BASE}_g0`),
+    ...legacyGeneration(`${BASE}_g1`),
+  ]) db.exec(sql);
+  assert.equal(
+    db.prepare('SELECT name FROM sqlite_master WHERE type = ? AND name = ?').get('table', `${BASE}_generations`),
+    undefined,
+    'no manifest table in a legacy index',
+  );
+
+  const registry = createSearchPluginRegistry();
+  const plugin = persistentNotePlugin();
+  registry.register(plugin);
+  registry.bindSource(db);
+  await bindOwnedIndex(t, db, registry, plugin);
+  assert.equal((await registry.prepare('note-vectors')).ok, true);
+  const insert = (id) => db.prepare('INSERT INTO Note (id, embedding, embedding_model, owner) VALUES (?, ?, ?, ?)')
+    .run(id, JSON.stringify([1, 0]), 'embed-v1', 'alice');
+  const counts = () => registry.stateOf('note-vectors').counts.vectors;
+
+  insert('n1');
+  insert('n2');
+  assert.equal((await registry.rebuild('note-vectors')).ok, true);
+  assert.equal(counts(), 2);
+
+  insert('n3');
+  const created = await registry.reconcile('note-vectors', [{ entity: 'Note', rowId: 'n3', kind: 'created' }]);
+  assert.equal(created.ok, true, created.lastError?.message);
+  assert.equal(counts(), 3);
+
+  db.prepare('DELETE FROM Note WHERE id = ?').run('n2');
+  const removed = await registry.reconcile('note-vectors', [{ entity: 'Note', rowId: 'n2', kind: 'removed' }]);
+  assert.equal(removed.ok, true, removed.lastError?.message);
+  assert.equal(counts(), 2);
+
+  const revoked = await registry.revoke('note-vectors', { kind: 'revocation', entity: 'Note', rowId: 'n1' });
+  assert.equal(revoked.ok, true, revoked.lastError?.message);
+  assert.equal(counts(), 1);
+  const active = db.prepare(`SELECT active FROM ${BASE}_state WHERE slot = 'active'`).get().active;
+  assert.equal(Number(db.prepare(`SELECT COUNT(*) AS count FROM ${BASE}_g${active}`).get().count), 1);
+});

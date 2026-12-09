@@ -369,7 +369,7 @@ export function queryAuthorizationFields(entity: QueryEntity): string[] {
   return [...out].filter((field) => declared.has(field));
 }
 
-function fieldTypeOf(entity: QueryEntity, field: string): QueryFieldType {
+export function fieldTypeOf(entity: QueryEntity, field: string): QueryFieldType {
   if (field === 'id') return 'text';
   const type = entity.fields[field]?.type;
   if (type && type in OPERATORS_BY_FIELD_TYPE) return type as QueryFieldType;
@@ -409,7 +409,7 @@ function assertTypedValue(fieldType: string, value: unknown, label: string): voi
   if (typeof value !== 'string') fail(`${label} must be a string.`);
 }
 
-function bindTypedValue(fieldType: string, value: unknown, label: string): unknown {
+export function bindTypedValue(fieldType: string, value: unknown, label: string): unknown {
   if (fieldType === 'date') return bindDateValue(value, label);
   assertTypedValue(fieldType, value, label);
   if (fieldType === 'boolean') return value ? 1 : 0;

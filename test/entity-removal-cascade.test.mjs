@@ -82,3 +82,61 @@ test('cascade declarations reject invalid targets, multiple owning refs, and cyc
   const Invalid = entity('CascadeInvalid', { name: text({ onRemove: 'cascade' }), grant: grants });
   await assert.rejects(workbench({ db: new DatabaseSync(':memory:'), entities: [Invalid] }).start(), /onRemove requires ref/);
 });
+
+test('cascade dispatch reads the root by id once and anchors carry the full preimage rows', async (t) => {
+  const f = fixture();
+  t.after(async () => { await f.app.shutdown(); f.db.close(); });
+
+  // Count executions (not prepares: rawRow caches its statement) of by-id
+  // full-row reads — the shape the pre-fix cascade issued 3N+2 times.
+  let byIdReads = 0;
+  const originalPrepare = f.db.prepare.bind(f.db);
+  const byIdPattern = /^SELECT \* FROM \w+ WHERE id = \?$/;
+  f.db.prepare = (sql) => {
+    const statement = originalPrepare(sql);
+    if (typeof sql === 'string' && byIdPattern.test(sql.trim())) {
+      const originalGet = statement.get.bind(statement);
+      statement.get = (...args) => { byIdReads++; return originalGet(...args); };
+      const originalAll = statement.all.bind(statement);
+      statement.all = (...args) => { byIdReads++; return originalAll(...args); };
+    }
+    return statement;
+  };
+
+  await start(f);
+  byIdReads = 0;
+  const result = await f.app.dispatch({ actionId: 'cascade-counted-remove', type: 'CascadeParent.remove', payload: { id: 'parent' }, principal: user });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  // Exactly one by-id read survives: the root row the remove handler already
+  // read for admission, now carried through enumeration, removedEvent, and
+  // the deleted-row anchors instead of being re-read per row.
+  assert.equal(byIdReads, 1);
+  assert.deepEqual(result.events.map((event) => event.type), [
+    'CascadeJoin.removed', 'CascadeChild.removed', 'CascadeJoin.removed', 'CascadeChild.removed', 'CascadeParent.removed',
+  ]);
+
+  const expectedAnchors = new Map([
+    ['CascadeParent:parent', { id: 'parent', name: 'Parent' }],
+    ['CascadeChild:child-a', { id: 'child-a', parentId: 'parent', name: 'A' }],
+    ['CascadeChild:child-b', { id: 'child-b', parentId: 'parent', name: 'B' }],
+    ['CascadeJoin:join-a', { id: 'join-a', childId: 'child-a', name: 'A' }],
+    ['CascadeJoin:join-b', { id: 'join-b', childId: 'child-b', name: 'B' }],
+  ]);
+  const anchors = f.db.prepare('SELECT entity, id, row FROM _DeletedRowAnchor').all();
+  assert.equal(anchors.length, expectedAnchors.size);
+  for (const anchor of anchors) {
+    const parsed = JSON.parse(anchor.row);
+    const expected = expectedAnchors.get(`${anchor.entity}:${anchor.id}`);
+    assert.ok(expected, `unexpected anchor ${anchor.entity}:${anchor.id}`);
+    for (const [field, value] of Object.entries(expected)) assert.equal(parsed[field], value, `${anchor.entity}:${anchor.id} anchor ${field}`);
+  }
+
+  // The preimage rides a symbol key, never event data: nothing full-row may
+  // reach the committed log.
+  const logRows = f.db.prepare("SELECT eventData FROM _Log WHERE actionId = 'cascade-counted-remove'").all();
+  assert.equal(logRows.length, 5);
+  for (const { eventData } of logRows) {
+    assert.equal(eventData.includes('parentId'), false);
+    assert.equal(eventData.includes('childId'), false);
+  }
+});

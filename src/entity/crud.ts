@@ -24,7 +24,7 @@ import { canonicalTextOp } from '../annotated-text.ts';
 import { fieldKindContribution, resolveFieldKindEventScope } from '../strategy/index.ts';
 // Arms the field-kind registry for standalone CRUD/dispatch entry points.
 import '../annotated-text-field.ts';
-import { CASCADE_DESCENDANT, CASCADE_PREAUTHORIZED } from './removal-cascade.ts';
+import { CASCADE_DESCENDANT, CASCADE_PREAUTHORIZED, CASCADE_PREIMAGE } from './removal-cascade.ts';
 import { admitRowTransition } from '../field-admission.ts';
 import { admitsInvitationRemoval, admitInvitationAcceptance } from '../auth/invitation-acceptance-authority.ts';
 import { rawRow } from './query.ts';
@@ -357,17 +357,17 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
         if (!(await admitGeneratedRemoval(record, rootRow, payload.id, principal, authorization))) {
           throw Object.assign(new Error('forbidden'), { status: 403 });
         }
-        return record.removalCascade(payload.id, principal, db)
+        return record.removalCascade(payload.id, principal, db, rootRow)
           .then((rows: any) => {
-            const events = rows.map(({ entity, id }: any, index: number) => ({
-              ...entity.removedEvent(id, db),
+            const events = rows.map(({ entity, id, row }: any, index: number) => ({
+              ...entity.removedEvent(id, db, row),
               [CASCADE_PREAUTHORIZED]: true,
+              [CASCADE_PREIMAGE]: row,
               ...(index < rows.length - 1 ? { [CASCADE_DESCENDANT]: true } : {}),
             }));
             if (!conditionalCreateHistory) return events;
             const parent = rows.at(-1);
-            const before = rawRow(db, name, parent.id);
-            return { events, privateFact: { before, after: null } };
+            return { events, privateFact: { before: parent.row, after: null } };
           });
       }
       // A conditional remove reads its private preimage below, so authorize the

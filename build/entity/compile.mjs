@@ -597,10 +597,10 @@ export function entity                                                          
     removed: event(eventHandle.removed(name), (state     ) => ({ ...state, _removed: true })),
   });
 
-  record.removedEvent = (id     , db     ) => ({
+  record.removedEvent = (id     , db     , row      ) => ({
     handle: record.verbs.removed.handle,
     type: record.verbs.removed.type,
-    scope: resolveFieldKindEventScope({ name, fields }, rawRow(db, name, id) ?? {}) ?? scopeOf(name, id).key,
+    scope: resolveFieldKindEventScope({ name, fields }, (row ?? rawRow(db, name, id)) ?? {}) ?? scopeOf(name, id).key,
     data: { id },
   });
 

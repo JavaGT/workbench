@@ -597,10 +597,10 @@ export function entity<const Name extends string, const Declaration extends Reco
     removed: event(eventHandle.removed(name), (state: any) => ({ ...state, _removed: true })),
   });
 
-  record.removedEvent = (id: any, db: any) => ({
+  record.removedEvent = (id: any, db: any, row?: any) => ({
     handle: record.verbs.removed.handle,
     type: record.verbs.removed.type,
-    scope: resolveFieldKindEventScope({ name, fields }, rawRow(db, name, id) ?? {}) ?? scopeOf(name, id).key,
+    scope: resolveFieldKindEventScope({ name, fields }, (row ?? rawRow(db, name, id)) ?? {}) ?? scopeOf(name, id).key,
     data: { id },
   });
 

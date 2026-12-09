@@ -2,7 +2,7 @@ import { getLog } from '../log.ts';
 import { serializeField, flattenStruct, resolveStrategy } from '../field-strategy.ts';
 import * as eventHandle from '../event-handle.ts';
 import { captureDeletedRowAnchor } from '../deleted-row-anchor.ts';
-import { CASCADE_DESCENDANT } from './removal-cascade.ts';
+import { CASCADE_DESCENDANT, CASCADE_PREIMAGE } from './removal-cascade.ts';
 import { applyTextOp, createTextState, restoreTextCheckpoint, textCheckpoint } from '../annotated-text.ts';
 import {
   annotatedTextProjectionEventTypes,
@@ -248,7 +248,7 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
       // Capture the deleted-row history anchor BEFORE the delete, in the
       // same projection-consumer call (same transaction as the DELETE) —
       // atomic, so a committed removal can never leave the anchor missing.
-      const existingRow = id ? rawRow(db, table, id) : undefined;
+      const existingRow = id ? (event[CASCADE_PREIMAGE] as Row | undefined) ?? rawRow(db, table, id) : undefined;
       if (existingRow) captureDeletedRowAnchor(db as Parameters<typeof captureDeletedRowAnchor>[0], name, id as string, existingRow, event.committedAt as string);
       cleanupAnnotatedTextProtectedTargets(db, name, fields, id);
       db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);

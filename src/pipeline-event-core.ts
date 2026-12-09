@@ -4,7 +4,7 @@
 import { createRequire } from 'node:module';
 import { lifecycleVerb, parseEventType } from './event-handle.ts';
 import { isPlainObject } from './field-strategy.ts';
-import { getLog } from './log.ts';
+import { getLog, reportSwallowedError } from './log.ts';
 import { forbidden } from './outcome.ts';
 
 // ---- Shared in-txn event application core ----
@@ -27,7 +27,8 @@ export function eventWithParsedHandle(event: any): any {
   if (event?.handle?.brand === 'event-handle') return eventWithHandle(event, event.handle);
   try {
     return eventWithHandle(event, parseEventType(event.type));
-  } catch {
+  } catch (err) {
+    reportSwallowedError('dispatch', 'event-handle-parse', 'expected', err);
     return event;
   }
 }

@@ -516,7 +516,8 @@ function compactEnvelopedReceiptResultData(db: DbHandle, cutoffIso: string): num
 // apps to show what `retentionPrune` would reclaim at a given retention window
 // without mutating anything. Read-only SELECTs against the history-tier tables
 // this module owns (_Log, _ActionReceipt, _PrivateActionFact); per-table
-// existence guards keep it usable against databases that predate a table.
+// existence guards keep it usable against databases that predate a table. Byte
+// counts are UTF-8 bytes via LENGTH(CAST(payload AS BLOB)), matching historyBudget.
 export interface LogRetentionReport {
   cutoffIso: string;
   retentionDays: number;
@@ -529,8 +530,8 @@ function columnBytes(db: DbHandle, table: string, payloadColumn: string, cutoffI
   const exists = db.prepare('SELECT 1 FROM sqlite_schema WHERE type = \'table\' AND name = ?').get(table);
   if (exists === undefined) return { rows: 0, bytes: 0 };
   const row = cutoffIso
-    ? db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${payloadColumn})), 0) AS bytes FROM ${table} WHERE committedAt < ?`).get(cutoffIso) as { n: number; bytes: number }
-    : db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(${payloadColumn})), 0) AS bytes FROM ${table}`).get() as { n: number; bytes: number };
+    ? db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(${payloadColumn} AS BLOB))), 0) AS bytes FROM ${table} WHERE committedAt < ?`).get(cutoffIso) as { n: number; bytes: number }
+    : db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(${payloadColumn} AS BLOB))), 0) AS bytes FROM ${table}`).get() as { n: number; bytes: number };
   return { rows: Number(row.n), bytes: Number(row.bytes) };
 }
 

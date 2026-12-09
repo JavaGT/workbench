@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createLiveDeliveryCore } from '../build/live-delivery-core.mjs';
 import { createLiveEnvelopeBuilder } from '../build/live-delivery-envelope.mjs';
 import { createLiveDelivery } from '../build/live-delivery-public.mjs';
-import { readSincePage, historyBudget } from '../build/committed-log.mjs';
+import { readSincePage, historyBudget, logRetentionReport } from '../build/committed-log.mjs';
 import { executeFrameworkDDL } from '../build/ddl.mjs';
 import { scope } from '../build/scope.mjs';
 import { grant, read, subscribe } from '../build/grant.mjs';
@@ -2061,5 +2061,20 @@ test('(33) catch-up budgets at MAX_SAFE_INTEGER are rejected — budget+1 would 
   }), /positive safe integer/);
   const ok = createLiveDeliveryCore({ ...coreBase, maxCatchupEvents: Number.MAX_SAFE_INTEGER - 1, maxCatchupBytes: Number.MAX_SAFE_INTEGER - 1 });
   ok.close();
+  db.close();
+});
+
+test('(34) logRetentionReport columnBytes counts UTF-8 bytes, not characters (#332)', () => {
+  const db = makeDb();
+  const data = { title: '😀'.repeat(20) };
+  const json = JSON.stringify(data);
+  assert.ok(Buffer.byteLength(json, 'utf8') > json.length, 'astral payload: UTF-8 bytes exceed UTF-16 units');
+  db.prepare(
+    'INSERT INTO _Log (scope, seq, eventType, eventData, actionId, committedAt) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('Note:n1', 1, 'Note.updated', json, 'action-1', '2026-09-01T00:00:00.000Z');
+  const report = logRetentionReport(db, 1, Date.parse('2026-09-06T00:00:00.000Z'));
+  assert.equal(report.log.totalBytes, Buffer.byteLength(json, 'utf8'));
+  assert.equal(report.log.bytesPruned, Buffer.byteLength(json, 'utf8'), 'pruned arm is byte-accurate too');
+  assert.equal(report.log.totalBytes, historyBudget(db, 'Note:n1', 0).storedBytes, 'retention reporting agrees with historyBudget');
   db.close();
 });

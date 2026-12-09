@@ -1042,6 +1042,28 @@ describe('LiveList', () => {
     await list.close();
   });
 
+  it('does not silently idle when a checkpoint ahead of the cursor gets an empty replay', async () => {
+    const channel = makeFakeChannel();
+    channel._setAck({ currentSeq: 1 });
+    const fetch = makeFakeFetch([
+      { match: '/snapshot', response: { snapshot: { title: 'old' }, seq: 1 } },
+      { match: '/events', response: { events: [] } },
+    ]);
+    const list = new LiveList({
+      entity: 'ticket', id: '1', channel, fetchImpl: fetch,
+      snapshotUrl, eventsSinceUrl,
+    });
+    await list.subscribe();
+
+    channel.checkpoint('ticket', '1', 3);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    assert.equal(list.cursor, 1, 'empty replay must not advance the cursor');
+    assert.deepEqual(list.state, { title: 'old' });
+    assert.equal(list.status, 'stale', 'a known-ahead checkpoint with an empty replay must escalate, not idle');
+    await list.close();
+  });
+
   it('close during a deferred snapshot prevents subscription and rejects readiness', async () => {
     const snapshot = deferred();
     let subscribeCalls = 0;

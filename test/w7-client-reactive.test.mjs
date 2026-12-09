@@ -208,7 +208,9 @@ describe('createLiveStore reactive forwarding', () => {
     await tick();
     await tick();
     assert.ok(statuses.some(([status, id]) => status === 'resyncing' && id === '1'));
-    assert.ok(statuses.some(([status, id]) => status === 'idle' && id === '1'));
+    // Checkpoint 5 ahead of cursor 1 with an empty replay escalates to a
+    // forced snapshot that still cannot cover the gap — stale, not idle.
+    assert.ok(statuses.some(([status, id]) => status === 'stale' && id === '1'));
 
     unsubChange();
     unsubStatus();

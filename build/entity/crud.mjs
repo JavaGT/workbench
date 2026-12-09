@@ -375,7 +375,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
       // The proposed-transition seam (with the app's injected adapter) is the
       // one governing gate for every generated remove.
       const admissionRow = rawRow(db, name, payload.id);
-      if (!(await admitGeneratedRemoval(record, admissionRow, payload.id, principal, authorization))) {
+      if (!(await admitGeneratedRemoval(record, admissionRow ? { ...admissionRow } : admissionRow, payload.id, principal, authorization))) {
         throw Object.assign(new Error('forbidden'), { status: 403 });
       }
       const events = [{

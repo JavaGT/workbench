@@ -383,3 +383,23 @@ test('conditional generated create records projected defaults for omitted option
   const fact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'optional-create'").get().fact);
   assert.equal(fact.after.body, null);
 });
+
+test('conditional remove is not vetoed by a granting .can that mutates its row argument', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  const Created = createHistoryDeclaration('CreatedRemoveMutatingGrant');
+  const app = workbench({ db, entities: [Created], history: history() });
+  t.after(async () => { await app.shutdown(); db.close(); });
+  await app.start();
+  await app.dispatch({ actionId: 'mutating-remove-create', type: 'CreatedRemoveMutatingGrant.create', payload: { id: 'created-1', body: 'before', projectId: 'p1' }, principal: user });
+  const stored = { ...db.prepare('SELECT * FROM CreatedRemoveMutatingGrant WHERE id = ?').get('created-1') };
+  app.entities.get('CreatedRemoveMutatingGrant').grant = () => [scope(() => everyone()).can(({ entity }) => {
+    if (entity) entity.body = 'mutated-by-grant';
+    return grant(read, write, subscribe);
+  })];
+  const result = await app.dispatch({ actionId: 'mutating-remove', type: 'CreatedRemoveMutatingGrant.remove', payload: { id: 'created-1' }, principal: user, scope: 'CreatedRemoveMutatingGrant:created-1', history: { session } });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM CreatedRemoveMutatingGrant WHERE id = ?').get('created-1').count, 0);
+  const fact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'mutating-remove'").get().fact);
+  assert.deepEqual(fact.before, stored);
+  assert.equal(fact.after, null);
+});

@@ -506,3 +506,28 @@ test('retired annotated document scope lookup pages the log in budget batches (#
   assert.equal(body.seq, 7, 'scope resolved from the paged lookup (Project:p1 cursor), not the RetiredDoc:d1 fallback');
   assert.ok(maxBatch >= 1 && maxBatch <= 2, `lookup materialized at most one budget batch per statement, saw ${maxBatch}`);
 });
+
+test('a malformed cursor is rejected instead of silently replaying from zero', async (t) => {
+  const { base } = await harness(t);
+  const created = await json(await fetch(`${base}/notes`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ body: 'v0' }),
+  }));
+  const id = created.id;
+
+  // `Number('abc')` is NaN and `Number('')` is 0, so an unvalidated parse turns a
+  // typo into either a cursor that compares false against every retention bound
+  // or a full replay from the first event. Both are silent; 400 is not.
+  for (const cursor of ['abc', '-1', '1.5', 'NaN', '1e999']) {
+    const entityResponse = await fetch(`${base}/events-since/Note/${id}?cursor=${cursor}`);
+    assert.equal(entityResponse.status, 400, `entity events-since rejects cursor=${cursor}`);
+    const scopeResponse = await fetch(`${base}/events-since?scope=Note:${id}&cursor=${cursor}`);
+    assert.equal(scopeResponse.status, 400, `scope events-since rejects cursor=${cursor}`);
+  }
+
+  // Absent and zero keep their meaning: replay from the beginning.
+  const absent = await fetch(`${base}/events-since/Note/${id}`);
+  assert.equal(absent.status, 200);
+  const zero = await json(await fetch(`${base}/events-since/Note/${id}?cursor=0`));
+  assert.equal(zero.events.length, 1);
+});

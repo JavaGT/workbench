@@ -343,6 +343,16 @@ export function readSince(db          , scope        , cursor        )          
 export const DEFAULT_MAX_CATCHUP_EVENTS = 1000;
 export const DEFAULT_MAX_CATCHUP_BYTES = 8 * 1024 * 1024;
 
+// The ONE catch-up budget source (#332): positive safe integers strictly below MAX_SAFE_INTEGER from app settings (set by attachLiveDelivery), else defaults. boundedSinceRows and the retired-document lookup both read through here — one mechanism, no parallel limit.
+export function catchupBudgets(app        ) {
+  const settings = app                                                             ;
+  const pick = (v         , d        ) => (Number.isSafeInteger(v) && (v          ) >= 1 && (v          ) < Number.MAX_SAFE_INTEGER ? (v          ) : d);
+  return {
+    maxEvents: pick(settings.maxCatchupEvents, DEFAULT_MAX_CATCHUP_EVENTS),
+    maxBytes: pick(settings.maxCatchupBytes, DEFAULT_MAX_CATCHUP_BYTES),
+  };
+}
+
 // readSincePage — readSince bounded to `limit` rows; callers read budget+1 (the +1 row proves a longer history exists).
 export function readSincePage(db          , scope        , cursor        , limit        )             {
   if (!Number.isSafeInteger(limit) || limit < 1) throw new TypeError('readSincePage limit must be a positive safe integer');

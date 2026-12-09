@@ -49,9 +49,9 @@
 // Any anomaly THROWS: callers convert every failure into full-snapshot
 // recovery, never into a partial patch (fail closed, design §7).
 
-import type { AnchorPatchPlan, PatchPlanRelation } from './composite-patch-plan.ts';
-import { compositeFragmentAddressKey } from './composite-patch-plan.ts';
+import { type AnchorPatchPlan, type PatchPlanRelation, compositeFragmentAddressKey } from './composite-patch-plan.ts';
 import type { CompositeCursorV1, SnapshotPatchOperationV1 } from './composite-patch-envelope.ts';
+import { parseScopeKey } from './scope-handle.ts';
 
 // Structural views over snapshot-projection's compiled shapes (the module
 // keeps them package-private). Wide enough for targeted capture to read
@@ -664,7 +664,7 @@ function visibleBucket(visible: Map<string, Map<string, Set<string>>>, branchId:
  */
 export async function projectCompositePatch(input: PatchProjectorInput): Promise<PatchProjection> {
   const { principal, scope, plan, declaration, changes, from, to, priorVisible, priorAddresses } = input;
-  const handleId = scope.slice(scope.indexOf(':') + 1);
+  const handleId = parseScopeKey(scope).id;
   const tombstones = (declaration.tombstones ?? null) as readonly unknown[] | null;
 
   const actionIds = new Set<string>();

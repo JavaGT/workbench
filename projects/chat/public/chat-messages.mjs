@@ -33,20 +33,32 @@ export async function sendMessage({ chatId, body }, postMessage) {
  *
  * `onSent` runs after a confirmed send (the page re-renders the message
  * list). An empty draft or no open chat is a no-op: nothing is sent, cleared,
- * or reported.
+ * or reported. While a send is pending, further submits are ignored the same
+ * way: the draft is deliberately kept until the send confirms, so a rapid
+ * second Enter would otherwise re-read the same body and POST a duplicate.
+ * The in-flight flag clears when the send settles — success or failure — so
+ * a later submit (including a retry after failure) sends normally.
  */
+let draftSendInFlight = false;
+
 export async function submitDraft({ input, errorEl, chatId, postMessage, onSent }) {
   const body = input.value.trim();
   if (!body || !chatId) return { ok: false, skipped: true };
-  const result = await sendMessage({ chatId, body }, postMessage);
-  if (result.ok) {
-    input.value = '';
-    errorEl.textContent = '';
-    await onSent?.();
-  } else {
-    errorEl.textContent = `could not send: ${result.error}`;
+  if (draftSendInFlight) return { ok: false, skipped: true };
+  draftSendInFlight = true;
+  try {
+    const result = await sendMessage({ chatId, body }, postMessage);
+    if (result.ok) {
+      input.value = '';
+      errorEl.textContent = '';
+      await onSent?.();
+    } else {
+      errorEl.textContent = `could not send: ${result.error}`;
+    }
+    return result;
+  } finally {
+    draftSendInFlight = false;
   }
-  return result;
 }
 
 /** Distance from the bottom (px) within which a reader counts as "at the bottom". */

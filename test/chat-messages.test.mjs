@@ -104,6 +104,85 @@ test('submitDraft: empty draft sends nothing and touches nothing', async () => {
   assert.equal(errorEl.textContent, '');
 });
 
+test('submitDraft: a second submit while a send is pending does not POST again', async () => {
+  const { input, errorEl } = composer('hello');
+  errorEl.textContent = 'stale error';
+  const calls = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const postMessage = async (chatId, body) => {
+    calls.push([chatId, body]);
+    await gate;
+    return { ok: true, status: 201 };
+  };
+  let rendered = 0;
+  const args = () => ({ input, errorEl, chatId: 'c1', postMessage, onSent: () => { rendered += 1; } });
+
+  const first = submitDraft(args());
+  const secondPromise = submitDraft(args());
+  // Let both calls run to their first await, then check before releasing the
+  // gate: awaiting the second submit here would deadlock against an
+  // unguarded implementation, whose second POST waits on the same gate.
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.deepEqual(calls, [['c1', 'hello']], 'pending send must not POST twice');
+  assert.equal(input.value, 'hello', 'draft stays put while the first send is pending');
+  assert.equal(rendered, 0, 'skipped submit must not re-render');
+
+  release();
+  const second = await secondPromise;
+  assert.equal(second.skipped, true, 're-entry while pending is ignored');
+  assert.equal(second.ok, false);
+  assert.deepEqual(await first, { ok: true });
+  assert.equal(input.value, '', 'draft clears after the confirmed send settles');
+  assert.equal(errorEl.textContent, '');
+  assert.equal(rendered, 1);
+
+  // After settle a new draft sends normally.
+  input.value = 'again';
+  assert.deepEqual(await submitDraft(args()), { ok: true });
+  assert.deepEqual(calls, [['c1', 'hello'], ['c1', 'again']]);
+  assert.equal(input.value, '');
+  assert.equal(rendered, 2);
+});
+
+test('submitDraft: after a failed send settles, a retry sends normally', async () => {
+  const { input, errorEl } = composer('retry me');
+  const calls = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let attempts = 0;
+  const postMessage = async (chatId, body) => {
+    calls.push([chatId, body]);
+    attempts += 1;
+    if (attempts === 1) {
+      await gate;
+      return { ok: false, status: 500 };
+    }
+    return { ok: true, status: 201 };
+  };
+  const args = () => ({ input, errorEl, chatId: 'c1', postMessage, onSent: () => {} });
+
+  const first = submitDraft(args());
+  const whilePendingPromise = submitDraft(args());
+  // As above: tick to the first await, check, then release — never await the
+  // second submit against the gate itself.
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.equal(calls.length, 1, 're-entry while pending must not POST again');
+  release();
+  const whilePending = await whilePendingPromise;
+  assert.equal(whilePending.skipped, true, 're-entry while pending is ignored even when the send will fail');
+  const failed = await first;
+  assert.equal(failed.ok, false);
+  assert.equal(input.value, 'retry me', 'draft survives the failed send');
+  assert.match(errorEl.textContent, /could not send: .*500/);
+
+  const retry = await submitDraft(args());
+  assert.deepEqual(retry, { ok: true }, 'retry after failure must send');
+  assert.deepEqual(calls, [['c1', 'retry me'], ['c1', 'retry me']]);
+  assert.equal(input.value, '', 'draft clears after the confirmed retry');
+  assert.equal(errorEl.textContent, '');
+});
+
 test('chat page wires the tested send path (no clear-before-post)', () => {
   const html = readFileSync(PAGE, 'utf-8');
   assert.match(html, /from '\.\/chat-messages\.mjs'/, 'page must import the tested module');
@@ -246,6 +325,12 @@ test('active chat row keeps its highlight and aria-current across re-renders', (
   assert.deepEqual(state(), [['c1', true, 'page'], ['c2', false, null]]);
   setActiveChat(list, 'c2');
   assert.deepEqual(state(), [['c1', false, null], ['c2', true, 'page']]);
+});
+
+test('#senderr is an alert so send failures are announced', () => {
+  const senderr = pageDocument().getElementById('senderr');
+  assert.ok(senderr, 'page must have #senderr');
+  assert.equal(senderr.getAttribute('role'), 'alert');
 });
 
 test('create "+" button has an accessible name', () => {

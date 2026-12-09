@@ -509,17 +509,24 @@ function createOutbox({ log, broadcast, options = {} }) {
     }
   }
 
+  function scheduleRetryWakeup(delayMs) {
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      // A timer can fire just before retryUntil (rounding / clock
+      // granularity); kick()'s backoff gate would strand the queue with
+      // nothing scheduled. Re-arm for the remainder instead.
+      const remainingMs = retryUntil - Date.now();
+      if (remainingMs > 0) scheduleRetryWakeup(remainingMs);
+      else kick();
+    }, delayMs);
+    retryTimer.unref?.();
+  }
+
   function noteFailure() {
     retryFailures += 1;
     const delay = Math.min(cfg.retryBaseMs * 2 ** (retryFailures - 1), cfg.retryMaxMs);
     retryUntil = Date.now() + delay;
-    if (!retryTimer) {
-      retryTimer = setTimeout(() => {
-        retryTimer = null;
-        kick();
-      }, delay);
-      retryTimer.unref?.();
-    }
+    if (!retryTimer) scheduleRetryWakeup(delay);
   }
 
   function noteSuccess() {

@@ -111,15 +111,18 @@ function annotationEffectImage(value         )          {
   return true;
 }
 
-/** Fact-level overlap removals, in the exact shape captureOverlapPreImages writes. */
+function strictlySortedEdgeIds(value         )          {
+  return Array.isArray(value) && value.every((id, index) => typeof id === 'string' && id.length > 0 && (index === 0 || (value[index - 1]          ) < id));
+}
+
+/** Fact-level overlap removals, in the exact shape captureOverlapPreImages writes; protected-edge keys (#179) are optional so pre-edge facts stay admissible. */
 function annotationOverlapRemovals(value         )          {
+  const required = ['annotationId', 'empty', 'family', 'fields', 'ordinal', 'ownerId', 'projectId', 'rangeId'];
   return Array.isArray(value) && value.every((entry) => plainJsonObject(entry)
-    && exactKeys(entry, ['annotationId', 'empty', 'family', 'fields', 'ordinal', 'ownerId', 'projectId', 'rangeId'])
-    && [entry.annotationId, entry.family, entry.projectId, entry.ownerId].every((v) => typeof v === 'string' && v.length > 0)
-    && (entry.empty === 'delete' || entry.empty === 'orphan')
-    && plainJsonObject(entry.fields)
-    && (entry.rangeId === null || (Number.isSafeInteger(entry.rangeId) && (entry.rangeId          ) >= 0))
-    && Number.isSafeInteger(entry.ordinal) && (entry.ordinal          ) >= 0
+    && required.every((key) => Object.hasOwn(entry, key)) && Object.keys(entry).every((key) => [...required, 'protectedTargetIds', 'protectorIds'].includes(key))
+    && ['protectedTargetIds', 'protectorIds'].every((key) => !Object.hasOwn(entry, key) || strictlySortedEdgeIds(entry[key]))
+    && [entry.annotationId, entry.family, entry.projectId, entry.ownerId].every((v) => typeof v === 'string' && v.length > 0) && (entry.empty === 'delete' || entry.empty === 'orphan')
+    && plainJsonObject(entry.fields) && (entry.rangeId === null || (Number.isSafeInteger(entry.rangeId) && (entry.rangeId          ) >= 0)) && Number.isSafeInteger(entry.ordinal) && (entry.ordinal          ) >= 0
     && Object.values(entry.fields).every((field) => { try { json(field, 'annotation effect field'); return true; } catch { return false; } }));
 }
 

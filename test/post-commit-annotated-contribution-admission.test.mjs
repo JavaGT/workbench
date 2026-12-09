@@ -106,6 +106,31 @@ test('annotated contribution admission accepts v2, legacy blockId, and undo comp
   assert.equal(overlap.ok, true, JSON.stringify(overlap));
 });
 
+// #179/#368: captureOverlapPreImages writes protectedTargetIds/protectorIds on
+// every removal so undo can restore protected-target edges. Facts carrying
+// those keys (empty arrays included) must pass admission; wrong-typed values
+// stay rejected (see the malformed cases in the rejection test below).
+test('overlap-removal facts carrying valid protected-edge keys are admitted, including compensation facts', async (t) => {
+  const removal = (edges = {}) => ({
+    annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0, ...edges,
+  });
+
+  const withEdges = await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: ['a2'], protectorIds: ['a0', 'a3'] })],
+  }), 'overlap-edges-origin');
+  assert.equal(withEdges.ok, true, JSON.stringify(withEdges));
+
+  const emptyEdges = await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: [], protectorIds: [] })],
+  }), 'overlap-empty-edges-origin');
+  assert.equal(emptyEdges.ok, true, JSON.stringify(emptyEdges));
+
+  const compensation = await dispatchFact(t, compensationFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: ['a2'], protectorIds: ['a0'] })],
+  }), 'overlap-edges-compensation');
+  assert.equal(compensation.ok, true, JSON.stringify(compensation));
+});
+
 test('annotated contribution admission rejects malformed contribution and top-level fact shapes without durable writes', async (t) => {
   const cases = [
     ['invalid kind', privateFact(contribution({ kind: 'text.delete' }))],
@@ -125,6 +150,15 @@ test('annotated contribution admission rejects malformed contribution and top-le
     ['overlap removal with extra key', privateFact(contribution(), { overlapRemovals: [{
       annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0, extra: true,
     }] })],
+    ['overlap removal protectedTargetIds wrong type', privateFact(contribution(), {
+      overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0, protectedTargetIds: 'a2', protectorIds: [] }],
+    })],
+    ['overlap removal protectorIds non-string element', privateFact(contribution(), {
+      overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0, protectedTargetIds: [], protectorIds: [42] }],
+    })],
+    ['overlap removal protectedTargetIds unsorted', privateFact(contribution(), {
+      overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0, protectedTargetIds: ['b', 'a'], protectorIds: [] }],
+    })],
     ['malformed overlap patches', privateFact(contribution(), { overlapPatches: [{ annotationId: 'a1' }] })],
     ['overlap removals inside contribution', privateFact(contribution({
       overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0 }],

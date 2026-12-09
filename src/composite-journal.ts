@@ -13,6 +13,7 @@
 // is marked invalidating (declaration-wide resync), never guessed.
 
 import { prepareCached, type DbHandle } from './driver.ts';
+import { isNoSuchTableError, reportSwallowedError } from './log.ts';
 import { tryParseScopeKey } from './scope-handle.ts';
 import { EventKind, parseEventType, type EventIdentityHandle } from './event-handle.ts';
 import type { AnchorPatchPlan, PatchPlanRelation } from './composite-patch-plan.ts';
@@ -101,7 +102,8 @@ function rowOf(evidence: RowEvidence, phase: 'before' | 'after', entity: string,
 function tryParseEventType(eventType: string): EventIdentityHandle | null {
   try {
     return parseEventType(eventType);
-  } catch {
+  } catch (err) {
+    reportSwallowedError('dispatch', 'event-type-parse', 'expected', err);
     return null;
   }
 }
@@ -162,12 +164,6 @@ function branchesForEntity(plan: AnchorPatchPlan, entity: string): PatchPlanRela
 
 /**
  * Resolve the owning composite scope(s) a member row belongs to, from one plan
- * branch. Inverse relations read the child's fk column directly; forward
- * ('one') relations require a bounded reverse lookup of parent ids. Returns
- * null when the parent linkage cannot be established from the supplied row.
- */
-/**
- * Resolve the owning composite scope(s) a member row belongs to, from one plan
  * branch. Nested branches walk UP their parent chain: the child's fk names its
  * immediate parent row, the parent's own fk names ITS parent, and so on until
  * the anchor id is proven (design §3, "nested parent paths"). Returns null
@@ -200,7 +196,8 @@ function parentScopesFor(db: DbHandle, plans: ReadonlyMap<string, AnchorPatchPla
         currentRow = parentRow;
         currentEntity = step.parentEntity;
         void parentRelation;
-      } catch {
+      } catch (err) {
+        reportSwallowedError('dispatch', 'composite-parent-lookup', isNoSuchTableError(err) ? 'expected' : 'unexpected', err, { entity: step.parentEntity });
         return null;
       }
     } else {

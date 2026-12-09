@@ -1,8 +1,8 @@
-import { getLog } from '../log.ts';
-import { serializeField, flattenStruct, resolveStrategy } from '../field-strategy.ts';
+import { getLog, reportSwallowedError } from '../log.ts';
+import { serializeField, flattenStruct, NON_STRATEGY_FIELD_KINDS, resolveStrategy } from '../field-strategy.ts';
 import * as eventHandle from '../event-handle.ts';
 import { captureDeletedRowAnchor } from '../deleted-row-anchor.ts';
-import { CASCADE_DESCENDANT } from './removal-cascade.ts';
+import { CASCADE_DESCENDANT, CASCADE_PREIMAGE } from './removal-cascade.ts';
 import { applyTextOp, createTextState, restoreTextCheckpoint, textCheckpoint } from '../annotated-text.ts';
 import {
   annotatedTextProjectionEventTypes,
@@ -55,10 +55,14 @@ const quoteColumn = (column: string): string => `"${column.replace(/"/g, '""')}"
 function buildProjectedComputeRow(storedRow: Row, fields: Fields): Row {
   const row = { ...storedRow };
   for (const [fName, desc] of Object.entries(fields)) {
-    if (Object.prototype.hasOwnProperty.call(row, fName)) {
-      try {
-        row[fName] = resolveStrategy(desc.kind).deserialize?.(row[fName], desc) ?? row[fName];
-      } catch {}
+    if (!Object.prototype.hasOwnProperty.call(row, fName)) continue;
+    // Non-strategy kinds have no stored-cell conversion (resolveStrategy
+    // fails closed for them); skip silently, retaining the raw value.
+    if (NON_STRATEGY_FIELD_KINDS.has(desc.kind)) continue;
+    try {
+      row[fName] = resolveStrategy(desc.kind).deserialize?.(row[fName], desc) ?? row[fName];
+    } catch (err) {
+      reportSwallowedError('dispatch', 'deserialize', 'unexpected', err, { field: fName });
     }
   }
   return row;
@@ -181,8 +185,8 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
           const computeRow = buildProjectedComputeRow(row, fields);
           const result = compute!(computeRow);
           row[fieldName] = resolveStrategy('computed').serialize!(result);
-        } catch {
-          throw new Error(`${name}.${fieldName} computed.stored compute failed`);
+        } catch (err) {
+          throw new Error(`${name}.${fieldName} computed.stored compute failed`, { cause: err });
         }
       }
       const cols = Object.keys(row);
@@ -230,8 +234,8 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
               const stored = resolveStrategy('computed').serialize!(result);
               updates.push(`${quoteColumn(fieldName)} = :${fieldName}`);
               params[fieldName] = stored;
-            } catch {
-              throw new Error(`${name}.${fieldName} computed.stored compute failed`);
+            } catch (err) {
+              throw new Error(`${name}.${fieldName} computed.stored compute failed`, { cause: err });
             }
           }
         }
@@ -248,7 +252,7 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
       // Capture the deleted-row history anchor BEFORE the delete, in the
       // same projection-consumer call (same transaction as the DELETE) —
       // atomic, so a committed removal can never leave the anchor missing.
-      const existingRow = id ? rawRow(db, table, id) : undefined;
+      const existingRow = id ? (event[CASCADE_PREIMAGE] as Row | undefined) ?? rawRow(db, table, id) : undefined;
       if (existingRow) captureDeletedRowAnchor(db as Parameters<typeof captureDeletedRowAnchor>[0], name, id as string, existingRow, event.committedAt as string);
       cleanupAnnotatedTextProtectedTargets(db, name, fields, id);
       db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);

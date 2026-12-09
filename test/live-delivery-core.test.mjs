@@ -2078,3 +2078,74 @@ test('(34) logRetentionReport columnBytes counts UTF-8 bytes, not characters (#3
   assert.equal(report.log.totalBytes, historyBudget(db, 'Note:n1', 0).storedBytes, 'retention reporting agrees with historyBudget');
   db.close();
 });
+
+test('(35) over-budget subscribe resyncs without decoding the page (#332 gap 3)', async () => {
+  const db = makeDb();
+  insertRow(db, 'n1', 'hello');
+  // Malformed eventData: decoding any owed row throws in the one log-row
+  // decoder. Stored bytes sit over budget, so a pre-decode gate answers with
+  // the resync envelope and never reaches the decoder.
+  const malformed = '{not json';
+  for (let seq = 1; seq <= 2; seq += 1) {
+    db.prepare(
+      'INSERT INTO _Log (scope, seq, eventType, eventData, actionId, committedAt) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run('Note:n1', seq, 'Note.updated', malformed, `action-${seq}`, new Date().toISOString());
+  }
+
+  let projected = 0;
+  const batches = [];
+  const core = createLiveDeliveryCore({
+    db,
+    entities: new Map([['Note', makeEntityRecord('Note')]]),
+    mayVerb: alwaysAllow,
+    projectRecipient: (ctx) => { projected += 1; return simpleProjector(ctx); },
+    maxCatchupEvents: 1000,
+    maxCatchupBytes: 8,
+  });
+  assert.equal(core.exceedsCatchupBudget('Note:n1', 0), true, 'count is under, stored bytes are over');
+
+  const subscription = await core.subscribe({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1', after: 0, paused: true, signal: null,
+    deliver: async (batch) => { batches.push(batch); },
+  });
+  assert.equal(await subscription.activate(), 0, 'cursor unmoved on the pre-decode resync');
+  assert.deepEqual(batches, [[{ type: 'resync', entity: 'Note', id: 'n1', seq: 0, reason: 'recipient-snapshot-required' }]]);
+  assert.equal(projected, 0, 'projector never invoked for an over-budget replay');
+  core.close();
+
+  // Within budget the same malformed page still fails closed at decode.
+  const under = createLiveDeliveryCore({
+    db,
+    entities: new Map([['Note', makeEntityRecord('Note')]]),
+    mayVerb: alwaysAllow,
+    projectRecipient: simpleProjector,
+    maxCatchupEvents: 1000,
+    maxCatchupBytes: 1000000,
+  });
+  const underSub = await under.subscribe({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1', after: 0, paused: true, signal: null,
+    deliver: async () => {},
+  });
+  await assert.rejects(underSub.activate(), /readSince failed/, 'an in-budget decode failure still surfaces');
+  under.close();
+
+  // The public subscribe seam delegates to the same core catchUp, so it
+  // inherits the pre-decode gate.
+  const delivery = createLiveDelivery({
+    db,
+    entities: new Map([['Note', makeEntityRecord('Note')]]),
+    mayVerb: alwaysAllow,
+    maxCatchupEvents: 1000,
+    maxCatchupBytes: 8,
+  });
+  const publicBatches = [];
+  const controller = new AbortController();
+  const activation = await delivery.subscribe({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1', after: 0, signal: controller.signal,
+    deliver: async (batch) => { publicBatches.push(batch); },
+  });
+  assert.equal(await activation.activate(), 0, 'public cursor unmoved on the pre-decode resync');
+  assert.deepEqual(publicBatches, [[{ type: 'resync', entity: 'Note', id: 'n1', seq: 0, reason: 'recipient-snapshot-required' }]]);
+  controller.abort();
+  db.close();
+});

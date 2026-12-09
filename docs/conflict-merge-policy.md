@@ -16,9 +16,16 @@ named per-kind fact (whole-value replace), never as the default. See #180.
 | `store` / `map` | Merge across members; per-member last-commit; idempotent re-set is client no-op | Side-table rows + probe; `{added, removed, changed}` delta |
 | `log` | Coexist (append-only, minted entry ids; no write-write conflict) | `src/strategy/log.ts` |
 | `ordered` / `list` | Coexist for distinct ids (fractional keys, no renumber); same-element `move` contention = last committed key wins (no OT) | `keyBetween`; native events only (DECISIONLOG #74) |
-| `struct` | Per-sub-cell replace; different cells coexist | Flattened `<field>__<cell>` columns |
+| `struct` | Per-cell payloads merge per-cell; whole-struct payloads last-writer-wins whole-value | Flattened `<field>__<cell>` columns; `mergeStructValue` fold |
 | `state` | Replace + conflict-error on illegal move (validation, not merge) | Transition guard in CRUD handler |
 | `computed` / `projected` / `ephemeral` | Not client-writable | Payload presence → `ValidationError`; no persistence seam |
+
+For `struct`, per-cell coexistence holds only when writers send per-cell
+(partial) payloads: supplied cells merge into the row and the reducer fold
+alike, so different cells coexist. A whole-struct payload supplies every cell
+and replaces the whole value (last commit wins, stale sibling cells included).
+Base-aware intent merge — the client sending its base/diff so the server can
+tell an untouched cell from an intended one — is future work, not implemented.
 
 ## Optimistic concurrency
 

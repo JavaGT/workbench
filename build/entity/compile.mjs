@@ -26,7 +26,7 @@ import { fieldHandle, bindReadScope } from '../scope-sql.mjs';
 import { compileEntityAuthz } from '../authz.mjs';
 import { getLog } from '../log.mjs';
 import {
-  serializeField, validateMutation, flattenStruct,
+  serializeField, validateMutation, flattenStruct, mergeStructValue,
 } from '../field-strategy.mjs';
 import { materializeStoredRow } from './materialize-row.mjs';
 import { action, event } from '../pipeline.mjs';
@@ -372,8 +372,7 @@ export function entity                                                          
   const declaredEffectsArray = typeof effects === 'function' ? effects(selfHandle) : effects;
   const entries = [
     ...effectEntries(declaredEffectsArray, { sourceEntityName: name }),
-    ...Object.entries(fields).flatMap(([fieldName, descriptor]) =>
-      descriptor.kind === 'state' ? stateEffectEntries(name, fieldName, descriptor) : []),
+    ...Object.entries(fields).flatMap(([fieldName, descriptor]) => descriptor.kind === 'state' ? stateEffectEntries(name, fieldName, descriptor) : []),
   ];
   // S3/A8 review #2 (JavaGT/workbench#114): a live-tier entity may not declare
   // durable effects. A durable effect anchors its job to the triggering event's
@@ -433,8 +432,7 @@ export function entity                                                          
       const triggerIds = new Set();
       for (const trigger of validated) {
         if (
-          verbName === 'update'
-          && (trigger.kind === 'schedule.at' || trigger.kind === 'schedule.after')
+          verbName === 'update' && (trigger.kind === 'schedule.at' || trigger.kind === 'schedule.after')
           && !trigger.autoState
           && fields[trigger.fieldName]?.touch === true
         ) {
@@ -537,6 +535,7 @@ export function entity                                                          
   };
 
   const sideTableStrategyEntries = collectSideTableStrategies(fields);
+  const structFieldNames = Object.keys(fields).filter((fieldName) => fields[fieldName]?.kind === 'struct');
   if (conditionalCreateHistory && (sideTableStrategyEntries.length > 0 || storedComputedFields.length > 0 || hasFieldKindFeature(fields, 'blocksConditionalCreateHistory') || Object.values(fields).some((descriptor) => descriptor.kind === 'crdt' || descriptor.kind === 'struct' || descriptor.kind === 'hash'))) {
     throw new Error(`entity('${name}') conditional create history supports only replayable stored value fields`);
   }
@@ -548,9 +547,7 @@ export function entity                                                          
     const deserializeStoredCells = (row     ) => {
       if (!row) return row;
       const materialized = materializeStoredRow(row, fields);
-      for (const key of Object.keys(row)) {
-        if (!Object.prototype.hasOwnProperty.call(materialized, key)) delete row[key];
-      }
+      for (const key of Object.keys(row)) if (!Object.prototype.hasOwnProperty.call(materialized, key)) delete row[key];
       Object.assign(row, materialized);
       return row;
     };
@@ -592,7 +589,11 @@ export function entity                                                          
     create: action(`${name}.create`),
     created: event(eventHandle.created(name), (state     , { data }     ) => ({ ...state, ...data })),
     update: action(`${name}.update`),
-    updated: event(eventHandle.updated(name), (state     , { data }     ) => ({ ...state, ...data })),
+    updated: event(eventHandle.updated(name), (state     , { data }     ) => {
+      const next = { ...state, ...data };
+      for (const f of structFieldNames) if (Object.hasOwn(data ?? {}, f)) next[f] = mergeStructValue(state?.[f], data[f]);
+      return next;
+    }),
     remove: action(`${name}.remove`),
     removed: event(eventHandle.removed(name), (state     ) => ({ ...state, _removed: true })),
   });

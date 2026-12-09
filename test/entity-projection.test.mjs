@@ -236,6 +236,118 @@ test('entity-projection: update — struct (link) cells persist to the row', asy
   assert.equal(updated.linkShare.token, 'tok-1', 'untouched struct cell preserved');
 });
 
+// Two writers editing DIFFERENT struct cells with per-cell (partial) payloads
+// must coexist end-to-end: the row write flattens only supplied cells, and the
+// `.updated` reducer fold now merges supplied cells the same way — row == fold.
+// (Before the fold merge, the fold dropped the sibling cell the row kept.)
+async function setupDoc() {
+  const db = new DatabaseSync(':memory:');
+  for (const sql of generateFrameworkDDL()) db.exec(sql);
+  const Doc = entity('Doc', {
+        title: text(),
+    linkShare: link({ tiers: ['view', 'comment', 'edit'], tier: 'view' }),
+    owner: ref('User', { role: 'owner', readonly: true }),
+
+    grant: () => [
+      scope(({ is }) => is.owner()).can(async ({ is }) =>
+        (await is.owner()) ? grant(read, write) : grant(read)),
+    ],
+  });
+  for (const sql of Doc.generateDDL()) db.exec(sql);
+  const app = workbench({ db, entities: [Doc] });
+  const Doc_b = app.entity(Doc);
+  const { createServer, durableMutationVariant } = await import('../build/pipeline.mjs');
+  const server = createServer({
+    handlers: Doc_b.crudHandlers,
+    authorize: () => true,
+    db,
+    pipeline: durableMutationVariant({ projectionConsumers: [Doc_b.projection] }),
+  });
+  const createRes = await server.dispatch({
+    actionId: 'create-1', type: 'Doc.create',
+    payload: { title: 'memo', linkShare: { token: 'tok-1', tier: 'view' } },
+    principal: { id: 'u1' },
+  });
+  assert.equal(createRes.ok, true);
+  return { db, Doc, Doc_b, server, createRes, id: createRes.events[0].data.id };
+}
+
+function foldDoc(Doc, createRes, updateResults) {
+  let fold = Doc.verbs.created.reduce({}, createRes.events[0]);
+  for (const r of updateResults) fold = Doc.verbs.updated.reduce(fold, r.events[0]);
+  return fold;
+}
+
+test('entity-projection: update — partial struct payloads, different cells, coexist in row and fold', async () => {
+  const { Doc, Doc_b, server, createRes, id } = await setupDoc();
+  const upd = (actionId, linkShare) => server.dispatch({
+    actionId, type: 'Doc.update', payload: { id, linkShare }, principal: { id: 'u1' },
+  });
+  const a = await upd('A1', { tier: 'edit' });
+  const b = await upd('B1', { token: 'tok-2' });
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+
+  const row = Doc_b.findById(id);
+  assert.deepEqual(row.linkShare, { token: 'tok-2', tier: 'edit' }, 'row keeps both writers\' cells');
+  const fold = foldDoc(Doc, createRes, [a, b]);
+  assert.deepEqual(fold.linkShare, { token: 'tok-2', tier: 'edit' }, 'fold keeps both writers\' cells');
+  assert.deepEqual(fold.linkShare, row.linkShare, 'reducer fold matches materialized row');
+});
+
+test('entity-projection: update — partial struct payloads reverse order coexist in row and fold', async () => {
+  const { Doc, Doc_b, server, createRes, id } = await setupDoc();
+  const upd = (actionId, linkShare) => server.dispatch({
+    actionId, type: 'Doc.update', payload: { id, linkShare }, principal: { id: 'u1' },
+  });
+  const b = await upd('B1', { token: 'tok-2' });
+  const a = await upd('A1', { tier: 'edit' });
+  assert.equal(b.ok, true);
+  assert.equal(a.ok, true);
+
+  const row = Doc_b.findById(id);
+  assert.deepEqual(row.linkShare, { token: 'tok-2', tier: 'edit' }, 'row keeps both writers\' cells');
+  const fold = foldDoc(Doc, createRes, [b, a]);
+  assert.deepEqual(fold.linkShare, { token: 'tok-2', tier: 'edit' }, 'fold keeps both writers\' cells');
+  assert.deepEqual(fold.linkShare, row.linkShare, 'reducer fold matches materialized row');
+});
+
+// Whole-struct payloads are last-writer-wins whole-value BY DESIGN here: each
+// payload carries every cell, so the second commit's value replaces the first
+// (its stale sibling cell clobbers). Intent (base-aware) merge would need the
+// client's base/diff — future work, deliberately not claimed. The invariant
+// kept is row == fold == the winning whole value.
+test('entity-projection: update — whole-struct payloads are last-writer-wins whole value', async () => {
+  const { Doc, Doc_b, server, createRes, id } = await setupDoc();
+  const upd = (actionId, linkShare) => server.dispatch({
+    actionId, type: 'Doc.update', payload: { id, linkShare }, principal: { id: 'u1' },
+  });
+  const a = await upd('A1', { token: 'tok-1', tier: 'edit' });
+  const b = await upd('B1', { token: 'tok-2', tier: 'view' });
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+
+  const row = Doc_b.findById(id);
+  assert.deepEqual(row.linkShare, { token: 'tok-2', tier: 'view' }, 'second whole payload wins whole value (tier reverts)');
+  const fold = foldDoc(Doc, createRes, [a, b]);
+  assert.deepEqual(fold.linkShare, row.linkShare, 'reducer fold matches materialized row');
+});
+
+test('entity-projection: update — non-struct field update unchanged by struct fold merge', async () => {
+  const { Doc, Doc_b, server, createRes, id } = await setupDoc();
+  const upd = await server.dispatch({
+    actionId: 'T1', type: 'Doc.update', payload: { id, title: 'renamed' }, principal: { id: 'u1' },
+  });
+  assert.equal(upd.ok, true);
+
+  const row = Doc_b.findById(id);
+  assert.equal(row.title, 'renamed', 'value field replaced whole-value');
+  assert.deepEqual(row.linkShare, { token: 'tok-1', tier: 'view' }, 'untouched struct preserved in row');
+  const fold = foldDoc(Doc, createRes, [upd]);
+  assert.equal(fold.title, 'renamed', 'reducer fold replaces value field whole-value');
+  assert.deepEqual(fold.linkShare, row.linkShare, 'reducer fold matches materialized row');
+});
+
 test('entity-projection: remove — projection deletes row', async () => {
   const db = new DatabaseSync(':memory:');
   for (const sql of generateFrameworkDDL()) db.exec(sql);

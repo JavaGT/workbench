@@ -198,7 +198,6 @@ function jsonSnapshot(value         , path = 'snapshot', ancestors = new Set    
 
 
 
-
 // Package-private assembly for an application-owned activation. The public
 // factory below deliberately returns only the delivery protocol; application
 // lifecycle wiring retains the committed consumer, the shared core (which the
@@ -285,13 +284,11 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
     const projectEntity = project && resolveEntity(project.entity);
     if (projectEntity) {
       const projectScope = projectEntity.scopeFilter(principal);
-      const projectRow = db.prepare(`SELECT * FROM ${projectEntity.name} AS t0 WHERE ${projectScope.sql} AND t0.id = :id`)
-        .get({ ...projectScope.params, id: project.id });
+      const projectRow = db.prepare(`SELECT * FROM ${projectEntity.name} AS t0 WHERE ${projectScope.sql} AND t0.id = :id`).get({ ...projectScope.params, id: project.id });
       if (!projectRow || !(await admitSubscribeRow(projectEntity, projectRow, principal, { mayVerb, authorization }))) return null;
     }
     const { sql, params } = document.entity.scopeFilter(principal);
-    const row = db.prepare(`SELECT * FROM ${document.entity.name} AS t0 WHERE ${sql} AND t0.id = :id`)
-      .get({ ...params, id: document.documentId });
+    const row = db.prepare(`SELECT * FROM ${document.entity.name} AS t0 WHERE ${sql} AND t0.id = :id`).get({ ...params, id: document.documentId });
     if (!row || !(await admitSubscribeRow(document.entity, row, principal, { mayVerb, authorization }))) return null;
     // Field-read admission (S5/A3) on the annotated-text field: a principal who
     // cannot READ the field must not receive document content, snapshot
@@ -421,11 +418,8 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
       }
     },
     log,
-    // The same budgets gate the subscribe/catchUp loop inside the core, so
-    // a long gap arriving over a live subscription is bounded too — not
-    // just the one-shot catch-up pre-checks below (#332).
-    maxCatchupEvents,
-    maxCatchupBytes,
+    // Same budgets gate the core subscribe/catchUp loop, so live-subscription gaps are bounded too (#332).
+    maxCatchupEvents, maxCatchupBytes,
   });
 
   const delivery                    = {
@@ -611,11 +605,7 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
         if (patchRequest.patchCapable && patchDelivery && cursor && typeof cursor === 'object' && 'composite' in cursor && typeof (cursor                           ).composite === 'number' && typeof input.projectionToken === 'string') {
           if (typeof cursor.anchor !== 'number') return this.bootstrap({ principal: input.principal, scope: input.scope, capabilities: input.capabilities });
           const outcome = await patchDelivery.catchupWithPatches({
-            principal: input.principal,
-            scope: input.scope,
-            after: cursor                                         ,
-            projectionToken: input.projectionToken,
-          });
+            principal: input.principal, scope: input.scope, after: cursor                                         , projectionToken: input.projectionToken });
           if (outcome.kind === 'catchup') return { kind: 'catchup', envelopes: outcome.envelopes, cursor: outcome.cursor }                                  ;
           if (outcome.kind === 'revoked') return { kind: 'revoked' };
           void outcome.reason;
@@ -624,9 +614,7 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
         if (!cursor || typeof cursor !== 'object' || !('aggregate' in cursor) || cursor.aggregate !== aggregateRevision()) {
           return this.bootstrap({ principal: input.principal, scope: input.scope });
         }
-        // Bounded composite catch-up (#332): the same pre-decode budget the
-        // plain path runs, before the core re-reads the anchor history. Any
-        // fallback is the full authorized snapshot — never a partial.
+        // Bounded composite catch-up (#332): same pre-decode budget before the core re-reads anchor history; fallback is always the full snapshot.
         if (typeof cursor.anchor === 'number' && core.exceedsCatchupBudget(input.scope, cursor.anchor)) {
           return this.bootstrap({ principal: input.principal, scope: input.scope });
         }
@@ -637,9 +625,7 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
           return this.bootstrap({ principal: input.principal, scope: input.scope });
         }
         return result.kind === 'revoked' ? result : { ...result, cursor: Object.freeze({ anchor: result.cursor          , aggregate: cursor.aggregate }) };
-      }      // Never materialize an unbounded retained history merely to discover it
-      // cannot fit a transport frame. A fresh paired recipient snapshot is the
-      // canonical opaque recovery for a long gap.
+      } // Never materialize unbounded history just to discover it cannot fit a frame; a fresh snapshot is the recovery.
       if (core.exceedsCatchupBudget(input.scope, input.after         )) {
         return this.bootstrap({ principal: input.principal, scope: input.scope });
       }
@@ -679,12 +665,7 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
   const isSafeSqlIdent = (name        )          => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
   const readTableRow = (table        , id        )                                 => {
     if (!isSafeSqlIdent(table)) return null;
-    try {
-      const row = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id)                                       ;
-      return row ?? null;
-    } catch {
-      return null;
-    }
+    try { return (db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id)                                       ) ?? null; } catch { return null; }
   };
   const findBranchesForEntity = (plan                 , entityName        )                      => {
     const found                      = [];
@@ -751,18 +732,12 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
     }
     return null;
   };
-  const resolveCompositeResyncScopes = (
-    anchorName        ,
-    event                    ,
-    handle             ,
-  )                                                                 => {
+  const resolveCompositeResyncScopes = (anchorName        , event                    , handle             )                                                                 => {
     // 1. Durable composite journal entries (written in-txn with pre/post-image
     // evidence for deletes, reparents, nested paths, and wide invalidations).
     if (typeof event.actionId === 'string' && event.actionId.length > 0) {
       try {
-        const rows = db.prepare(
-          'SELECT DISTINCT scope FROM _CompositeChange WHERE actionId = :actionId AND declaration = :declaration',
-        ).all({ actionId: event.actionId, declaration: anchorName })                              ;
+        const rows = db.prepare('SELECT DISTINCT scope FROM _CompositeChange WHERE actionId = :actionId AND declaration = :declaration').all({ actionId: event.actionId, declaration: anchorName })                              ;
         if (rows.length > 0) {
           const scopes = new Set        ();
           for (const row of rows) {

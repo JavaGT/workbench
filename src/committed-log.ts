@@ -261,16 +261,10 @@ export function decodeConsumerLogRowData(row: LogRowLike, fallback: Record<strin
   }
 }
 
-// eventsFor — read every event for an actionId (dedupe). Returns raw DB rows
-// with eventData parsed, ordered by scope + seq.
+// eventsFor — every event for an actionId (dedupe), raw rows with eventData parsed, ordered by scope + seq.
 export function eventsFor(db: DbHandle, actionId: string): LogEvent[] {
-  const rows = prepareCached(db,
-    'SELECT * FROM _Log WHERE actionId = :actionId ORDER BY scope, seq',
-  ).all({ actionId });
-  return rows.map((r) => ({
-    ...r,
-    data: decodeLogRowData(r as unknown as LogRowLike),
-  }) as LogEvent);
+  const rows = prepareCached(db, 'SELECT * FROM _Log WHERE actionId = :actionId ORDER BY scope, seq').all({ actionId });
+  return rows.map((r) => ({ ...r, data: decodeLogRowData(r as unknown as LogRowLike) }) as LogEvent);
 }
 
 // receiptFor — read the owning-stream action receipt for (scope, actionId), or
@@ -279,9 +273,7 @@ export function eventsFor(db: DbHandle, actionId: string): LogEvent[] {
 // this is scoped by the action's own owning scope, so the same actionId reused
 // under a different owning scope is a distinct, independent action.
 export function receiptFor(db: DbHandle, scope: string, actionId: string): ParsedReceipt | undefined {
-  const row = prepareCached(db,
-    'SELECT * FROM _ActionReceipt WHERE scope = :scope AND actionId = :actionId',
-  ).get({ scope, actionId });
+  const row = prepareCached(db, 'SELECT * FROM _ActionReceipt WHERE scope = :scope AND actionId = :actionId').get({ scope, actionId });
   if (!row) return undefined;
   return {
     ...row,
@@ -319,41 +311,21 @@ export function eventsFromReceipt(db: DbHandle, receipt: ParsedReceipt, parseEve
 export function insertReceipt(db: DbHandle, scope: string, actionId: string, committedAt: string, events: LogEvent[], metadata: ReceiptMetadata = {}): number {
   // Seed the counter from any pre-counter receipts so an upgraded database
   // continues its existing sequence; a no-op once the row exists.
-  prepareCached(db,
-    `INSERT INTO _HistoryOrderCounter (scope, lastOrder)
-     VALUES (:scope, COALESCE((SELECT MAX(historyOrder) FROM _ActionReceipt WHERE scope = :scope), 0))
-     ON CONFLICT(scope) DO NOTHING`,
-  ).run({ scope });
-  const historyOrder = prepareCached(db,
-    'SELECT lastOrder + 1 AS next FROM _HistoryOrderCounter WHERE scope = :scope',
-  ).get({ scope })!.next as number;
-  prepareCached(db,
-    'UPDATE _HistoryOrderCounter SET lastOrder = :next WHERE scope = :scope',
-  ).run({ scope, next: historyOrder });
-  prepareCached(db,
-    `INSERT INTO _ActionReceipt
-       (scope, actionId, committedAt, eventRefs, historyOrder, actionType, actionData, principalKey, sessionId, operation, resultData, historyRootActionId, historyTargetActionId, historyOutcome)
-     VALUES
-       (:scope, :actionId, :committedAt, :eventRefs, :historyOrder, :actionType, :actionData, :principalKey, :sessionId, :operation, :resultData, :historyRootActionId, :historyTargetActionId, :historyOutcome)`,
-  ).run({
-    scope,
-    actionId,
-    committedAt,
+  prepareCached(db, `INSERT INTO _HistoryOrderCounter (scope, lastOrder) VALUES (:scope, COALESCE((SELECT MAX(historyOrder) FROM _ActionReceipt WHERE scope = :scope), 0)) ON CONFLICT(scope) DO NOTHING`).run({ scope });
+  const historyOrder = prepareCached(db, 'SELECT lastOrder + 1 AS next FROM _HistoryOrderCounter WHERE scope = :scope').get({ scope })!.next as number;
+  prepareCached(db, 'UPDATE _HistoryOrderCounter SET lastOrder = :next WHERE scope = :scope').run({ scope, next: historyOrder });
+  prepareCached(db, `INSERT INTO _ActionReceipt (scope, actionId, committedAt, eventRefs, historyOrder, actionType, actionData, principalKey, sessionId, operation, resultData, historyRootActionId, historyTargetActionId, historyOutcome)
+     VALUES (:scope, :actionId, :committedAt, :eventRefs, :historyOrder, :actionType, :actionData, :principalKey, :sessionId, :operation, :resultData, :historyRootActionId, :historyTargetActionId, :historyOutcome)`).run({
+    scope, actionId, committedAt,
     eventRefs: JSON.stringify(events.map((e) => ({ scope: e.scope, seq: e.seq }))),
-    historyOrder,
-    actionType: metadata.actionType ?? null,
+    historyOrder, actionType: metadata.actionType ?? null,
     actionData: canonicalStringify(metadata.actionData ?? null),
-    principalKey: metadata.principalKey ?? null,
-    sessionId: metadata.sessionId ?? null,
+    principalKey: metadata.principalKey ?? null, sessionId: metadata.sessionId ?? null,
     operation: metadata.operation ?? 'action',
-    // Storage-envelope write seam: with the handle's payloadCompression
-    // policy attached, a resultData at or above the size threshold is stored
-    // as a gzip envelope (decoded transparently by receiptFor); with no
-    // policy the bytes are exactly the legacy JSON.stringify.
+    // Storage-envelope write seam: with a payloadCompression policy, resultData at/above threshold stores as a gzip envelope (receiptFor unwraps); else legacy JSON.
     resultData: metadata.resultData === undefined ? null : maybeEnvelopeStoredPayload(db, JSON.stringify(metadata.resultData)),
     historyRootActionId: metadata.historyRootActionId ?? null,
-    historyTargetActionId: metadata.historyTargetActionId ?? null,
-    historyOutcome: metadata.historyOutcome ?? null,
+    historyTargetActionId: metadata.historyTargetActionId ?? null, historyOutcome: metadata.historyOutcome ?? null,
   });
   // This survives receipt erasure and is transactionally paired with every
   // committed action, unlike SQLite's reusable implicit rowid.
@@ -361,64 +333,32 @@ export function insertReceipt(db: DbHandle, scope: string, actionId: string, com
   return historyOrder;
 }
 
-// readSince — read events for a scope with seq > cursor, ordered by seq.
-// Returns raw rows with eventData decoded through the one log-row decoder.
-// Used by the resync route and live delivery.
+// readSince — every event for a scope with seq > cursor, ordered by seq, decoded via the one log-row decoder.
 export function readSince(db: DbHandle, scope: string, cursor: number): LogEvent[] {
-  const rows = prepareCached(db,
-    'SELECT * FROM _Log WHERE scope = :scope AND seq > :cursor ORDER BY seq',
-  ).all({ scope, cursor });
-  return rows.map((r) => ({
-    ...r,
-    data: decodeLogRowData(r as unknown as LogRowLike),
-  }) as LogEvent);
+  const rows = prepareCached(db, 'SELECT * FROM _Log WHERE scope = :scope AND seq > :cursor ORDER BY seq').all({ scope, cursor });
+  return rows.map((r) => ({ ...r, data: decodeLogRowData(r as unknown as LogRowLike) }) as LogEvent);
 }
 
-// Default catch-up history budgets (#332): a replay longer than this many
-// events, or carrying more than this many stored eventData characters,
-// must not be decoded or projected at all — the delivery seam answers
-// with the existing snapshot/resync recovery instead. `storedBytes` is a
-// stored-size proxy (SUM(LENGTH(eventData))), never a decoded size.
+// Catch-up budgets (#332): a replay past either limit answers with snapshot/resync, never decoded/projected; `storedBytes` is the SUM(LENGTH(eventData)) proxy.
 export const DEFAULT_MAX_CATCHUP_EVENTS = 1000;
 export const DEFAULT_MAX_CATCHUP_BYTES = 8 * 1024 * 1024;
 
-// readSincePage — readSince bounded to `limit` rows (same SQL, same strict
-// decode). Callers read `budget + 1` rows: one row past the budget proves
-// a longer history exists without decoding all of it.
+// readSincePage — readSince bounded to `limit` rows; callers read budget+1 (the +1 row proves a longer history exists).
 export function readSincePage(db: DbHandle, scope: string, cursor: number, limit: number): LogEvent[] {
-  if (!Number.isSafeInteger(limit) || limit < 1) {
-    throw new TypeError('readSincePage limit must be a positive safe integer');
-  }
-  const rows = prepareCached(db,
-    'SELECT * FROM _Log WHERE scope = :scope AND seq > :cursor ORDER BY seq LIMIT :limit',
-  ).all({ scope, cursor, limit });
-  return rows.map((r) => ({
-    ...r,
-    data: decodeLogRowData(r as unknown as LogRowLike),
-  }) as LogEvent);
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new TypeError('readSincePage limit must be a positive safe integer');
+  const rows = prepareCached(db, 'SELECT * FROM _Log WHERE scope = :scope AND seq > :cursor ORDER BY seq LIMIT :limit').all({ scope, cursor, limit });
+  return rows.map((r) => ({ ...r, data: decodeLogRowData(r as unknown as LogRowLike) }) as LogEvent);
 }
 
-// historyBudget — the size of the replay a cursor still owes, computed
-// WITHOUT decoding any row: COUNT(*) plus SUM(LENGTH(eventData)) over
-// seq > cursor. This is the pre-check every bounded catch-up path runs
-// before it decides to decode (and project) a page.
+// historyBudget — replay size owed after cursor (COUNT + SUM(LENGTH(eventData))), computed without decoding any row.
 export function historyBudget(db: DbHandle, scope: string, cursor: number): { count: number; storedBytes: number } {
-  const row = prepareCached(db,
-    'SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(eventData)), 0) AS storedBytes FROM _Log WHERE scope = :scope AND seq > :cursor',
-  ).get({ scope, cursor });
-  return {
-    count: Number(row?.count ?? 0),
-    storedBytes: Number(row?.storedBytes ?? 0),
-  };
+  const row = prepareCached(db, 'SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(eventData)), 0) AS storedBytes FROM _Log WHERE scope = :scope AND seq > :cursor').get({ scope, cursor });
+  return { count: Number(row?.count ?? 0), storedBytes: Number(row?.storedBytes ?? 0) };
 }
 
-// minSeqForScope — the oldest retained event seq for a scope. Used by the
-// resync route to detect a gap that can never be filled (cursor-behind-retention).
-// Returns null when the scope has no events.
+// minSeqForScope — oldest retained seq for a scope (resync gap detection); null when the scope has no events.
 export function minSeqForScope(db: DbHandle, scope: string): number | null {
-  const row = prepareCached(db,
-    'SELECT MIN(seq) AS min FROM _Log WHERE scope = :scope',
-  ).get({ scope });
+  const row = prepareCached(db, 'SELECT MIN(seq) AS min FROM _Log WHERE scope = :scope').get({ scope });
   return (row?.min as number | null) ?? null;
 }
 

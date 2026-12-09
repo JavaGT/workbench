@@ -251,6 +251,29 @@ test('read-mirror reads WAL writes and enforces read-only at rejector and engine
   }
 });
 
+test('openSqliteDatabase readOnly refuses writes at the engine for memory locations', () => {
+  // Linux bun 1.4.5 refuses URI+readonly opens (SQLITE_CANTOPEN), so the Bun
+  // facade opens memory locations as a writable `:memory:` pinned by
+  // `PRAGMA query_only = ON` (file URIs open as plain paths — the engine
+  // assertions above cover that form). Direct facade users must still get
+  // engine-level write rejection, not just the read-mirror rejector.
+  const memoryLocations = [':memory:', 'file::memory:?mode=ro'];
+  if (SQLITE_RUNTIME === 'bun') memoryLocations.push('');
+  for (const location of memoryLocations) {
+    const db = openSqliteDatabase(location, { readOnly: true });
+    try {
+      assert.equal(db.prepare('SELECT 1 AS v').get().v, 1, `${location} still reads`);
+      assert.throws(
+        () => db.exec('CREATE TABLE blocked (a INTEGER)'),
+        /readonly/i,
+        `${location} refuses DDL at the engine`,
+      );
+    } finally {
+      db.close();
+    }
+  }
+});
+
 test('backupDatabase (file WAL + :memory:), backup manager, and recovery manager round-trip end-to-end', async () => {
   const dir = tempRoot();
   const owned = join(dir, 'owned');

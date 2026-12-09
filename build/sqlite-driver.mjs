@@ -205,20 +205,46 @@ class BunSqliteDatabase                           {
   constructor(location        , options                    ) {
     const readOnly = Boolean(options?.readOnly);
     const isMemory = isMemoryLocation(location);
-    // bun:sqlite refuses `new Database(':memory:', { readonly: true })` with
-    // "Cannot open an anonymous database in read-only mode", whereas a URI
-    // form (`file::memory:?mode=ro`) opens cleanly and stays read-only.
-    const effectiveLocation = readOnly && (location === ':memory:' || location === '')
-      ? 'file::memory:?mode=ro'
-      : location;
+    // Linux bun 1.4.5 refuses EVERY URI location opened with
+    // `{ readonly: true, create: false }` (SQLITE_CANTOPEN), while macOS bun
+    // accepts those forms — so a green local run cannot prove the Linux open.
+    // Read-only opens therefore never hand bun a URI:
+    //   - file URIs (`file:<path>?mode=ro`, the adapter's read-mirror form)
+    //     open as the plain path with `{ readonly: true, create: false }`;
+    //     the flags alone enforce read-only. Stripping the `file:` prefix
+    //     leaves `///abs/path` for the triple-slash form, a valid POSIX path.
+    //   - memory locations (`:memory:`, ``, `file::memory:…` — see
+    //     isMemoryLocation) open as a writable `:memory:` because bun
+    //     refuses anonymous read-only opens ("Cannot open an anonymous
+    //     database in read-only mode"), and `PRAGMA query_only = ON` right
+    //     after construction carries the read-only semantics so writes fail
+    //     at the engine for direct openSqliteDatabase users too.
+    // Writable opens keep the caller's location untouched, URI pass-through
+    // included.
+    let effectiveLocation = location;
+    let readOnlyMemory = false;
+    if (readOnly && isMemory) {
+      effectiveLocation = ':memory:';
+      readOnlyMemory = true;
+    } else if (readOnly && location.startsWith('file:')) {
+      const plainPath = location.slice('file:'.length);
+      const queryIndex = plainPath.indexOf('?');
+      effectiveLocation = queryIndex === -1 ? plainPath : plainPath.slice(0, queryIndex);
+    }
 
-    this.#raw = new bunSqlite .Database(effectiveLocation, {
-      strict: true,
-      readonly: readOnly,
-      create: !readOnly,
-    });
+    this.#raw = readOnlyMemory
+      ? new bunSqlite .Database(effectiveLocation, { strict: true })
+      : new bunSqlite .Database(effectiveLocation, {
+          strict: true,
+          readonly: readOnly,
+          create: !readOnly,
+        });
     this.#readOnly = readOnly;
     this.#isMemory = isMemory;
+
+    if (readOnlyMemory) {
+      this.#raw.exec('PRAGMA query_only = ON');
+    }
 
     if (typeof options?.timeout === 'number' && Number.isFinite(options.timeout) && options.timeout >= 0) {
       this.#raw.exec(`PRAGMA busy_timeout = ${Math.floor(options.timeout)}`);

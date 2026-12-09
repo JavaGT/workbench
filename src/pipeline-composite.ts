@@ -6,6 +6,30 @@ import { routeCompositeEvent, recordCompositeChanges, type CompositeChangeInput 
 import { isNoSuchTableError, reportSwallowedError } from './log.ts';
 import type { CompositeEvidence, CompositeJournalConfig } from './pipeline-event-core.ts';
 
+// Entity names are interpolated into evidence reads below, and a handle's
+// entity segment only guarantees dot-free text (event-handle grammar) — a
+// subquery payload can ride it into the FROM clause (#212). Framework-declared
+// entity names already pass the compile-time identifier check, so requiring a
+// bare SQL identifier here breaks no legitimate flow. Mirrors the reader-side
+// precedent in live-delivery-public.ts.
+const SQL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function readEvidenceRow(
+  db: DbHandle,
+  entityName: string,
+  rowId: string,
+  phase: 'composite-before-evidence' | 'composite-after-evidence',
+): Record<string, unknown> | undefined {
+  if (typeof entityName !== 'string' || !SQL_IDENTIFIER.test(entityName)) return undefined;
+  try {
+    return db.prepare(`SELECT * FROM ${entityName} WHERE id = ?`).get(rowId) as Record<string, unknown> | undefined;
+  } catch (err) {
+    reportSwallowedError('dispatch', phase, isNoSuchTableError(err) ? 'expected' : 'unexpected', err, { entity: entityName });
+    // Missing evidence: the router invalidates instead of guessing.
+    return undefined;
+  }
+}
+
 export function captureCompositeBeforeEvidence(
   db: DbHandle,
   finalizedEvents: any[],
@@ -18,16 +42,11 @@ export function captureCompositeBeforeEvidence(
     const rowId: unknown = ev?.data?.id;
     if (!entityName || typeof rowId !== 'string') continue;
     if (!/\.updated$|\.removed$/.test(ev.type)) continue;
-    try {
-      const row = db.prepare(`SELECT * FROM ${entityName} WHERE id = ?`).get(rowId) as Record<string, unknown> | undefined;
-      if (row) {
-        let rows = evidence.before.get(entityName);
-        if (!rows) evidence.before.set(entityName, rows = new Map());
-        rows.set(String(rowId), { ...row });
-      }
-    } catch (err) {
-      reportSwallowedError('dispatch', 'composite-before-evidence', isNoSuchTableError(err) ? 'expected' : 'unexpected', err, { entity: entityName });
-      // Missing evidence: the router invalidates instead of guessing.
+    const row = readEvidenceRow(db, entityName, rowId, 'composite-before-evidence');
+    if (row) {
+      let rows = evidence.before.get(entityName);
+      if (!rows) evidence.before.set(entityName, rows = new Map());
+      rows.set(String(rowId), { ...row });
     }
   }
   return evidence;
@@ -47,16 +66,11 @@ export function recordCompositeJournalEvidence(
     const rowId: unknown = ev?.data?.id;
     if (!entityName || typeof rowId !== 'string') continue;
     if (!/\.created$|\.updated$/.test(ev.type)) continue;
-    try {
-      const row = db.prepare(`SELECT * FROM ${entityName} WHERE id = ?`).get(rowId) as Record<string, unknown> | undefined;
-      if (row) {
-        let rows = evidence.after.get(entityName);
-        if (!rows) evidence.after.set(entityName, rows = new Map());
-        rows.set(String(rowId), { ...row });
-      }
-    } catch (err) {
-      reportSwallowedError('dispatch', 'composite-after-evidence', isNoSuchTableError(err) ? 'expected' : 'unexpected', err, { entity: entityName });
-      // Missing evidence: the router invalidates instead of guessing.
+    const row = readEvidenceRow(db, entityName, rowId, 'composite-after-evidence');
+    if (row) {
+      let rows = evidence.after.get(entityName);
+      if (!rows) evidence.after.set(entityName, rows = new Map());
+      rows.set(String(rowId), { ...row });
     }
   }
   const inputs: CompositeChangeInput[] = [];

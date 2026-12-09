@@ -18,7 +18,7 @@ function readEvidenceRow(
   entityName        ,
   rowId        ,
 )                                      {
-  if (!SQL_IDENTIFIER.test(entityName)) return undefined;
+  if (typeof entityName !== 'string' || !SQL_IDENTIFIER.test(entityName)) return undefined;
   try {
     return db.prepare(`SELECT * FROM ${entityName} WHERE id = ?`).get(rowId)                                       ;
   } catch {

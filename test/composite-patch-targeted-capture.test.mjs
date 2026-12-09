@@ -780,3 +780,55 @@ test('#212 recordCompositeJournalEvidence: non-identifier entity names capture n
     db.close();
   }
 });
+
+// P2-1 regression: the identifier test itself coerces its argument before
+// the try — a Symbol or null-prototype entity threw TypeError out of
+// capture, and a stateful toString passing the test on its first call could
+// inject on the template-literal coercion. Reject non-strings first.
+function nonStringEntityCases() {
+  return [
+    { label: 'Symbol entity', makeEntity: () => Symbol('User') },
+    { label: 'stateful toString entity (valid identifier first, subquery after)', makeEntity: () => { let calls = 0; return { toString() { calls += 1; return calls === 1 ? 'User' : SUBQUERY_PAYLOAD; } }; } },
+    { label: 'null-prototype entity', makeEntity: () => Object.create(null) },
+  ];
+}
+
+function nonStringEntityEvents(entity) {
+  return [{ type: 'User.updated', handle: { brand: 'event-handle', entity, kind: 'updated', type: 'User.updated' }, data: { id: 'v1' }, scope: 'User:u1', seq: 1 }];
+}
+
+test('#212 captureCompositeBeforeEvidence: non-string entity names capture nothing, never throw, never leak Vault', () => {
+  for (const { label, makeEntity } of nonStringEntityCases()) {
+    const db = evidenceDb();
+    try {
+      const events = nonStringEntityEvents(makeEntity());
+      let evidence;
+      assert.doesNotThrow(() => {
+        evidence = captureCompositeBeforeEvidence(db, events, { plans: new Map() });
+      }, `${label}: must not throw`);
+      assert.equal(evidence.before.size, 0, `${label}: no before-evidence captured`);
+      assert.equal(evidence.after.size, 0, `${label}: no after-evidence captured`);
+      assert.ok(!evidenceText(evidence).includes(EVIDENCE_SECRET), `${label}: Vault secret appears nowhere in evidence`);
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test('#212 recordCompositeJournalEvidence: non-string entity names capture nothing, never throw, never leak Vault', () => {
+  for (const { label, makeEntity } of nonStringEntityCases()) {
+    const db = evidenceDb();
+    try {
+      const events = nonStringEntityEvents(makeEntity());
+      const evidence = { before: new Map(), after: new Map() };
+      assert.doesNotThrow(() => {
+        recordCompositeJournalEvidence(db, events, { plans: new Map() }, evidence, { actionId: 'a212', now: '2026-01-01T00:00:00.000Z', privateFact: null });
+      }, `${label}: must not throw`);
+      assert.equal(evidence.after.size, 0, `${label}: no after-evidence captured`);
+      assert.equal(evidence.before.size, 0, `${label}: no before-evidence captured`);
+      assert.ok(!evidenceText(evidence).includes(EVIDENCE_SECRET), `${label}: Vault secret appears nowhere in evidence`);
+    } finally {
+      db.close();
+    }
+  }
+});

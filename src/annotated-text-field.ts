@@ -360,11 +360,10 @@ export function annotatedTextHistorySession(session: string, { entity, field, do
   return JSON.stringify([session, entity, field, documentId]);
 }
 
-// Typed as the compiled metadata: every TypeScript consumer invokes this on
-// a validated descriptor (guards elsewhere stay as runtime checks). At
-// runtime an unvalidated descriptor still yields null.
-export function getAnnotatedTextCompiledMetadata(descriptor: unknown): AnnotatedTextCompiledMetadata {
-  return compiledMeta.get(descriptor as object) ?? (null as unknown as AnnotatedTextCompiledMetadata);
+// Returns the metadata compiled for a validated descriptor, or null when
+// no compilation is registered for the descriptor.
+export function getAnnotatedTextCompiledMetadata(descriptor: unknown): AnnotatedTextCompiledMetadata | null {
+  return compiledMeta.get(descriptor as object) ?? null;
 }
 
 // -- Contract registry for semantic measurement extensions and event contracts --
@@ -850,8 +849,10 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     annotationNames.add(name);
     const annFields = assertScalarFields(entity, field, `annotations.${name}`, ann.fields, RESERVED_ANNOTATION_COLUMNS);
     for (const [childName, child] of Object.entries(ann.fields ?? {}) as Array<[string, WorkbenchFieldDescriptor<unknown, FieldMode>]>) {
-      const childTarget = (child as { readonly target?: unknown }).target;
-      if (child.type === 'ref' && typeof childTarget !== 'string' && !((childTarget as { readonly name?: unknown } | null | undefined)?.name)) fail(entity, field, `annotations.${name}.fields.${childName}`, 'ref target must be a registered entity handle or name');
+      if (child.type === 'ref') {
+        const childTarget = (child as { readonly target?: unknown }).target;
+        if (typeof childTarget !== 'string' && !((childTarget as { readonly name?: unknown } | null | undefined)?.name)) fail(entity, field, `annotations.${name}.fields.${childName}`, 'ref target must be a registered entity handle or name');
+      }
     }
     annotationFields[name] = { fields: annFields, descriptor: ann };
   }

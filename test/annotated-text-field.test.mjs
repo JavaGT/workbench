@@ -914,6 +914,48 @@ test('getAnnotatedTextCompiledMetadata returns compiled metadata', () => {
   assert.deepEqual(meta.measurementFamilyList, ['m']);
 });
 
+test('getAnnotatedTextCompiledMetadata returns null for an unvalidated descriptor', () => {
+  const unvalidated = annotatedText({
+    project: 'project', owner: 'owner',
+    annotations: [annotation('hl')],
+    measurements: [measurement('m', { extension: 'testFieldExt' })],
+  });
+  // Typed consumers guard with truthiness or `?.`; runtime must yield null.
+  const meta = getAnnotatedTextCompiledMetadata(unvalidated);
+  assert.equal(meta, null);
+  assert.equal(meta?.annotationHandles, undefined);
+  assert.equal(getAnnotatedTextCompiledMetadata(null), null);
+  assert.equal(getAnnotatedTextCompiledMetadata(undefined), null);
+  assert.equal(getAnnotatedTextCompiledMetadata({}), null);
+});
+
+test('non-ref annotation field with a throwing target getter validates without reading target', () => {
+  const throwingTargetChild = (type) => Object.freeze(Object.defineProperties({}, {
+    kind: { value: 'value', enumerable: true },
+    type: { value: type, enumerable: true },
+    target: { enumerable: true, get() { throw new Error('target getter must not be read here'); } },
+  }));
+  const declarationWith = (child) => ({
+    project: 'project', owner: 'owner',
+    annotations: [Object.freeze({
+      kind: 'annotation', annotationName: 'note',
+      fields: Object.freeze({ col: child }),
+      actions: Object.freeze({}), empty: 'delete',
+    })],
+    measurements: [measurement('m', { extension: 'testFieldExt' })],
+  });
+
+  // Non-ref child: validation must never touch `target` (lazy read).
+  const result = validateAnnotatedTextDeclaration('Doc', 'body', declarationWith(throwingTargetChild('text')), makeFields());
+  assert.deepEqual(result.families, ['note']);
+
+  // Control: a ref child still reads `target` and surfaces the getter error.
+  assert.throws(
+    () => validateAnnotatedTextDeclaration('Doc', 'body', declarationWith(throwingTargetChild('ref')), makeFields()),
+    /target getter must not be read here/,
+  );
+});
+
 test('capabilities are validated and stored in compiled metadata', () => {
   const cap = Object.freeze({ name: 'read' });
   const d = annotatedText({

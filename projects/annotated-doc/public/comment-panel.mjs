@@ -55,6 +55,32 @@ export function needsCommentThreadRefresh(snapshot, threads = []) {
   );
 }
 
+export function commentIdsKeyFor(document) {
+  return (document?.annotations ?? [])
+    .filter((annotation) => annotation.family === 'comment')
+    .map((annotation) => annotation.id)
+    .join('\u0000');
+}
+
+// Dedupe state for live-render thread refreshes (#259): the page re-renders
+// after every fetch, so the gate records which comment-id set a fetch already
+// started for and refuses to start a duplicate. The key is recorded only when
+// a fetch actually starts — recording it earlier would consume a comment that
+// arrives mid-fetch without ever fetching its thread (#369).
+export function createCommentThreadRefreshGate() {
+  let startedKey = '';
+  return {
+    tryStart(key, { inFlight = false, needsRefresh = false } = {}) {
+      if (key === startedKey || inFlight || !needsRefresh) return false;
+      startedKey = key;
+      return true;
+    },
+    reset() {
+      startedKey = '';
+    },
+  };
+}
+
 export function createCommentPanel({
   editorEl,
   annotationsEl,

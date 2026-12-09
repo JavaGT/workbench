@@ -3,7 +3,8 @@
 // recovery surface, a comment whose thread has not loaded yet renders a
 // loading fallback instead of blank metadata, and the page refreshes comment
 // threads on live session renders (foreign comments included), not only on a
-// local add. The panel logic under test lives in
+// local add. The refresh-gate tests pin the mid-fetch arrival race from
+// #369. The panel logic under test lives in
 // projects/annotated-doc/public/comment-panel.mjs, which index.html imports;
 // these tests drive that module directly under jsdom — no server, no browser.
 // The trailing static tests pin the host page theme/contrast contract from
@@ -18,7 +19,9 @@ import { JSDOM } from 'jsdom';
 
 import {
   annotationQuote,
+  commentIdsKeyFor,
   createCommentPanel,
+  createCommentThreadRefreshGate,
   fullAnnotationQuote,
   needsCommentThreadRefresh,
 } from '../projects/annotated-doc/public/comment-panel.mjs';
@@ -157,6 +160,58 @@ test('needsCommentThreadRefresh detects comment annotations with no loaded threa
   assert.equal(needsCommentThreadRefresh(snapshotWith([], [], ''), []), false);
   assert.equal(needsCommentThreadRefresh(null, []), false);
   assert.equal(needsCommentThreadRefresh(undefined, undefined), false);
+});
+
+function commentAnnotation(id) {
+  return { id, family: 'comment', fields: { color: '#fef08a', resolved: false } };
+}
+
+test('thread-refresh gate starts a fetch for c2 when it arrives during the c1 fetch (#369 race)', () => {
+  const gate = createCommentThreadRefreshGate();
+  const docC1 = snapshotWith([commentAnnotation('c1')], [], '');
+  const docC1C2 = snapshotWith([commentAnnotation('c1'), commentAnnotation('c2')], [], '');
+  assert.equal(
+    gate.tryStart(commentIdsKeyFor(docC1), { needsRefresh: needsCommentThreadRefresh(docC1, []) }),
+    true,
+    'first render starts the c1 fetch',
+  );
+  assert.equal(
+    gate.tryStart(commentIdsKeyFor(docC1C2), { inFlight: true, needsRefresh: true }),
+    false,
+    'render during the flight starts no second fetch',
+  );
+  // The c1 fetch lands with only c1 loaded; the completion re-check must
+  // start a second fetch covering c2 instead of treating its key as done.
+  assert.equal(
+    gate.tryStart(commentIdsKeyFor(docC1C2), {
+      needsRefresh: needsCommentThreadRefresh(docC1C2, [{ annotationId: 'c1' }]),
+    }),
+    true,
+    'completion re-check starts a fetch covering c2',
+  );
+  assert.equal(
+    gate.tryStart(commentIdsKeyFor(docC1C2), { needsRefresh: true }),
+    false,
+    'the same comment set does not fetch again',
+  );
+});
+
+test('thread-refresh gate reset after a failed fetch lets the next render retry', () => {
+  const gate = createCommentThreadRefreshGate();
+  const doc = snapshotWith([commentAnnotation('c1')], [], '');
+  const key = commentIdsKeyFor(doc);
+  assert.equal(gate.tryStart(key, { needsRefresh: true }), true);
+  assert.equal(gate.tryStart(key, { needsRefresh: true }), false, 'no duplicate fetch for the same set');
+  gate.reset();
+  assert.equal(gate.tryStart(key, { needsRefresh: true }), true, 'reset re-arms the same set for retry');
+});
+
+test('thread-refresh gate does not consume the key when no refresh is needed', () => {
+  const gate = createCommentThreadRefreshGate();
+  const doc = snapshotWith([commentAnnotation('c1')], [], '');
+  const key = commentIdsKeyFor(doc);
+  assert.equal(gate.tryStart(key, { needsRefresh: false }), false);
+  assert.equal(gate.tryStart(key, { needsRefresh: true }), true, 'a later need still starts the fetch');
 });
 
 test('annotated-doc page refreshes comment threads from the live session render path', () => {

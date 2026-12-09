@@ -54,8 +54,16 @@ test('lane names and owned paths reject ambiguous input', () => {
   assert.equal(isValidLaneName('docs-refresh'), true);
   assert.equal(isValidLaneName('../escape'), false);
   assert.equal(isValidOwnedPath('src/entity'), true);
+  assert.equal(isValidOwnedPath('pnpm-workspace.yaml'), true);
+  assert.equal(isValidOwnedPath('src/new-file.ts'), true);
   assert.equal(isValidOwnedPath('src/**'), false);
   assert.equal(isValidOwnedPath('/tmp/entity'), false);
+  assert.equal(isValidOwnedPath('../escape'), false);
+  assert.equal(isValidOwnedPath('src/../escape'), false);
+  assert.equal(isValidOwnedPath('./src'), false);
+  assert.equal(isValidOwnedPath('src/./one.txt'), false);
+  assert.equal(isValidOwnedPath('src//one.txt'), false);
+  assert.equal(isValidOwnedPath('src\\one.txt'), false);
   assert.equal(pathsOverlap('src', 'src/entity/query.ts'), true);
   assert.deepEqual(findOverlap(['src'], ['src/entity']), { a: 'src', b: 'src/entity' });
 });
@@ -113,4 +121,124 @@ test('status resolves the main lane root when invoked inside a linked lane', (t)
   });
   assert.match(output, /lane root: .*workbench-lanes/);
   assert.match(output, /root-check\s+active/);
+});
+
+test('extend claims brand-new root and nested files, and close accepts them in scope', (t) => {
+  const { repo, laneRoot } = fixture(t);
+  run(repo, ['create', 'brand-new', '--owns', 'src', '--no-install'], laneRoot);
+  const linkedLane = join(laneRoot, 'brand-new');
+
+  // pnpm-workspace.yaml cannot exist at the lane base (repo root); src/fresh.txt
+  // is new but its parent directory src exists at the base.
+  assert.match(
+    run(repo, ['extend', 'brand-new', '--owns', 'pnpm-workspace.yaml', '--owns', 'src/fresh.txt'], laneRoot),
+    /owns extended/,
+  );
+  assert.match(run(repo, ['status'], laneRoot), /pnpm-workspace\.yaml/);
+
+  writeFileSync(join(linkedLane, 'pnpm-workspace.yaml'), 'packages: []\n');
+  writeFileSync(join(linkedLane, 'src', 'fresh.txt'), 'fresh\n');
+  git(linkedLane, ['add', '.']);
+  git(linkedLane, ['commit', '-m', 'brand-new files']);
+  const laneHead = git(linkedLane, ['rev-parse', 'HEAD']);
+
+  assert.match(
+    run(repo, ['close', 'brand-new', '--reason', 'new files complete'], laneRoot),
+    /closed and archived at refs\/archive\/lane\/brand-new/,
+  );
+  assert.equal(git(repo, ['rev-parse', 'refs/archive/lane/brand-new']), laneHead);
+});
+
+test('create claims brand-new files, and close accepts them in scope', (t) => {
+  const { repo, laneRoot } = fixture(t);
+  run(repo, ['create', 'fresh', '--owns', 'new-root.yaml', '--owns', 'docs/fresh.md', '--no-install'], laneRoot);
+  const linkedLane = join(laneRoot, 'fresh');
+
+  writeFileSync(join(linkedLane, 'new-root.yaml'), 'fresh: true\n');
+  writeFileSync(join(linkedLane, 'docs', 'fresh.md'), 'fresh\n');
+  git(linkedLane, ['add', '.']);
+  git(linkedLane, ['commit', '-m', 'created new files']);
+  const laneHead = git(linkedLane, ['rev-parse', 'HEAD']);
+
+  assert.match(run(repo, ['close', 'fresh', '--reason', 'fresh lane complete'], laneRoot), /closed and archived/);
+  assert.equal(git(repo, ['rev-parse', 'refs/archive/lane/fresh']), laneHead);
+});
+
+test('new paths whose parent is missing or a file at the base stay refused', (t) => {
+  const { repo, laneRoot } = fixture(t);
+  run(repo, ['create', 'parent-check', '--owns', 'src', '--no-install'], laneRoot);
+
+  assert.throws(
+    () => run(repo, ['extend', 'parent-check', '--owns', 'nope/deep/file.txt'], laneRoot),
+    /parent directory does not exist/,
+  );
+  assert.throws(
+    () => run(repo, ['extend', 'parent-check', '--owns', 'src/one.txt/child.txt'], laneRoot),
+    /parent directory does not exist/,
+  );
+  assert.throws(
+    () => run(repo, ['create', 'missing-parent', '--owns', 'nope/deep/file.txt', '--no-install'], laneRoot),
+    /parent directory does not exist/,
+  );
+});
+
+test('overlap refusal covers brand-new paths against tracked and new ownership', (t) => {
+  const { repo, laneRoot } = fixture(t);
+  run(repo, ['create', 'alpha', '--owns', 'src', '--no-install'], laneRoot);
+  run(repo, ['create', 'beta', '--owns', 'docs', '--no-install'], laneRoot);
+
+  // New nested file under alpha's tracked directory overlaps alpha.
+  assert.throws(
+    () => run(repo, ['extend', 'beta', '--owns', 'src/fresh.txt'], laneRoot),
+    /overlaps active lane 'alpha'/,
+  );
+  // New root file claimed by alpha cannot be claimed again by beta or a new lane.
+  assert.match(run(repo, ['extend', 'alpha', '--owns', 'shared.yaml'], laneRoot), /owns extended/);
+  assert.throws(
+    () => run(repo, ['extend', 'beta', '--owns', 'shared.yaml'], laneRoot),
+    /overlaps active lane 'alpha'/,
+  );
+  assert.throws(
+    () => run(repo, ['create', 'gamma', '--owns', 'shared.yaml', '--no-install'], laneRoot),
+    /owned paths overlap active lane 'alpha'/,
+  );
+  assert.throws(
+    () => run(repo, ['create', 'gamma', '--owns', 'src/other.txt', '--no-install'], laneRoot),
+    /owned paths overlap active lane 'alpha'/,
+  );
+});
+
+test('traversal and absolute owned paths stay refused on create and extend', (t) => {
+  const { repo, laneRoot } = fixture(t);
+  run(repo, ['create', 'syntax-check', '--owns', 'src', '--no-install'], laneRoot);
+
+  for (const badPath of ['../escape', 'src/../escape', '/tmp/escape', './src', 'src//one.txt']) {
+    assert.throws(
+      () => run(repo, ['extend', 'syntax-check', '--owns', badPath], laneRoot),
+      /must be a literal repo-relative path/,
+    );
+    assert.throws(
+      () => run(repo, ['create', 'bad-lane', '--owns', badPath, '--no-install'], laneRoot),
+      /must be a literal repo-relative path/,
+    );
+  }
+});
+
+test('a non-owned commit still blocks close after claiming a brand-new file', (t) => {
+  const { repo, laneRoot } = fixture(t);
+  run(repo, ['create', 'scoped', '--owns', 'src', '--no-install'], laneRoot);
+  assert.match(run(repo, ['extend', 'scoped', '--owns', 'brand-new.yaml'], laneRoot), /owns extended/);
+  const linkedLane = join(laneRoot, 'scoped');
+
+  writeFileSync(join(linkedLane, 'brand-new.yaml'), 'owned\n');
+  writeFileSync(join(linkedLane, 'docs', 'two.md'), 'outside owned path\n');
+  git(linkedLane, ['add', '.']);
+  git(linkedLane, ['commit', '-m', 'mixed scope']);
+  assert.throws(
+    () => run(repo, ['close', 'scoped', '--reason', 'should fail'], laneRoot),
+    /outside its owned paths/,
+  );
+
+  assert.match(run(repo, ['extend', 'scoped', '--owns', 'docs'], laneRoot), /owns extended/);
+  assert.match(run(repo, ['close', 'scoped', '--reason', 'mixed scope complete'], laneRoot), /closed and archived/);
 });

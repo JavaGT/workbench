@@ -366,6 +366,19 @@ export function createVectorPlugin(options                     )               {
       params: [m.generation, m.generationId, m.model, m.dimensions, m.spaceId, m.status, m.expectedCount, m.indexedCount, m.cursor ?? ''],
     };
   }
+  // In-batch counter deltas for active/ready generations. expected_count is
+  // assigned first from the OLD indexed_count, so the pair is exact whether
+  // SQLite reads old or newly assigned values (spiked on SQLite 3.54.1: both
+  // orders yield exact counts; expected-first stays correct either way).
+  function countDeltaByExists(gen        , table        , sourceKey        , sign        )                                                                {
+    const op = sign > 0 ? '+' : '-';
+    const delta = `CASE WHEN EXISTS (SELECT 1 FROM ${table} WHERE source_key = ?) THEN ${sign > 0 ? 0 : 1} ELSE ${sign > 0 ? 1 : 0} END`;
+    return { sql: `UPDATE ${manifestTable} SET expected_count = indexed_count ${op} ${delta}, indexed_count = indexed_count ${op} ${delta} WHERE gen = ? AND status IN ('active', 'ready')`, params: [sourceKey, sourceKey, gen] };
+  }
+  function countDeltaByCount(gen        , table        , where        , params                    )                                                                {
+    const counted = `(SELECT COUNT(*) FROM ${table} WHERE ${where})`;
+    return { sql: `UPDATE ${manifestTable} SET expected_count = indexed_count - ${counted}, indexed_count = indexed_count - ${counted} WHERE gen = ? AND status IN ('active', 'ready')`, params: [...params, ...params, gen] };
+  }
   async function saveGenerationManifest(ctx                     , manifest                          )                {
     manifests[manifest.generation] = manifest;
     if (hasManifestTable(ctx)) await ctx.index.write({ expectedFence: ctx.fence, statements: [manifestUpsertStatement(manifest)] });
@@ -533,7 +546,15 @@ export function createVectorPlugin(options                     )               {
     }
   }
   function materializedCount(ctx                     )         {
-    return hasBoundIndex(ctx) ? countTable(ctx, targetTable(ctx)) : targetSlab().size;
+    if (!hasBoundIndex(ctx)) return targetSlab().size;
+    const gen = buildingGen ?? currentActiveGeneration(ctx);
+    // Counter-first only when a manifest ROW is active/ready; the in-memory
+    // cache alone must not mask the exact COUNT fallback on legacy indexes.
+    if (hasManifestTable(ctx)) {
+      const row = ctx.index.query({ sql: `SELECT status, indexed_count FROM ${manifestTable} WHERE gen = ?`, params: [gen] })[0];
+      if (row && (row.status === 'active' || row.status === 'ready')) return Number(row.indexed_count);
+    }
+    return countTable(ctx, tables[gen]);
   }
   function selectStagingDestination(ctx                     , persistent         , forceShadow = false)        {
     if (buildingGen !== null) return buildingGen;
@@ -686,19 +707,12 @@ export function createVectorPlugin(options                     )               {
   }
   async function purgeRows(ctx                     , where        , params                    )                {
     if (!hasBoundIndex(ctx) || isSuperseded(ctx)) return;
-    await ctx.index.write({ expectedFence: ctx.fence, statements: tables.map((generationTable) => ({ sql: `DELETE FROM ${generationTable} WHERE ${where}`, params })) });
-  }
-  async function syncManifestCountsAfterPurge(ctx                     )                {
-    if (!hasManifestTable(ctx)) return;
-    const statements                                                                   = [];
-    for (const gen of [0, 1]         ) {
-      const m = readGenerationManifest(ctx, gen);
-      if (m === null) continue;
-      const count = countTable(ctx, tables[gen]);
-      const updated = Object.freeze({ ...m, indexedCount: count, expectedCount: m.status === 'active' || m.status === 'ready' ? count : m.expectedCount });
-      manifests[gen] = updated; statements.push(manifestUpsertStatement(updated));
-    }
-    if (statements.length > 0) await ctx.index.write({ expectedFence: ctx.fence, statements });
+    const withCounts = hasManifestTable(ctx), statements                                                                   = [];
+    tables.forEach((generationTable, gen) => {
+      if (withCounts) statements.push(countDeltaByCount(gen, generationTable, where, params));
+      statements.push({ sql: `DELETE FROM ${generationTable} WHERE ${where}`, params });
+    });
+    await ctx.index.write({ expectedFence: ctx.fence, statements });
   }
   async function purgeUnboundParent(ctx                     , rowId         , scopeId         )                {
     if (parent === undefined) return;
@@ -735,7 +749,6 @@ export function createVectorPlugin(options                     )               {
         if (!persistent) await purgeUnboundParent(ctx, parentId);
       }
       if (updatedParentIds.length === 0 && !changes.some((change) => change.entity === options.source.entity)) {
-        await syncManifestCountsAfterPurge(ctx);
         return { counts: { vectors: materializedCount(ctx) } };
       }
       // Safe shadow-first parent-change reconcile: build replacement into the
@@ -749,14 +762,19 @@ export function createVectorPlugin(options                     )               {
         const previousGen = currentActiveGeneration(ctx);
         await activateGeneration(ctx, manifest.generation);
         if (persistent && previousGen !== manifest.generation) {
+          const prevWithCounts = hasManifestTable(ctx);
           for (const parentId of updatedParentIds) {
-            await ctx.index.write({ expectedFence: ctx.fence, statements: [{ sql: `DELETE FROM ${tables[previousGen]} WHERE parent_key = ?`, params: [parentId] }] });
+            const statements                                                                   = [];
+            if (prevWithCounts) statements.push(countDeltaByCount(previousGen, tables[previousGen], 'parent_key = ?', [parentId]));
+            statements.push({ sql: `DELETE FROM ${tables[previousGen]} WHERE parent_key = ?`, params: [parentId] });
+            await ctx.index.write({ expectedFence: ctx.fence, statements });
           }
         }
       }
       return { counts: { vectors: materializedCount(ctx) } };
     }
-    const table = targetTable(ctx), statements                                                                   = [];
+    const table = targetTable(ctx), targetGen = buildingGen ?? currentActiveGeneration(ctx), withCounts = persistent && hasManifestTable(ctx);
+    const statements                                                                   = [];
     const flushStatements = async ()                => {
       if (!hasBoundIndex(ctx) || statements.length === 0) { statements.length = 0; return; }
       for (let offset = 0; offset < statements.length; offset += MAX_WRITE_STATEMENTS) {
@@ -765,32 +783,43 @@ export function createVectorPlugin(options                     )               {
       }
       statements.length = 0;
     };
-    const removeFromEveryGeneration = (rowId        )       => {
-      for (const generationTable of tables) statements.push({ sql: `DELETE FROM ${generationTable} WHERE source_key = ?`, params: [rowId] });
+    // Chunk by mutation group so a counter delta and its mutation never split across transactions.
+    const pushGroup = async (group                                                                           )                => {
+      if (statements.length + group.length > MAX_WRITE_STATEMENTS) await flushStatements();
+      statements.push(...group);
+    };
+    const removeFromEveryGeneration = async (rowId        )                => {
+      const group                                                                   = [];
+      for (const gen of [0, 1]         ) {
+        if (withCounts) group.push(countDeltaByExists(gen, tables[gen], rowId, -1));
+        group.push({ sql: `DELETE FROM ${tables[gen]} WHERE source_key = ?`, params: [rowId] });
+      }
+      await pushGroup(group);
     };
     for (const change of changes) {
       if (change.entity !== options.source.entity) continue;
-      if (change.kind === 'removed') { next?.delete(change.rowId); removeFromEveryGeneration(change.rowId); continue; }
+      if (change.kind === 'removed') { next?.delete(change.rowId); await removeFromEveryGeneration(change.rowId); continue; }
       const row = ctx.reader.row(options.source.entity, change.rowId);
-      if (row === undefined) { next?.delete(change.rowId); removeFromEveryGeneration(change.rowId); continue; }
+      if (row === undefined) { next?.delete(change.rowId); await removeFromEveryGeneration(change.rowId); continue; }
       try {
         if (parent !== undefined) {
           const fence = segmentFence(row, parent);
-          if (fence === null || parentFenceOf(ctx, parent, fence) === null) { next?.delete(change.rowId); removeFromEveryGeneration(change.rowId); continue; }
+          if (fence === null || parentFenceOf(ctx, parent, fence) === null) { next?.delete(change.rowId); await removeFromEveryGeneration(change.rowId); continue; }
         }
         const parsed = parseAndValidateRow(row);
         next?.set(parsed.id, parsed.vector, parsed.norm, parsed.scopeId);
-        statements.push({ sql: upsertSql(table), params: upsertParams(parsed) });
+        await pushGroup(withCounts
+          ? [countDeltaByExists(targetGen, table, parsed.id, 1), { sql: upsertSql(table), params: upsertParams(parsed) }]
+          : [{ sql: upsertSql(table), params: upsertParams(parsed) }]);
       } catch (err) {
         if (err instanceof VectorPluginValidationError && err.code === 'unauthorized-source-ownership') {
-          next?.delete(change.rowId); removeFromEveryGeneration(change.rowId); await flushStatements();
+          next?.delete(change.rowId); await removeFromEveryGeneration(change.rowId); await flushStatements();
         }
         throw err;
       }
     }
     await flushStatements();
-    if (buildingGen === null) await syncManifestCountsAfterPurge(ctx);
-    return { counts: { vectors: next === null ? countTable(ctx, table) : next.size } };
+    return { counts: { vectors: materializedCount(ctx) } };
   }
   async function revoke(ctx                     , target                        )                                   {
     const persistent = hasBoundIndex(ctx), next = persistent ? null : targetSlab();
@@ -801,15 +830,12 @@ export function createVectorPlugin(options                     )               {
       if (target.rowId !== undefined) await purgeRows(ctx, 'parent_key = ?', [target.rowId]);
       if (target.scopeId !== undefined) await purgeRows(ctx, 'project_key = ?', [target.scopeId]);
       if (!persistent) await purgeUnboundParent(ctx, target.rowId, target.scopeId);
-      await syncManifestCountsAfterPurge(ctx);
       return { counts: { vectors: materializedCount(ctx) } };
     }
     if (target.entity !== options.source.entity) return { counts: { vectors: materializedCount(ctx) } };
-    const table = targetTable(ctx);
     if (target.scopeId !== undefined) { next?.deleteScope(target.scopeId); await purgeRows(ctx, 'scope_id = ?', [target.scopeId]); }
     else if (target.rowId !== undefined) { next?.delete(target.rowId); await purgeRows(ctx, 'source_key = ?', [target.rowId]); }
-    if (buildingGen === null) await syncManifestCountsAfterPurge(ctx);
-    return { counts: { vectors: next === null ? countTable(ctx, table) : next.size } };
+    return { counts: { vectors: materializedCount(ctx) } };
   }
   async function collectAllowedKeys(ctx                     , predicate                                   )                               {
     const allowed = new Set        ();

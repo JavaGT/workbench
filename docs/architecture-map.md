@@ -131,6 +131,28 @@ RGA grammar: [`adr/0005-annotated-text-kernel.md`](./adr/0005-annotated-text-ker
 | `annotated-text-admit.mjs` / `annotated-text-admission.mjs` | Commit-loop v9 authoring admission, stale visible plain-insert rebase, and application-owned annotation delta/wording admission |
 | `annotated-text-snapshot.mjs` / `annotated-text-recipient-projection.mjs` / `annotated-text-fold-envelope.mjs` | Deliver-loop protector-only visibility checks, shared visible snapshot projection cache, redaction projection, and live v5 fold envelopes |
 
+Three near-identical names are intentionally distinct stages, not synonyms:
+
+- **Operated event** (`CanonicalOperatedEvent`, normalized by `normalizeOperatedEvent`):
+  the durable envelope grammar and sole version gate — the committed fact that
+  reducers replay. Envelope construction lives only there.
+- **Region operation** (`annotatedTextOperation` / `AnnotatedTextOperationHandle`,
+  descriptor kind `region.edit`): the author-declared request capability bound to
+  one Entity.field. The descriptor is inert data until transaction-bound
+  `admitAndPlan` validates it inside the write transaction.
+- **Region compensation** (`planRegionCompensation`): the history-move planner that
+  builds the inverse of a target region edit against *current* state (undo/redo)
+  and emits a fresh operated event via `planRegionEdit` + `constructV16RegionEvent`;
+  an unsafe target becomes a whole-compound noop, never a partial rewrite. Its
+  generated history action type ends in `.compensate`, and its receipt private-fact
+  envelope kind is `workbench.compound-compensation` (paired with
+  `workbench.compound-origin` for the original dispatch) — neither is a document event.
+
+They are not unified because unifying them would blur `CONTEXT.md`'s Action/Event
+line: an operation is a request that may still be denied, an operated event is the
+fact after commit, and a compensation is a later new action/event — it never edits
+the original operated event.
+
 ## Structural rules of thumb
 
 1. Prefer navigating by **loop**, not by file prefix count.

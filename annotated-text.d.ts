@@ -71,6 +71,8 @@ export type {
   AnnotatedTextOrphan,
   AnnotatedTextMeasurement,
   AnnotatedTextRecipientRedaction,
+  AnnotatedTextRecipientWireDocument,
+  AnnotatedTextRecipientMaterializedDocument,
   AnnotatedTextRecipientDocument,
   AnnotatedTextExpectedOwningScope,
   AnnotatedTextRecipientReadResult,

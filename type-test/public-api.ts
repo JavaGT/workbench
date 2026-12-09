@@ -62,6 +62,7 @@ import {
   registerAnnotatedTextStructuralExtension,
   type AnnotatedTextFieldHandle, type AnnotatedTextOptions,
   type AnnotatedTextCanonicalDocument, type AnnotatedTextRecipientDocument,
+  type AnnotatedTextRecipientWireDocument, type AnnotatedTextRecipientMaterializedDocument,
 } from 'workbench/annotated-text';
 import {
   changedRange, classifyDisplayOffset, displayToWirePosition, placeholderDisplayWidth,
@@ -281,7 +282,17 @@ canonicalDoc.memberships;
 recipientDoc.blocks;
 // @ts-expect-error the blockless recipient projection has no memberships
 recipientDoc.memberships;
-void [canonicalText, canonicalRanges, recipientText, recipientRanges];
+// Issue #222: the wire envelope and the materialized document are distinct
+// shapes; each carries exactly one capability field, never the other.
+declare const wireDoc: AnnotatedTextRecipientWireDocument;
+declare const materializedDoc: AnnotatedTextRecipientMaterializedDocument;
+const wireHints: readonly string[] = wireDoc.capabilityHints;
+// @ts-expect-error the wire envelope carries capabilityHints, never capabilities
+wireDoc.capabilities;
+const materializedCapabilities: readonly string[] | null = materializedDoc.capabilities;
+// @ts-expect-error the materialized document carries capabilities, never capabilityHints
+materializedDoc.capabilityHints;
+void [canonicalText, canonicalRanges, recipientText, recipientRanges, wireHints, materializedCapabilities];
 
 declare const projectedAnnotatedTextSnapshot: Record<string, unknown>;
 declare const compiledAnnotatedTextHandle: AnnotatedTextFieldHandle;
@@ -305,6 +316,8 @@ projectedAnnotatedText.blocks;
 projectedAnnotatedText.memberships;
 // @ts-expect-error the continuous document has no caret blockId grammar
 projectedAnnotatedText.blockId;
+// @ts-expect-error the materialized document never carries the wire capabilityHints
+projectedAnnotatedText.capabilityHints;
 void [projectedKind, projectedText, materializedRanges, projectedCapabilities, grantedOnlyCapabilities];
 
 type ProjectRow = { id: string; name: string; owner: string; summary: string };

@@ -25,6 +25,7 @@ import {
   exportAnnotatedText,
   readAnnotatedTextForRecipient,
 } from '../build/annotated-text-public.mjs';
+import { materializeAnnotatedTextSnapshot } from '../public/workbench-annotated-text-snapshot.mjs';
 
 // The value names an `export { ... }` block declares in the subpath .d.ts.
 // `export type { ... }` blocks are type-only and must not appear at runtime.
@@ -156,4 +157,59 @@ test('public structural registration remains required for measurement declaratio
     }),
     grant: grant(read),
   }), /has no registered structural adapter/);
+});
+
+// Issue #222: the recipient wire envelope and the client materialized
+// document are distinct public shapes with an explicit conversion
+// (`materializeAnnotatedTextSnapshot`) between them. The wire carries
+// required `capabilityHints` and never `capabilities`; the materialized
+// document carries required `capabilities` and never `capabilityHints`.
+function interfaceBlock(source, name) {
+  const start = source.indexOf(`interface ${name}`);
+  assert.notEqual(start, -1, `${name} must be declared in index.d.ts`);
+  let depth = 0;
+  for (let i = source.indexOf('{', start); i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    if (source[i] === '}' && (depth -= 1) === 0) return source.slice(start, i + 1);
+  }
+  assert.fail(`${name} interface block is unterminated`);
+}
+
+test('recipient wire and materialized declaration shapes are distinct (issue #222)', () => {
+  const declaration = readFileSync(new URL('../index.d.ts', import.meta.url), 'utf8');
+
+  const wire = interfaceBlock(declaration, 'AnnotatedTextRecipientWireDocument');
+  assert.match(wire, /readonly capabilityHints: readonly string\[\];/);
+  assert.doesNotMatch(wire, /\bcapabilities\b/);
+
+  const materialized = interfaceBlock(declaration, 'AnnotatedTextRecipientMaterializedDocument');
+  assert.match(materialized, /readonly capabilities: readonly string\[\] \| null;/);
+  assert.doesNotMatch(materialized, /capabilityHints/);
+
+  // The server read returns the wire shape; the root name is the materialized shape.
+  assert.match(declaration, /document: AnnotatedTextRecipientWireDocument/);
+  assert.match(declaration, /export type AnnotatedTextDocument = AnnotatedTextRecipientMaterializedDocument;/);
+
+  // The legacy unified name survives only as a deprecated union of the two
+  // shapes, and no optional `capabilityHints?` chimera remains in index.d.ts.
+  assert.match(declaration, /export type AnnotatedTextRecipientDocument =\s*\n\s*\| AnnotatedTextRecipientWireDocument\s*\n\s*\| AnnotatedTextRecipientMaterializedDocument;/);
+  assert.doesNotMatch(declaration, /interface AnnotatedTextRecipientDocument \{/);
+  assert.doesNotMatch(declaration, /capabilityHints\?/);
+});
+
+test('materialization converts wire capabilityHints into capabilities and drops the wire field (issue #222)', () => {
+  const wireDocument = {
+    kind: 'workbench.annotatedText.recipient', version: 1,
+    text: 'Hello world',
+    ranges: [{ annotationId: 'a1', start: 6, end: 11 }],
+    annotations: [{ id: 'a1', family: 'coding', fields: {} }],
+    orphans: [],
+    measurements: [],
+    capabilityHints: ['edit'],
+  };
+  assert.equal('capabilities' in wireDocument, false);
+
+  const document = materializeAnnotatedTextSnapshot(wireDocument);
+  assert.deepEqual(document.capabilities, ['edit']);
+  assert.equal('capabilityHints' in document, false);
 });

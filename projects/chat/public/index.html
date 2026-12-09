@@ -62,6 +62,7 @@
     </aside>
     <section id="chatview">
       <div id="messages"><p style="color:var(--muted)">select or create a chat</p></div>
+      <p id="senderr" style="color:#b91c1c;margin:0;padding:0 16px"></p>
       <form id="send" class="hidden">
         <input id="body" placeholder="type a message" autocomplete="off" />
         <button class="primary" type="submit">send</button>
@@ -71,6 +72,7 @@
 
   <script type="module">
     import { createAuthClient, createLiveStore } from '/workbench.mjs';
+    import { submitDraft } from './chat-messages.mjs';
 
     const auth = createAuthClient({ baseUrl: '' });
     const me = { id: null, username: null };
@@ -152,6 +154,7 @@
         if (el.classList.contains('chat')) el.classList.toggle('active', el.onclick && false);
       }
       $('send').classList.remove('hidden');
+      $('senderr').textContent = '';
       seenMessageIds = new Set();
       await renderMessages();
       startPolling();
@@ -188,18 +191,22 @@
 
     $('send').onsubmit = async (e) => {
       e.preventDefault();
-      const body = $('body').value.trim();
-      if (!body || !currentChatId) return;
-      $('body').value = '';
+      // The draft clears only after a confirmed send; on failure the text
+      // stays in the composer and #senderr says why (see chat-messages.mjs).
       // POST to the sub-entity; the chat FK must travel in the body (path
       // params are not merged into the create payload).
-      await fetch(`/chats/${currentChatId}/messages`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ chat: currentChatId, body }),
+      await submitDraft({
+        input: $('body'),
+        errorEl: $('senderr'),
+        chatId: currentChatId,
+        postMessage: (chatId, body) => fetch(`/chats/${chatId}/messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ chat: chatId, body }),
+        }),
+        onSent: () => renderMessages(),
       });
-      await renderMessages();
     };
 
     function escapeHtml(s) {

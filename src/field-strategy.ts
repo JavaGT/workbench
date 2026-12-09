@@ -679,6 +679,14 @@ export function flattenStruct(fieldName: string, descriptor: FieldDescriptor, va
   return cells;
 }
 
+// Fold twin of flattenStruct: supplied cells win (explicit null included),
+// absent cells keep the previous value. A null or non-record whole value supplies no cells.
+export function mergeStructValue(previous: unknown, next: unknown): unknown {
+  if (next === null || next === undefined) return previous ?? null;
+  if (typeof next !== 'object' || Array.isArray(next)) return previous ?? null;
+  return { ...(previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : {}), ...next };
+}
+
 // Resolve a field's strategy by its kind. An unknown kind fails closed — there is
 // no silent default strategy (the kind names the contract; an unknown kind is a
 // declaration error).
@@ -783,17 +791,8 @@ export async function verifyHashAsync(candidate: unknown, stored: unknown): Prom
   const actual = await scryptAsync(candidate, legacy.salt, legacy.expected.length);
   if (timingSafeEqual(actual, legacy.expected)) return true;
 
-  const legacyDigest = await scryptAsync(
-    candidate.normalize('NFKC'),
-    legacy.saltHex,
-    legacy.expected.length,
-    {
-      N: 16384,
-      r: 16,
-      p: 1,
-      maxmem: 128 * 16384 * 16 * 2,
-    },
-  );
+  const legacyDigest = await scryptAsync(candidate.normalize('NFKC'), legacy.saltHex, legacy.expected.length,
+    { N: 16384, r: 16, p: 1, maxmem: 128 * 16384 * 16 * 2 });
   return timingSafeEqual(legacyDigest, legacy.expected);
 }
 

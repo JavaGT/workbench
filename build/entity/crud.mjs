@@ -37,12 +37,43 @@ import {
   registerAnnotatedTextCrudHandlers,
 } from '../annotated-text-crud.mjs';
 
+
+
 export const CRUD_CURSOR_POLICY = Symbol('workbench.crud-cursor-policy');
 export {
   ANNOTATED_COMPENSATION_INPUT,
   assertV9AnnotatedTextOffsetEditPayload,
   createdAnnotationFromMarker,
 };
+
+// The generated lifecycle handlers run on the dispatch pipeline's handler
+// context (see pipeline-commit.ts CommitHandlerContext): `db` is the driver
+// handle from driver.ts, `payload` is the action payload, and `history` is
+// the conditional-history input ({ expected, replacement } raw rows). Typing
+// the context here routes every prepare()/rawRow() call in the handlers
+// through the DbHandle/DbStatement contract instead of `any`.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 /** Prefer the dispatch scope when it is the inherited parent shell for this row. */
 export function resolveGeneratedEventScope(record     , { id, row, payload, scope }     ) {
@@ -72,7 +103,7 @@ function materializeDefault(defaultValue     ) {
   return value !== null && typeof value === 'object' ? structuredClone(value) : value;
 }
 
-export function materializeCreateDefaults(record     , payload     ) {
+export function materializeCreateDefaults(record     , payload                         ) {
   const data = { ...payload };
   for (const [fieldName, descriptor] of Object.entries(record.fields)                        ) {
     if (!(fieldName in data) && descriptor.default !== undefined) {
@@ -90,7 +121,7 @@ export function materializeCreateDefaults(record     , payload     ) {
 // this path called `admitRow` directly, which could only see the framework grant:
 // an injected adapter that denied 'remove' was never consulted on /action,
 // /batch, or REST CRUD. Invitation removal keeps its narrow acceptance authority.
-async function admitGeneratedRemoval(record     , row     , id         , principal     , authorization     )                   {
+async function admitGeneratedRemoval(record     , row                                            , id         , principal               , authorization                              )                   {
   if (!row) return false;
   if (record.name === 'Invitation' && admitsInvitationRemoval(principal, id)) return true;
   return admitRowTransition({ entity: record, verb: 'remove', before: row, principal, authorization });
@@ -105,8 +136,8 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
   const { name, fields, verbs } = record;
   const ownerField = ownerFieldOf({ name, fields });
 
-  const handlers                      = {
-    [`${name}.create`]: ({ payload, principal, db, history, scope }     ) => {
+  const handlers                              = {
+    [`${name}.create`]: ({ payload, principal, db, history, scope }                    ) => {
       if (Object.hasOwn(payload, '__workbench')) {
         throw new ValidationError(`${name}.__workbench is reserved for framework event metadata`);
       }
@@ -126,11 +157,11 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
         if (!conditionalCreateHistory || history.operation !== 'redo' || !history.input || Object.keys(history.input).length !== 2) throw new ValidationError(`${name}.create history input is invalid`);
         const replacement = history.input.replacement;
         if (history.input.expected !== null || !replacement || replacement.id !== id) throw new ValidationError(`${name}.create history input rows are invalid`);
-        const columns = db.prepare(`PRAGMA table_info(${name})`).all().map((column     ) => column.name);
-        if (Object.keys(replacement).length !== columns.length || columns.some((column     ) => !Object.hasOwn(replacement, column)) || db.prepare(`SELECT 1 FROM ${name} WHERE id = ?`).get(id)) {
+        const columns = db.prepare(`PRAGMA table_info(${name})`).all().map((column) => column.name          );
+        if (Object.keys(replacement).length !== columns.length || columns.some((column) => !Object.hasOwn(replacement, column)) || db.prepare(`SELECT 1 FROM ${name} WHERE id = ?`).get(id)) {
           throw Object.assign(new Error(`${name}.create history expected row conflicts`), { status: 409 });
         }
-        const restored                      = { id };
+        const restored                          = { id };
         for (const [fieldName, descriptor] of Object.entries(fields)                        ) restored[fieldName] = deserializeField(descriptor, replacement[fieldName]);
         return { events: [{ handle: verbs.created.handle, type: verbs.created.type, scope: resolveGeneratedEventScope(record, { id, payload: replacement, scope }), data: restored }], privateFact: { before: null, after: replacement } };
       }
@@ -146,40 +177,40 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
       if (!conditionalCreateHistory) return events;
       // The durable fact must be complete before it is stored; projections cannot
       // repair an already-persisted private fact after the fact.
-      const columns = db.prepare(`PRAGMA table_info(${name})`).all().map((column     ) => column.name);
-      const after = Object.fromEntries(columns.map((column     ) => {
+      const columns = db.prepare(`PRAGMA table_info(${name})`).all().map((column) => column.name          );
+      const after = Object.fromEntries(columns.map((column) => {
         if (column === 'id') return [column, id];
         const descriptor = fields[column];
         return [column, descriptor && Object.hasOwn(data, column) ? serializeField(descriptor, data[column]) : null];
       }));
       return { events, privateFact: { before: null, after } };
     },
-    [`${name}.update`]: async ({ payload, principal, db, history, scope, authorization }     ) => {
+    [`${name}.update`]: async ({ payload, principal, db, history, scope, authorization }                    ) => {
       const { id, ...rest } = payload;
       if (!id) throw Object.assign(new Error('update requires an id'), { status: 400 });
       if (Object.keys(rest).length === 0) {
         if (!history) throw new ValidationError(`${name}.update requires at least one field to change`);
       }
-      const currentStored = conditionalHistory ? rawRow(db, name, id)        : null;
+      const currentStored = conditionalHistory ? rawRow(db, name, id) : null;
       if (conditionalHistory && !currentStored) throw Object.assign(new Error(`${name} ${id} not found`), { status: 404 });
       if (history) {
         if (!conditionalHistory || !history || (history.operation !== 'undo' && history.operation !== 'redo') || !history.input || Object.keys(history.input).length !== 2) throw new ValidationError(`${name}.update history input is invalid`);
         const { expected, replacement } = history.input;
-        const columns = db.prepare(`PRAGMA table_info(${name})`).all().map((column     ) => column.name);
-        const validRow = (row     ) => row && typeof row === 'object' && !Array.isArray(row) && Object.keys(row).length === columns.length && columns.every((column     ) => Object.hasOwn(row, column));
+        const columns = db.prepare(`PRAGMA table_info(${name})`).all().map((column) => column.name          );
+        const validRow = (row         )                                 => (row && typeof row === 'object' && !Array.isArray(row) && Object.keys(row).length === columns.length && columns.every((column) => Object.hasOwn(row, column)))           ;
         if (!validRow(expected) || !validRow(replacement) || expected.id !== id || replacement.id !== id) throw new ValidationError(`${name}.update history input rows are invalid`);
-        if (!columns.every((column     ) => Object.is(currentStored[column], expected[column]))) throw Object.assign(new Error(`${name}.update history expected row conflicts`), { status: 409 });
-        const data                      = {};
+        if (!columns.every((column) => Object.is(currentStored [column], expected[column]))) throw Object.assign(new Error(`${name}.update history expected row conflicts`), { status: 409 });
+        const data                          = {};
         for (const [fieldName, descriptor] of Object.entries(fields)                        ) {
           if (descriptor.kind === 'struct') {
             const cells = Object.keys(descriptor.cells).map((cell) => `${fieldName}__${cell}`);
-            if (cells.some((cell) => !Object.is(currentStored[cell], replacement[cell]))) {
+            if (cells.some((cell) => !Object.is(currentStored [cell], replacement[cell]))) {
               data[fieldName] = Object.fromEntries(cells.map((column) => {
                 const cell = column.slice(fieldName.length + 2);
                 return [cell, deserializeField(descriptor.cells[cell], replacement[column])];
               }));
             }
-          } else if (Object.hasOwn(replacement, fieldName) && !Object.is(currentStored[fieldName], replacement[fieldName])) {
+          } else if (Object.hasOwn(replacement, fieldName) && !Object.is(currentStored [fieldName], replacement[fieldName])) {
             data[fieldName] = deserializeField(descriptor, replacement[fieldName]);
           }
         }
@@ -268,7 +299,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
         }
         stateTransitions.push({ fieldName, from: currentValue, to: validatedFields[fieldName] });
       }
-      const data                      = { ...validatedFields, id };
+      const data                          = { ...validatedFields, id };
       for (const [fieldName, descriptor] of Object.entries(fields)                        ) {
         if (descriptor.touch) data[fieldName] = new Date();
       }
@@ -333,14 +364,14 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
       }
       return result;
     },
-    [`${name}.remove`]: async ({ payload, principal, db, history, scope, authorization }     ) => {
+    [`${name}.remove`]: async ({ payload, principal, db, history, scope, authorization }                    ) => {
       if (!payload.id) throw Object.assign(new Error('remove requires an id'), { status: 400 });
       if (history) {
         if (!conditionalCreateHistory || history.operation !== 'undo' || !history.input || Object.keys(history.input).length !== 2) throw new ValidationError(`${name}.remove history input is invalid`);
         if (!history.input.expected || history.input.replacement !== null || history.input.expected.id !== payload.id) throw new ValidationError(`${name}.remove history input row is invalid`);
-        const columns = db.prepare(`PRAGMA table_info(${name})`).all().map((column     ) => column.name);
+        const columns = db.prepare(`PRAGMA table_info(${name})`).all().map((column) => column.name          );
         const current = rawRow(db, name, payload.id);
-        if (!current || Object.keys(history.input.expected).length !== columns.length || columns.some((column     ) => !Object.hasOwn(history.input.expected, column)) || !columns.every((column     ) => Object.is(current[column], history.input.expected[column]))) {
+        if (!current || Object.keys(history.input .expected ).length !== columns.length || columns.some((column) => !Object.hasOwn(history.input .expected , column)) || !columns.every((column) => Object.is(current[column], history.input .expected [column]))) {
           throw Object.assign(new Error(`${name} remove conflicts`), { status: 409 });
         }
         if (record.removalCascade && (await record.removalCascadeDescendants(payload.id, db)).length > 0) {
@@ -391,7 +422,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
       return { events, privateFact: { before: admissionRow, after: null } };
     },
   };
-  const cursorPolicy                      = {};
+  const cursorPolicy                         = {};
   if (conditionalHistory) {
     Object.defineProperty(handlers[`${name}.update`], 'inTransaction', { value: true });
   }
@@ -404,7 +435,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
 
   for (const [fieldName, descriptor] of Object.entries(fields)                        ) {
     if (descriptor.kind !== 'crdt' || descriptor.type !== 'text') continue;
-    handlers[`${name}.${fieldName}.apply`] = ({ payload }     ) => {
+    handlers[`${name}.${fieldName}.apply`] = ({ payload }                    ) => {
       if (!payload || typeof payload.id !== 'string' || Object.keys(payload).length !== 2 || !Object.hasOwn(payload, 'operation')) {
         throw new ValidationError(`${name}.${fieldName}.apply requires exactly { id, operation }`);
       }

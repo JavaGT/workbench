@@ -1,17 +1,17 @@
-// Agreement between the two projections of one query filter (ADR-0009).
+// Agreement between the two projections of one query filter (ADR-0009 §6).
 //
-// `compileQueryContract` compiles a filter to SQL, and `compileQueryRowFilter`
-// repeats the same decision in JavaScript. If they ever disagree, a client that
-// filters what it already holds shows rows the server would not send, or hides
-// rows it would. This suite pins them together over one seeded corpus: every
-// case runs the real SQL page and the row filter over the same stored rows and
-// requires the same ids.
+// compileQueryContract compiles a filter to SQL; compileQueryRowFilter repeats
+// the decision in JavaScript over rows the caller already holds. The property
+// pinned here is that the definite verdicts never disagree: the set of rows the
+// filter keeps must equal the set the SQL page returns. A row the filter cannot
+// settle is reported 'uncertain' (never 'drop'), which is allowed to exist on
+// either side of the SQL result — the caller refetches.
 //
-// The corpus deliberately carries the cells where SQL and JavaScript diverge if
-// either side is naive: NULL versus empty text, numeric text ('1' versus 1),
-// LIKE metacharacters in both needle and cell, ASCII versus non-ASCII case
-// folding, astral characters whose UTF-16 order disagrees with code point
-// order, and a text cell in a date column (storage-class ordering).
+// The corpus carries the cells where a naive predicate diverges: NULL versus
+// empty text, numeric-looking text ('1'), text that SQLite's affinity would
+// coerce but whose coercion a row cannot reproduce ('' , ' ', '0x10'), LIKE
+// metacharacters in needle and cell, ASCII-only case folding, a blob in a text
+// column, and a text cell in a date column.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,10 +20,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { text, number, date, boolean, ref, grant, read, subscribe, scope } from '../build/index.mjs';
 import { entity, generateDDL, generateFrameworkDDL } from '../build/internal.mjs';
 import { principal } from '../build/principal.mjs';
-import {
-  compileQueryContract,
-  executeQueryPage,
-} from '../build/query-scoped-read.mjs';
+import { compileQueryContract, executeQueryPage } from '../build/query-scoped-read.mjs';
 import { compileQueryRowFilter } from '../build/query-row-filter.mjs';
 
 const alice = principal({ type: 'user', id: 'alice' });
@@ -43,7 +40,9 @@ function makeNote() {
 const DAY = '2026-01-01';
 const DAY_MS = Date.parse(DAY);
 
-// [id, body, status, rank, due, flag]
+// [id, body, status, rank, due, flag]. Cells are inserted raw, so a text value in
+// a numeric column is exactly what an external writer or a legacy row leaves
+// behind.
 const CORPUS = [
   ['n01', 'alpha', 'open', 1, DAY_MS, 1],
   ['n02', '', 'open', 2, null, 0],
@@ -57,6 +56,11 @@ const CORPUS = [
   ['n10', 'Zebra', 'zebra', 2, null, 1],
   ['n11', 'ffi', 'open', 3, null, 1],
   ['n12', '1', '1', 1, null, 0],
+  // Mixed storage classes: SQLite's column affinity would coerce each of these
+  // against a numeric parameter; a row alone cannot, so they must be uncertain.
+  ['n13', 'blank-rank', 'open', '', null, 1],
+  ['n14', 'space-rank', 'open', ' ', null, 0],
+  ['n15', 'hex-rank', 'open', '0x10', null, 1],
 ];
 
 function setup() {
@@ -78,26 +82,29 @@ function compile(Note, declaration) {
   }, Note);
 }
 
+function verdicts(db, Note, compiled) {
+  const filter = compileQueryRowFilter(compiled, Note);
+  const byId = new Map();
+  for (const row of db.prepare('SELECT * FROM Note').all()) byId.set(String(row.id), filter.decide(row));
+  return byId;
+}
+
 function sqlIds(db, Note, compiled) {
   const page = executeQueryPage(db, Note, alice, compiled, { hydrate: false });
   assert.equal(page.hasMore, false, 'the corpus must fit one page');
   return page.rows.map((row) => String(row.id)).sort();
 }
 
-function predicateIds(db, Note, compiled) {
-  const filter = compileQueryRowFilter(compiled, Note);
-  const rows = db.prepare('SELECT * FROM Note').all();
-  return rows.filter((row) => filter.matches(row)).map((row) => String(row.id)).sort();
-}
-
 function assertAgreement(db, Note, declaration, label) {
   const compiled = compile(Note, declaration);
+  const decided = verdicts(db, Note, compiled);
+  const kept = [...decided].filter(([, verdict]) => verdict === 'keep').map(([id]) => id).sort();
   assert.deepEqual(
-    predicateIds(db, Note, compiled),
+    kept,
     sqlIds(db, Note, compiled),
-    `${label}: the row filter must keep exactly the rows the SQL page keeps`,
+    `${label}: kept rows must equal the SQL page, and no row may be dropped that SQL keeps`,
   );
-  return compiled;
+  return decided;
 }
 
 // Every declaration below is a case the two projections must agree on.
@@ -107,11 +114,14 @@ const CASES = [
   ['eq text case sensitivity', { filters: [{ field: 'body', op: 'eq', value: 'zebra' }] }],
   ['eq text empty', { filters: [{ field: 'body', op: 'eq', value: '' }] }],
   ['eq number', { filters: [{ field: 'rank', op: 'eq', value: 1 }] }],
+  ['eq number zero against coerced text cells', { filters: [{ field: 'rank', op: 'eq', value: 0 }] }],
   ['eq number fractional', { filters: [{ field: 'rank', op: 'eq', value: 1.5 }] }],
+  ['eq number against a hex-looking text cell', { filters: [{ field: 'rank', op: 'eq', value: 16 }] }],
   ['eq boolean true', { filters: [{ field: 'flag', op: 'eq', value: true }] }],
   ['eq boolean false', { filters: [{ field: 'flag', op: 'eq', value: false }] }],
   ['eq date iso', { filters: [{ field: 'due', op: 'eq', value: DAY }] }],
   ['eq date millis', { filters: [{ field: 'due', op: 'eq', value: DAY_MS }] }],
+  ['eq date epoch against a text cell', { filters: [{ field: 'due', op: 'eq', value: 0 }] }],
   ['in text', { filters: [{ field: 'status', op: 'in', value: ['open', 'closed'] }] }],
   ['in number', { filters: [{ field: 'rank', op: 'in', value: [1, 2, 0] }] }],
   ['gt number', { filters: [{ field: 'rank', op: 'gt', value: 1 }] }],
@@ -141,6 +151,9 @@ const CASES = [
   }],
   ['not over null-heavy field', {
     where: { kind: 'not', child: { kind: 'term', field: 'due', op: 'eq', value: DAY } },
+  }],
+  ['not over a coerced column', {
+    where: { kind: 'not', child: { kind: 'term', field: 'rank', op: 'eq', value: 0 } },
   }],
   ['and with null-heavy branch', {
     where: {
@@ -200,6 +213,31 @@ test('row filter agrees with the SQL page for every operator and shape', () => {
   }
 });
 
+test('a coerced cell is decided by storage class, never guessed from its text', () => {
+  const { db, Note } = setup();
+  try {
+    // Affinity belongs to the column and the compiler has already typed the
+    // bound value, so what is left is SQLite's storage-class rule: text and
+    // number are never equal. The naive comparison (Number('') === 0,
+    // Number('0x10') === 16) keeps rows SQL drops — the defect this test pins.
+    const decided = assertAgreement(db, Note, { filters: [{ field: 'rank', op: 'eq', value: 0 }] }, 'rank eq 0');
+    assert.equal(decided.get('n13'), 'drop', 'empty text in a numeric column is not zero');
+    assert.equal(decided.get('n14'), 'drop', 'blank text in a numeric column is not zero');
+    assert.equal(decided.get('n09'), 'keep', 'a real numeric zero is decided');
+    assert.equal(decided.get('n01'), 'drop', 'a real numeric one is decided');
+
+    const hex = assertAgreement(db, Note, { filters: [{ field: 'rank', op: 'eq', value: 16 }] }, 'rank eq 16');
+    assert.equal(hex.get('n15'), 'drop', 'a hex-looking text cell is not sixteen');
+
+    // Ordering is different: SQLite settles a cross-class comparison by class
+    // alone, which the row does carry, so text sorts above every number.
+    const ordered = assertAgreement(db, Note, { filters: [{ field: 'rank', op: 'gt', value: 1 }] }, 'rank gt 1');
+    assert.equal(ordered.get('n15'), 'keep', 'text sorts above a number in SQLite, and the page agrees');
+  } finally {
+    db.close();
+  }
+});
+
 test('row filter reports the fields its decision reads', () => {
   const { db, Note } = setup();
   try {
@@ -226,27 +264,26 @@ test('row filter reports the fields its decision reads', () => {
 test('row filter refuses to decide a row that omits a filtered field', () => {
   const { db, Note } = setup();
   try {
-    const compiled = compile(Note, { filters: [{ field: 'status', op: 'eq', value: 'open' }] });
-    const filter = compileQueryRowFilter(compiled, Note);
+    const filter = compileQueryRowFilter(
+      compile(Note, { filters: [{ field: 'status', op: 'eq', value: 'open' }] }),
+      Note,
+    );
 
     // The SQL path always returns every column, so a row without one is a
     // caller-supplied partial row: it can neither keep nor drop, and an
     // enclosing `not` must not flip that silence into membership.
     assert.equal(filter.decide({ id: 'partial' }), 'uncertain');
-    assert.equal(filter.matches({ id: 'partial' }), false);
 
     const negated = compileQueryRowFilter(compile(Note, {
       where: { kind: 'not', child: { kind: 'term', field: 'status', op: 'eq', value: 'open' } },
     }), Note);
     assert.equal(negated.decide({ id: 'partial' }), 'uncertain');
-    assert.equal(negated.matches({ id: 'partial' }), false);
 
     // A present NULL cell is decided by the database, not left open: the SQL
-    // path always has the column, so `status = 'open'` is NULL there and `not`
-    // inverts it through the compiler's COALESCE.
+    // path has the column, so `status = 'open'` is NULL there and `not` inverts
+    // it through the compiler's COALESCE.
     assert.equal(filter.decide({ id: 'nulled', status: null }), 'drop');
     assert.equal(negated.decide({ id: 'nulled', status: null }), 'keep');
-    assert.equal(negated.matches({ id: 'nulled', status: null }), true);
 
     assert.equal(filter.decide({ id: 'n01', status: 'open' }), 'keep');
     assert.equal(filter.decide({ id: 'n04', status: 'closed' }), 'drop');
@@ -258,19 +295,25 @@ test('row filter refuses to decide a row that omits a filtered field', () => {
 test('row filter reads a hydrated row the way the stored row decides', () => {
   const { db, Note } = setup();
   try {
-    const compiled = compile(Note, { filters: [{ field: 'due', op: 'eq', value: DAY }] });
-    const filter = compileQueryRowFilter(compiled, Note);
-    assert.equal(filter.matches({ id: 'hydrated', due: new Date(DAY_MS) }), true);
-    assert.equal(filter.matches({ id: 'stored', due: DAY_MS }), true);
-    assert.equal(filter.matches({ id: 'other', due: new Date(DAY_MS + 86_400_000) }), false);
+    const filter = compileQueryRowFilter(
+      compile(Note, { filters: [{ field: 'due', op: 'eq', value: DAY }] }),
+      Note,
+    );
+    assert.equal(filter.decide({ id: 'hydrated', due: new Date(DAY_MS) }), 'keep');
+    assert.equal(filter.decide({ id: 'stored', due: DAY_MS }), 'keep');
+    assert.equal(filter.decide({ id: 'other', due: new Date(DAY_MS + 86_400_000) }), 'drop');
+    // A JSON-serialised row carries the date as ISO text, which is a different
+    // storage class from the bound millis: SQLite compares text against number
+    // and drops it, and so does the projection.
+    assert.equal(filter.decide({ id: 'serialised', due: new Date(DAY_MS).toISOString() }), 'drop');
 
     const flagged = compileQueryRowFilter(
       compile(Note, { filters: [{ field: 'flag', op: 'eq', value: true }] }),
       Note,
     );
-    assert.equal(flagged.matches({ id: 'hydrated', flag: true }), true);
-    assert.equal(flagged.matches({ id: 'stored', flag: 1 }), true);
-    assert.equal(flagged.matches({ id: 'off', flag: false }), false);
+    assert.equal(flagged.decide({ id: 'hydrated', flag: true }), 'keep');
+    assert.equal(flagged.decide({ id: 'stored', flag: 1 }), 'keep');
+    assert.equal(flagged.decide({ id: 'off', flag: false }), 'drop');
   } finally {
     db.close();
   }

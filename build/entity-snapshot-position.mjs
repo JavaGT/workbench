@@ -20,6 +20,18 @@
 import { readSeq,                     } from './cursor.mjs';
 import { withReadSnapshot,                      } from './query-scoped-read.mjs';
 
+/**
+ * The connection was mid-write-transaction, so no consistent read snapshot was
+ * available. The caller answers the retryable contention path; it must not fall
+ * back to an inline read, which would assemble the pair from uncommitted rows.
+ */
+export class SnapshotContendedError extends Error {
+  constructor() {
+    super('snapshot read contended with an open write transaction');
+    this.name = 'SnapshotContendedError';
+  }
+}
+
 
 
 
@@ -42,6 +54,7 @@ import { withReadSnapshot,                      } from './query-scoped-read.mjs'
 export function readSnapshotPosition     (
   input                            ,
 )                        {
+  if (input.db.isTransaction === true) throw new SnapshotContendedError();
   return withReadSnapshot(input.db, () => {
     const row = input.readRow();
     const storedRow = input.db

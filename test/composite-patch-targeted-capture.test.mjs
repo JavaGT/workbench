@@ -832,3 +832,142 @@ test('#212 recordCompositeJournalEvidence: non-string entity names capture nothi
     }
   }
 });
+
+// P2-2 (#212 review): hostile entity-name classes probed by the reviewer
+// but previously unpinned in-tree (the in-tree pins above cover the
+// subquery and spaced-UNION payloads). One shared in-memory User+Vault DB
+// is reused across cases: capture is read-only and the guard must skip
+// before any SQL runs, so reuse also proves an earlier DROP attempt
+// cannot poison a later case. Each rowId targets the row the payload
+// aims at (u1 for User-directed payloads), so the empty-evidence assert
+// bites if a payload ever slips past the guard and reads a row.
+function hostileEntityNameCases() {
+  return [
+    { label: 'double-quoted identifier breakout', entity: 'User" WHERE id=\'u1\' --', rowId: 'u1', via: 'parse' },
+    { label: 'backtick-quoted name', entity: '`User`', rowId: 'u1', via: 'parse' },
+    { label: 'bracket-quoted name', entity: '[User]', rowId: 'u1', via: 'parse' },
+    { label: 'digit-first name', entity: '1User', rowId: 'u1', via: 'parse' },
+    // Forged only: parseEventType rejects an empty entity segment.
+    { label: 'empty entity name', entity: '', rowId: 'u1', via: 'forged' },
+    { label: 'newline-embedded name', entity: 'User\nWHERE id=\'u1\'', rowId: 'u1', via: 'parse' },
+    { label: 'trailing-newline name', entity: 'User\n', rowId: 'u1', via: 'parse' },
+    { label: 'hyphen-comment name', entity: 'User--', rowId: 'u1', via: 'parse' },
+    { label: 'semicolon DROP attempt', entity: 'User; DROP TABLE Vault; --', rowId: 'u1', via: 'parse' },
+    // Forged only: parseEventType splits on the dot (entity 'main', kind native).
+    { label: 'schema-dotted name', entity: 'main.User', rowId: 'u1', via: 'forged' },
+    { label: 'NUL-byte name', entity: 'User\u0000', rowId: 'u1', via: 'parse' },
+    // Identifier-shaped, so this one is stopped by the missing-table
+    // catch in readEvidenceRow, not by the identifier test.
+    { label: '__proto__ name', entity: '__proto__', rowId: 'u1', via: 'parse' },
+  ];
+}
+
+function hostileHandleFor({ entity, via }) {
+  return via === 'parse' ? parseEventType(`${entity}.updated`) : forgedHandle(entity);
+}
+
+function assertVaultIntact(db, label) {
+  const row = db.prepare('SELECT secret FROM Vault WHERE id = ?').get('v1');
+  assert.equal(row?.secret, EVIDENCE_SECRET, `${label}: Vault row intact`);
+}
+
+function assertGuardEmptyEvidence(evidence, label) {
+  assert.equal(evidence.before.size, 0, `${label}: no before-evidence captured`);
+  assert.equal(evidence.after.size, 0, `${label}: no after-evidence captured`);
+  assert.ok(!evidenceText(evidence).includes(EVIDENCE_SECRET), `${label}: Vault secret appears nowhere in evidence`);
+}
+
+test('#212 captureCompositeBeforeEvidence: hostile entity-name classes capture nothing, never throw, never leak Vault (P2-2)', () => {
+  const db = evidenceDb();
+  try {
+    for (const hostileCase of hostileEntityNameCases()) {
+      const { label, entity, rowId } = hostileCase;
+      const handle = hostileHandleFor(hostileCase);
+      assert.equal(handle.entity, entity, `${label}: handle carries the intended entity`);
+      const events = [{ type: `${entity}.updated`, handle, data: { id: rowId }, scope: 'User:u1', seq: 1 }];
+      let evidence;
+      assert.doesNotThrow(() => {
+        evidence = captureCompositeBeforeEvidence(db, events, { plans: new Map() });
+      }, `${label}: must not throw`);
+      assertGuardEmptyEvidence(evidence, label);
+      assertVaultIntact(db, label);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('#212 recordCompositeJournalEvidence: hostile entity-name classes capture nothing, never throw, never leak Vault (P2-2)', () => {
+  const db = evidenceDb();
+  try {
+    for (const hostileCase of hostileEntityNameCases()) {
+      const { label, entity, rowId } = hostileCase;
+      const handle = hostileHandleFor(hostileCase);
+      assert.equal(handle.entity, entity, `${label}: handle carries the intended entity`);
+      const events = [{ type: `${entity}.updated`, handle, data: { id: rowId }, scope: 'User:u1', seq: 1 }];
+      const evidence = { before: new Map(), after: new Map() };
+      assert.doesNotThrow(() => {
+        recordCompositeJournalEvidence(db, events, { plans: new Map() }, evidence, { actionId: 'a212', now: '2026-01-01T00:00:00.000Z', privateFact: null });
+      }, `${label}: must not throw`);
+      assertGuardEmptyEvidence(evidence, label);
+      assertVaultIntact(db, label);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+// Accepted residual (#212 review P2-2), characterized as-is: the guard
+// checks identifier SHAPE, not registration. A valid-identifier entity
+// naming a real but unregistered table (Vault itself, with a legitimate
+// event shape) therefore captures under its own key; that evidence is
+// unconsumed without a plan match (no declared plan names Vault), so it
+// never reaches a client. A valid-identifier name with no table captures
+// nothing via the caught SQL error in readEvidenceRow. These pins record
+// current behavior; they do not claim the capture seam allowlists tables.
+test('#212 captureCompositeBeforeEvidence: accepted residual — identifier-shaped unregistered names capture as-is (P2-2)', () => {
+  const db = evidenceDb();
+  try {
+    const vaultHandle = parseEventType('Vault.updated');
+    const vaultEvents = [{ type: 'Vault.updated', handle: vaultHandle, data: { id: 'v1' }, scope: 'User:u1', seq: 1 }];
+    const vaultEvidence = captureCompositeBeforeEvidence(db, vaultEvents, { plans: new Map() });
+    assert.deepEqual(vaultEvidence.before.get('Vault')?.get('v1'), { id: 'v1', secret: EVIDENCE_SECRET }, 'Vault captures under its own key (accepted residual)');
+    assert.equal(vaultEvidence.before.size, 1, 'only the Vault key captured');
+    assert.equal(vaultEvidence.after.size, 0, 'no after-evidence on the before-capture path');
+
+    const ghostHandle = parseEventType('NoSuchTable.updated');
+    const ghostEvents = [{ type: 'NoSuchTable.updated', handle: ghostHandle, data: { id: 'v1' }, scope: 'User:u1', seq: 1 }];
+    let ghostEvidence;
+    assert.doesNotThrow(() => {
+      ghostEvidence = captureCompositeBeforeEvidence(db, ghostEvents, { plans: new Map() });
+    }, 'nonexistent identifier table: must not throw (caught SQL error)');
+    assertGuardEmptyEvidence(ghostEvidence, 'nonexistent identifier table');
+    assertVaultIntact(db, 'nonexistent identifier table');
+  } finally {
+    db.close();
+  }
+});
+
+test('#212 recordCompositeJournalEvidence: accepted residual — identifier-shaped unregistered names capture as-is (P2-2)', () => {
+  const db = evidenceDb();
+  try {
+    const vaultHandle = parseEventType('Vault.updated');
+    const vaultEvents = [{ type: 'Vault.updated', handle: vaultHandle, data: { id: 'v1' }, scope: 'User:u1', seq: 1 }];
+    const vaultEvidence = { before: new Map(), after: new Map() };
+    recordCompositeJournalEvidence(db, vaultEvents, { plans: new Map() }, vaultEvidence, { actionId: 'a212', now: '2026-01-01T00:00:00.000Z', privateFact: null });
+    assert.deepEqual(vaultEvidence.after.get('Vault')?.get('v1'), { id: 'v1', secret: EVIDENCE_SECRET }, 'Vault captures under its own key (accepted residual)');
+    assert.equal(vaultEvidence.after.size, 1, 'only the Vault key captured');
+    assert.equal(vaultEvidence.before.size, 0, 'the after-capture path leaves before-evidence empty');
+
+    const ghostHandle = parseEventType('NoSuchTable.updated');
+    const ghostEvents = [{ type: 'NoSuchTable.updated', handle: ghostHandle, data: { id: 'v1' }, scope: 'User:u1', seq: 1 }];
+    const ghostEvidence = { before: new Map(), after: new Map() };
+    assert.doesNotThrow(() => {
+      recordCompositeJournalEvidence(db, ghostEvents, { plans: new Map() }, ghostEvidence, { actionId: 'a212', now: '2026-01-01T00:00:00.000Z', privateFact: null });
+    }, 'nonexistent identifier table: must not throw (caught SQL error)');
+    assertGuardEmptyEvidence(ghostEvidence, 'nonexistent identifier table');
+    assertVaultIntact(db, 'nonexistent identifier table');
+  } finally {
+    db.close();
+  }
+});

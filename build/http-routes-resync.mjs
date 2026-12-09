@@ -4,7 +4,7 @@
 
 import { readScopedRow, authorizeRow,                 } from './http-crud-dispatch.mjs';
 import { rawRow } from './entity/query.mjs';
-import { readSeq, readSincePage, historyBudget, minSeqForScope, decodeLogRowData, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES } from './committed-log.mjs';
+import { readSeq, readSincePage, historyBudget, minSeqForScope, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES } from './committed-log.mjs';
 
 import { tryParseScopeKey } from './scope-handle.mjs';
 import { createdTextReducerSeeds, textReducerCheckpoints } from './text-reducer-transport.mjs';
@@ -34,32 +34,6 @@ function boundedSinceRows(app              , res                  , scope       
   if (rows === null || rows.length > maxEvents) { sendJson(res, 200, { resync: 'stale', reason: 'recipient-snapshot-required' }); return null; }
   return rows;
 }
-
-/**
- * Locate the owning scope of a deleted annotated-text document by decoding its
- * committed events through the strict log-row decoder (Finding 2, round 3).
- * Replaces the previous raw `json_extract(eventData, '$.id')` lookup, which
- * bypassed v16 validation: a tampered v16 row now throws instead of silently
- * mismatching. Newest-first, matching the prior query's ordering.
- */
-function findRetiredAnnotatedDocumentScope(db                                                                                                  , documentId        )                     {
-  const rows = db.prepare('SELECT scope, seq, eventType, eventData FROM _Log ORDER BY rowid DESC').all()                                                                                   ;
-  for (const row of rows) {
-    let data         ;
-    try {
-      data = decodeLogRowData(row         );
-    } catch {
-      // A tampered v16 row must not silently mismatch — rethrow so the tamper
-      // surfaces rather than serving a wrong scope for a deleted document.
-      throw new Error('retired annotated document lookup hit a tampered v16 event');
-    }
-    if (data && typeof data === 'object' && !Array.isArray(data) && (data                    ).id === documentId && typeof row.scope === 'string') {
-      return row.scope;
-    }
-  }
-  return undefined;
-}
-
 
 // The CRDT-text reducer checkpoints this principal may receive. A CRDT
 // checkpoint is the canonical document, so it is gated on field-READ admission

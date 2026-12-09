@@ -18,15 +18,15 @@ import { tryParseScopeKey } from './scope-handle.mjs';
 
 import { DEFAULT_MAX_CATCHUP_BYTES, DEFAULT_MAX_CATCHUP_EVENTS } from './committed-log.mjs';
 
-
-
-
 // How often the delivery lane asks SQLite whether another connection committed.
 // A poll, not a watcher: SQLite publishes no cross-process notification for this,
 // and one PRAGMA on a cached statement costs far less than a filesystem watcher's
 // wakeups. Two seconds bounds how long a client can show a row that an external
 // writer already changed.
 const EXTERNAL_WRITE_SAMPLE_MS = 2_000;
+
+
+
 
 
 

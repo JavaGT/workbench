@@ -4,7 +4,7 @@
 import type { TextReducerSeed } from './text-reducer-transport.ts';
 import { readScopedRow, authorizeRow, type CrudEntity } from './http-crud-dispatch.ts';
 import { rawRow } from './entity/query.ts';
-import { readSeq, readSincePage, historyBudget, minSeqForScope, decodeLogRowData, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES } from './committed-log.ts';
+import { readSeq, readSincePage, historyBudget, minSeqForScope, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES } from './committed-log.ts';
 import type { DbHandle } from './driver.ts';
 import { tryParseScopeKey } from './scope-handle.ts';
 import { createdTextReducerSeeds, textReducerCheckpoints } from './text-reducer-transport.ts';
@@ -34,32 +34,6 @@ function boundedSinceRows(app: FrameworkApp, res: HttpResponseLike, scope: strin
   if (rows === null || rows.length > maxEvents) { sendJson(res, 200, { resync: 'stale', reason: 'recipient-snapshot-required' }); return null; }
   return rows;
 }
-
-/**
- * Locate the owning scope of a deleted annotated-text document by decoding its
- * committed events through the strict log-row decoder (Finding 2, round 3).
- * Replaces the previous raw `json_extract(eventData, '$.id')` lookup, which
- * bypassed v16 validation: a tampered v16 row now throws instead of silently
- * mismatching. Newest-first, matching the prior query's ordering.
- */
-function findRetiredAnnotatedDocumentScope(db: { prepare(sql: string): { get(...args: unknown[]): unknown; all(...args: unknown[]): unknown } }, documentId: string): string | undefined {
-  const rows = db.prepare('SELECT scope, seq, eventType, eventData FROM _Log ORDER BY rowid DESC').all() as Array<{ scope: unknown; seq: unknown; eventType: unknown; eventData: unknown }>;
-  for (const row of rows) {
-    let data: unknown;
-    try {
-      data = decodeLogRowData(row as never);
-    } catch {
-      // A tampered v16 row must not silently mismatch — rethrow so the tamper
-      // surfaces rather than serving a wrong scope for a deleted document.
-      throw new Error('retired annotated document lookup hit a tampered v16 event');
-    }
-    if (data && typeof data === 'object' && !Array.isArray(data) && (data as { id?: unknown }).id === documentId && typeof row.scope === 'string') {
-      return row.scope;
-    }
-  }
-  return undefined;
-}
-
 
 // The CRDT-text reducer checkpoints this principal may receive. A CRDT
 // checkpoint is the canonical document, so it is gated on field-READ admission

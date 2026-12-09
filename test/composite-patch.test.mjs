@@ -17,6 +17,7 @@ import { executeDDL } from '../build/internal.mjs';
 import { createLog, withLog } from '../build/log.mjs';
 import { captureCompositeBeforeEvidence, recordCompositeJournalEvidence } from '../build/pipeline-composite.mjs';
 import { createLiveDeliverySession } from '../public/workbench-client.mjs';
+import { DEFAULT_MAX_CATCHUP_BYTES, DEFAULT_MAX_CATCHUP_EVENTS } from '../build/committed-log.mjs';
 
 const alice = { type: 'user', id: 'alice', attributes: {} };
 const bob = { type: 'user', id: 'bob', attributes: {} };
@@ -839,12 +840,59 @@ test('RED-LINE wide-seq write/read agreement: recorded wide entry is visible to 
   recordCompositeChangesWrapper(db, journal, [{ scope: '', declaration: 'Code', actionId: 'wide-2', eventRefs: [], affected: [], invalidating: true }]);
   assert.equal(journal.currentDeclarationWideSeq(db), 2, 'global wide counter advances monotonically');
   // And readDeclarationWideChangesSince for either declaration sees its row.
-  assert.equal(journal.readDeclarationWideChangesSince(db, 'Project', 0).length, 1);
-  assert.equal(journal.readDeclarationWideChangesSince(db, 'Code', 0).length, 1);
+  assert.equal(journal.readDeclarationWideChangesSince(db, 'Project', 0, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES).length, 1);
+  assert.equal(journal.readDeclarationWideChangesSince(db, 'Code', 0, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES).length, 1);
 
   function recordCompositeChangesWrapper(db2, journalModule, inputs) {
     journalModule.recordCompositeChanges(db2, inputs, 'now');
   }
+});
+
+// The wide-changes read must stop at the injected catch-up budgets (#332
+// residual): pre-fix it materialized every wide row and only callers
+// length-checked afterwards. Count overflow pages at the limit in seq order;
+// byte overflow returns a one-row existence probe so callers' length>0
+// snapshot-fallback contract is preserved; under-budget reads are exact.
+test('RED-LINE wide-changes read is budget-bounded (#332 residual)', async (t) => {
+  const { db } = await setup(t);
+  const journal = await import('../build/composite-journal.mjs');
+  for (let i = 1; i <= 5; i += 1) {
+    journal.recordCompositeChanges(db, [{ scope: '', declaration: 'Project', actionId: `wide-${i}`, eventRefs: [], affected: [], invalidating: true }], 'now');
+  }
+  // Statement-observable bound (#359 pin shape): no single wide SELECT may
+  // materialize more rows than the injected count budget.
+  let maxBatch = 0;
+  const originalPrepare = db.prepare.bind(db);
+  db.prepare = (sql, ...rest) => {
+    const stmt = originalPrepare(sql, ...rest);
+    if (!sql.includes('_CompositeChange') || !sql.includes('SELECT *')) return stmt;
+    return {
+      get: (...args) => stmt.get(...args),
+      run: (...args) => stmt.run(...args),
+      all: (...args) => { const rows = stmt.all(...args); maxBatch = Math.max(maxBatch, rows.length); return rows; },
+    };
+  };
+  const page = journal.readDeclarationWideChangesSince(db, 'Project', 0, 2, DEFAULT_MAX_CATCHUP_BYTES);
+  assert.equal(page.length, 2, 'count budget stops the read');
+  assert.deepEqual(page.map((row) => row.seq), [1, 2], 'page preserves seq order');
+  assert.ok(maxBatch >= 1 && maxBatch <= 2, `no statement materialized more than the count budget, saw ${maxBatch}`);
+  const all = journal.readDeclarationWideChangesSince(db, 'Project', 0, 100, DEFAULT_MAX_CATCHUP_BYTES);
+  assert.equal(all.length, 5, 'under-budget read returns the full slice (no truncation)');
+  assert.deepEqual(all.map((row) => row.actionId), ['wide-1', 'wide-2', 'wide-3', 'wide-4', 'wide-5']);
+  assert.equal(journal.readDeclarationWideChangesSince(db, 'Project', 999, 2, 1024).length, 0, 'empty slice stays empty');
+  // Byte budget: three Code rows (wide seqs 6..8) with ~4KiB affected payloads
+  // each; a 1KiB byte budget proves existence only — length stays >0 so the
+  // caller's declaration-wide-invalidation fallback still fires.
+  for (let i = 1; i <= 3; i += 1) {
+    journal.recordCompositeChanges(db, [{ scope: '', declaration: 'Code', actionId: `wide-code-${i}`, eventRefs: [], affected: [{ branch: 'anchor', entity: 'Code', id: 'x'.repeat(4096), reason: 'update' }], invalidating: true }], 'now');
+  }
+  maxBatch = 0;
+  const probe = journal.readDeclarationWideChangesSince(db, 'Code', 0, 100, 1024);
+  assert.equal(probe.length, 1, 'byte overflow stops at a one-row existence probe');
+  assert.equal(probe[0].seq, 6, 'probe is the first wide row in seq order');
+  assert.ok(maxBatch <= 1, `byte-overflow read materialized at most one row per statement, saw ${maxBatch}`);
+  const codeAll = journal.readDeclarationWideChangesSince(db, 'Code', 0, 100, DEFAULT_MAX_CATCHUP_BYTES);
+  assert.equal(codeAll.length, 3, 'under the shared byte budget the full slice returns');
 });
 
 test('RED-LINE forged fact with valid entity but WRONG BRANCH is rejected — invalidation not suppressed', async (t) => {

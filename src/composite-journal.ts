@@ -748,13 +748,16 @@ export function readCompositeChangesSince(db: DbHandle, scope: string, after: nu
 
 /**
  * Declaration-wide invalidating entries (stored under scope '') affecting the
- * given declaration above `after`. These apply to EVERY composite scope of the
- * declaration — per-scope catch-up must merge them into its slice.
+ * given declaration above `after`, bounded by the shared catch-up budgets
+ * (#332): at most `limit` rows decoded; byte overflow returns a one-row probe.
  */
-export function readDeclarationWideChangesSince(db: DbHandle, declaration: string, after: number): StoredCompositeChange[] {
+export function readDeclarationWideChangesSince(db: DbHandle, declaration: string, after: number, limit: number, maxBytes: number): StoredCompositeChange[] {
+  if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new TypeError('limit and maxBytes must be positive safe integers');
+  const owed = prepareCached(db, "SELECT COALESCE(SUM(LENGTH(CAST(eventRefs AS BLOB)) + LENGTH(CAST(affected AS BLOB))), 0) AS bytes FROM _CompositeChange WHERE scope = '' AND declaration = :declaration AND seq > :after").get({ declaration, after }) as { bytes: number };
+  if (Number(owed.bytes) > maxBytes) return (prepareCached(db, "SELECT * FROM _CompositeChange WHERE scope = '' AND declaration = :declaration AND seq > :after ORDER BY seq LIMIT 1").all({ declaration, after }) as Array<Record<string, unknown>>).map(parseChangeRow);
   const rows = prepareCached(db,
-    "SELECT * FROM _CompositeChange WHERE scope = '' AND declaration = :declaration AND seq > :after ORDER BY seq",
-  ).all({ declaration, after }) as Array<Record<string, unknown>>;
+    "SELECT * FROM _CompositeChange WHERE scope = '' AND declaration = :declaration AND seq > :after ORDER BY seq LIMIT :limit",
+  ).all({ declaration, after, limit }) as Array<Record<string, unknown>>;
   return rows.map(parseChangeRow);
 }
 

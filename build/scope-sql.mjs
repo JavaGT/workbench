@@ -957,12 +957,12 @@ export function bindReadScope(readScope                               , principa
 
 // The unevaluable third value: not `false`, so `not` cannot flip it to true and
 // `and` cannot sweep it away. Only `=== true` at the top admits the row.
-const UNEVALUABLE                = Symbol('scope.unevaluable');
+export const UNEVALUABLE                = Symbol('scope.unevaluable');
 
 
 // SQL NULL on either operand: `col = NULL`, `NULL = NULL`, and `NOT (col = NULL)`
 // are all NULL in SQLite — none of them satisfy a WHERE clause.
-const sqlNull = (value         )          => value === null || value === undefined;
+export const sqlNull = (value         )          => value === null || value === undefined;
 
 // The stored cell a predicate reads, distinguishing "the row omits this field"
 // from "the field is present and NULL". A row the SQL path returns always
@@ -982,7 +982,7 @@ function scopeCell(node         , ctx                  )                        
 // Everything else is strict — NULL never equals a value (not even NULL; a NULL
 // comparison is UNEVALUABLE upstream, never a boolean here) — and the coercion
 // is deliberately narrow (only finite numeric text), never JS's `==` semantics.
-function sqliteEqual(a         , b         )          {
+export function sqliteEqual(a         , b         )          {
   if (a === null || a === undefined || b === null || b === undefined) return false;
   if (a === b) return true;
   if (typeof a === 'number' && typeof b === 'string') {

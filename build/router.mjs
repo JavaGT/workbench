@@ -8,8 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { requireUser, isGate } from './route-gate.mjs';
 
-// The HTTP methods an imperative router verb maps to. `r.get/head/post/put/patch/delete`
-// build a hand-written route (a handler chain) rather than entity CRUD.
+// HTTP methods for imperative verbs (`r.get(...)` builds a handler chain).
 const IMPERATIVE_VERBS = Object.freeze({
   get: 'GET',
   head: 'HEAD',
@@ -19,9 +18,7 @@ const IMPERATIVE_VERBS = Object.freeze({
   delete: 'DELETE',
 }         );
 
-// The five CRUD verbs a resource exposes, each mapped to its Express-style HTTP
-// method and path suffix (relative to the resource's base path). `:id` is the
-// per-row path parameter the dispatcher binds to load a single row.
+// CRUD verbs a resource exposes: HTTP method + path suffix (`:id` binds one row).
 const RESOURCE_VERBS = Object.freeze([
   { verb: 'list', method: 'GET', suffix: '' },
   { verb: 'create', method: 'POST', suffix: '' },
@@ -66,10 +63,8 @@ const RESOURCE_VERBS = Object.freeze([
 
 
 
-// The shared route spine { method, path, gate } with a discriminated tail: an
-// imperative route carries `handlers`, an entity CRUD route carries
-// { verb, entity, fieldName? }. The dispatcher discriminates structurally on the
-// presence of `handlers`.
+// Shared route spine { method, path, gate } with a discriminated tail:
+// imperative routes carry `handlers`, entity CRUD routes carry { verb, entity }.
 
 
 
@@ -81,26 +76,14 @@ const RESOURCE_VERBS = Object.freeze([
 
 
 
-// Join a base path and a suffix into a single clean path. The base may be '/'
-// (a router mounted bare) or '/notes'; the suffix is '' or '/:id'. Collapses any
-// doubled slash so `'/' + '/:id'` does not become '//:id'.
+// Join base + suffix into one clean path (no doubled slashes).
 function joinPath(base        , suffix        )         {
   const joined = `${base}${suffix}`;
   return joined.replace(/\/{2,}/g, '/').replace(/(.)\/$/, '$1');
 }
 
-// Build one imperative route record from a verb method call `r.get(path, ...rest)`.
-// `rest` is the varargs chain: zero or more LEADING branded gates, then optional
-// middleware, then exactly one final handler. Leading branded gates peel off the
-// front into a single `gate` (the LAST leading gate wins if several are stacked —
-// but normally exactly one). A plain (unbranded) function never peels — it is a
-// handler/middleware and stays in the chain. With no leading gate the route
-// defaults to requireUser() (fail closed: an undeclared-gate route admits no
-// anonymous principal). The remaining chain must contain at least one handler.
-//
-// The record shares the route spine { method, path, gate } with entity CRUD
-// routes but carries an imperative tail { handlers } instead of { entity, verb };
-// the dispatcher discriminates structurally on the presence of `handlers`.
+// Build one imperative route from `r.get(path, ...rest)`: peel leading branded
+// gates (last wins; default requireUser()), then at least one handler must remain.
 function buildImperativeRoute(method        , path        , rest                    )                        {
   let i = 0;
   let gate       = requireUser();
@@ -134,9 +117,7 @@ function buildImperativeRoute(method        , path        , rest                
   return Object.freeze({ method, path, gate, handlers: Object.freeze(handlers                  ) });
 }
 
-// Re-base an already-resolved route under a parent mount path (used when a router
-// mini-app is mounted into a parent app). The route's path was resolved relative
-// to the router's own base; mounting re-roots it under `parentBase`.
+// Re-base a resolved route under a parent mount path.
 function rebaseRoute(route             , parentBase        )              {
   return Object.freeze({
     ...route,
@@ -146,9 +127,8 @@ function rebaseRoute(route             , parentBase        )              {
 
 
 
-// A router or resolvable surface mount target — anything with its own
-// declarations + resolveRoutes (a bare mountable), a router blueprint with
-// resolveFor (re-resolved per application), or a compiled entity.
+// Mount targets: a bare mountable (resolveRoutes), a blueprint (resolveFor
+// per application), or a compiled entity.
 
 
 
@@ -194,17 +174,9 @@ function rebaseRoute(route             , parentBase        )              {
 
 
 
-// A mountable surface — the shared core of the top-level app, a router mini-app,
-// and the `r` handed to an entity's `routes:(r, Entity)=>...` thunk. Two-phase
-// assembly: every `mount`/`use`/verb call RECORDS an ordered declaration; the
-// concrete `routes` table is RESOLVED later by `resolveRoutes()`. Recording is
-// synchronous (so the fluent `app.mount(...).mount(...).listen()` chain is
-// preserved), but resolution may be async — an entity's `routes` thunk can be
-// `async` and dynamic-import a child module at wiring time (the parent/child
-// lazy-mount that breaks an import cycle). `mergeParams` is carried so a child
-// router mounted under a parametric parent path (`/:docId/notes`) can read the
-// parent's path param. `resource` is present only on the per-entity builder
-// (bound to its entity + base); a bare router/app has no resource of its own.
+// A mountable surface (app, router mini-app, entity `r` builder): recording
+// is synchronous, resolution drains declarations into `routes` later (entity
+// thunks may be async). `resource()` exists only on the per-entity builder.
 function makeMountable({
   mergeParams = false,
   entity = null,
@@ -218,14 +190,8 @@ function makeMountable({
   // created bare (no entity name); unique per surface.
   const routerLabel = `router:${++routerSequence}`;
 
-  // When an ENTITY-bound builder mounts a child under a `:<entityName>Id` path
-  // segment (doc.mjs: `r.mount('/:docId/shares', ...)` on Doc's builder), the
-  // framework auto-loads that entity row by the path param and attaches it to
-  // `req.<entityName>` for every descendant route — so a share handler reads
-  // `req.doc` with no hand-written load boilerplate. The convention is scoped to
-  // an entity's own route subtree (a generic router mounting `:userId` does NOT
-  // auto-load), and the param name carries the link (no magic string — the
-  // entity name is the link, named in the path).
+  // Entity-bound mounts under `:<entityName>Id` auto-load that row as
+  // `req.<entityName>` for descendant routes (Doc's `/:docId/shares`).
   function makeAutoLoad(path        )                  {
     if (!entity || typeof entity.name !== 'string') return null;
     const key = entity.name.toLowerCase();
@@ -237,15 +203,8 @@ function makeMountable({
     if (resolution) {
       throw new Error('cannot mount after routes are resolved — assemble the app before listen()');
     }
-    // `app.use(prefix, fn)` — a FUNCTION target is a catch-all request handler
-    // under the prefix (the Express idiom for mounting a raw router/handler). It
-    // is a distinct declaration kind: it does not contribute routes to the
-    // matchRoute table (the matcher needs exact segment count and has no
-    // wildcard), it intercepts by URL prefix BEFORE matchRoute. This is the
-    // permanent home for third-party routers that own their own dynamic
-    // sub-paths (e.g. better-auth's `/api/auth/[...all]`) and generalizes the
-    // former `app.static` special-case — one prefix-intercept mechanism,
-    // declared by apps, not baked into serve.mjs.
+    // Function target: a prefix-intercept handler (Express `use` idiom for
+    // third-party routers owning sub-paths); never enters the route table.
     if (typeof target === 'function') {
       declarations.push({ kind: 'handler', prefix: normalizePrefix(path), fn: target                 });
       return surface;
@@ -258,10 +217,7 @@ function makeMountable({
     return surface;
   }
 
-  // Trim trailing slashes so the prefix-intercept matches with startsWith: the
-  // bare prefix ('/api/auth') and any path under it. The bare root '/' collapses
-  // to '/' so it matches everything, and `pathname.slice('/'.length)` still
-  // yields the tail.
+  // Trim trailing slashes so prefix-intercept matches via startsWith.
   function normalizePrefix(prefix        )         {
     return prefix.replace(/\/+$/, '') || '/';
   }
@@ -276,9 +232,7 @@ function makeMountable({
     _label: routerLabel,
   }                        ;
 
-  // The per-entity builder also exposes `r.resource()`: expand the five CRUD
-  // verbs for THIS entity at THIS base. The per-verb route gate comes from the
-  // entity's compiled `gate` (declared next to `grant`); there is no gate arg.
+  // Per-entity builder only: record the five CRUD verbs for this entity+base.
   if (entity) {
     surface.resource = () => {
       if (resolution) {
@@ -305,40 +259,43 @@ function makeMountable({
     };
   }
 
-  // Drain the ordered declarations into `routes`. Idempotent: the first call
-  // performs (and caches) resolution; later calls return the same promise. An
-  // entity's `routes` thunk may be async, so resolution is async throughout —
-  // the synchronous recording above is what keeps the public chain sync.
+  // Drain declarations into `routes`; idempotent (first call caches resolution).
   surface.resolveRoutes = ()                         => {
     if (resolution) return resolution;
-    // Re-entry while resolving is caught by the shared RESOLUTION_STACK inside
+    // Re-entry while resolving is caught by the per-chain frames inside
     // resolveMount (this surface is pushed below before its body runs).
-    const ancestors = RESOLUTION_STACK.getStore() ?? [];
+    const ancestors = currentFrames();
+    // Register before entering the run so the parent frame is the caller's
+    // top frame (the surface this resolution is nested under), never itself.
+    // (The memo guard above means this body registers exactly once.)
+    beginFrame(surface);
     // Keep the ancestor chain local to this asynchronous resolution.
-    resolution = RESOLUTION_STACK.run([...ancestors, surface], async () => {
-      for (const decl of declarations) {
-        if (decl.kind === 'imperative') {
-          routes.push(rebaseRoute(decl.route, base));
-        } else if (decl.kind === 'resource') {
-          for (const route of resolveResource(entity , joinPath(base, ''))) {
-            routes.push(route);
-          }
-        } else if (decl.kind === 'handler') {
-          // A function-target `use` does not add to the matchRoute table — it
-          // intercepts by prefix before the table is consulted. Collected in
-          // declaration order so the first matching prefix wins.
-          (surface._handlers ??= []).push({ prefix: decl.prefix, fn: decl.fn });
-        } else if (decl.kind === 'mount') {
-          for (const route of await resolveMount(decl.path, decl.target, entityOf)) {
-            const rebased = rebaseRoute(route, base);
-            // Stamp the entity auto-load onto every descendant route so a
-            // handler under `/:docId/shares` finds req.doc regardless of how
-            // deeply the child router nests.
-            routes.push(decl.autoLoad ? Object.freeze({ ...rebased, autoLoad: decl.autoLoad }) : rebased);
+    resolution = RESOLUTION_STACK.run([...ancestors, { target: surface, inv: surface }], async () => {
+      try {
+        for (const decl of declarations) {
+          if (decl.kind === 'imperative') {
+            routes.push(rebaseRoute(decl.route, base));
+          } else if (decl.kind === 'resource') {
+            for (const route of resolveResource(entity , joinPath(base, ''))) {
+              routes.push(route);
+            }
+          } else if (decl.kind === 'handler') {
+            // Prefix-intercept handler; does not enter the matchRoute table.
+            (surface._handlers ??= []).push({ prefix: decl.prefix, fn: decl.fn });
+          } else if (decl.kind === 'mount') {
+            for (const route of await resolveMount(decl.path, decl.target, entityOf)) {
+              const rebased = rebaseRoute(route, base);
+              // Stamp the entity auto-load onto every descendant route so a
+              // handler under `/:docId/shares` finds req.doc regardless of how
+              // deeply the child router nests.
+              routes.push(decl.autoLoad ? Object.freeze({ ...rebased, autoLoad: decl.autoLoad }) : rebased);
+            }
           }
         }
+        return routes;
+      } finally {
+        endFrame(surface);
       }
-      return routes;
     });
     return resolution;
   };
@@ -346,14 +303,58 @@ function makeMountable({
   return surface;
 }
 
-// Cycle detection for mount resolution. Resolution recurses (resolveRoutes →
-// resolveMount → child.resolveRoutes/buildEntityRoutes) and every mountable
-// caches its in-flight resolution promise — so a circular mount graph would
-// await its own never-settling promise forever, deadlocking listen() silently.
-// This stack holds the targets currently resolving; re-entering one turns the
-// deadlock into a loud, descriptive error at assembly time.
+// Cycle detection: resolution recurses and mountables cache in-flight
+// promises, so a circular mount graph would deadlock listen() silently.
+// Frames are per root chain (AsyncLocalStorage): concurrent roots never see
+// each other's frames, so a shared in-flight child is a legal diamond, not
+// a cycle. Memoized bodies run under their first-touch chain, so a cycle
+// spanning two roots needs the wait edges below: awaiting an in-flight
+// sibling must not close a loop back into the current chain.
 let routerSequence = 0; // diagnostic labels for bare routers in cycle errors
-const RESOLUTION_STACK = new AsyncLocalStorage                    ();
+
+
+
+
+
+
+const RESOLUTION_STACK = new AsyncLocalStorage                            ();
+
+// In-flight invocations by token (surface itself when memoized; fresh token
+// per entity/blueprint build). Ended as resolutions settle: no stale state.
+const IN_FLIGHT = new Map                                                                                  ();
+
+function currentFrames()                             {
+  return RESOLUTION_STACK.getStore() ?? [];
+}
+
+function topFrameInv()                {
+  const frames = currentFrames();
+  return frames.length > 0 ? frames[frames.length - 1].inv : null;
+}
+
+// Register under the current top frame; false if already registered.
+function beginFrame(inv        )          {
+  if (IN_FLIGHT.has(inv)) return false;
+  const parent = topFrameInv();
+  IN_FLIGHT.set(inv, { waitingOn: new Set(), children: new Set(), parent });
+  if (parent) IN_FLIGHT.get(parent)?.children.add(inv);
+  return true;
+}
+
+function endFrame(inv        )       {
+  const entry = IN_FLIGHT.get(inv);
+  if (!entry) return;
+  if (entry.parent) IN_FLIGHT.get(entry.parent)?.children.delete(inv);
+  IN_FLIGHT.delete(inv);
+}
+
+function linkWait(waiterInv               , targetInv        )       {
+  if (waiterInv) IN_FLIGHT.get(waiterInv)?.waitingOn.add(targetInv);
+}
+
+function unlinkWait(waiterInv               , targetInv        )       {
+  if (waiterInv) IN_FLIGHT.get(waiterInv)?.waitingOn.delete(targetInv);
+}
 
 function describeMountTarget(target         )         {
   const record = target                                                           ;
@@ -362,19 +363,54 @@ function describeMountTarget(target         )         {
   return 'router';
 }
 
-// Build the descriptive error for a detected mount cycle: the chain shows the
-// resolving targets from the outermost resolution down to the re-entered one.
+// Cycle error naming the resolving chain down to the re-entered target.
 function mountCycleError(target         , path        )        {
-  const chain = [...(RESOLUTION_STACK.getStore() ?? []), target].map(describeMountTarget).join(' → ');
+  const chain = [...currentFrames().map((frame) => frame.target), target].map(describeMountTarget).join(' → ');
   return new Error(
     `circular mount detected: ${chain} — '${describeMountTarget(target)}' at mount path '${path}' is still resolving`,
   );
 }
 
-// Throw unless `target` is free to resolve (not an ancestor still in flight).
+// Throw unless `target` is free in this root chain (not an ancestor in flight).
 function assertNotResolving(target         , path        )       {
-  if (target != null && typeof target === 'object' && (RESOLUTION_STACK.getStore() ?? []).includes(target)) {
+  if (target != null && typeof target === 'object' && currentFrames().some((frame) => frame.target === target)) {
     throw mountCycleError(target, path);
+  }
+}
+
+// Throw if awaiting `targetInv` closes a wait loop into the current chain
+// (cross-root cycles are invisible to either chain's frames alone).
+function assertWaitAcyclic(targetInv        , target         , path        )       {
+  const chainInvs = new Set(currentFrames().map((frame) => frame.inv));
+  const seen = new Set        ();
+  const pending           = [targetInv];
+  while (pending.length > 0) {
+    const inv = pending.pop()          ;
+    if (seen.has(inv)) continue;
+    seen.add(inv);
+    const entry = IN_FLIGHT.get(inv);
+    if (!entry) continue;
+    for (const next of entry.waitingOn) {
+      if (chainInvs.has(next)) throw mountCycleError(target, path);
+      pending.push(next);
+    }
+    for (const next of entry.children) {
+      if (chainInvs.has(next)) throw mountCycleError(target, path);
+      pending.push(next);
+    }
+  }
+}
+
+// Run `run` under a fresh frame for `target`, linked as the waiter's await.
+async function runFrame   (target         , waiterInv               , run                  )             {
+  const inv         = {};
+  beginFrame(inv);
+  linkWait(waiterInv, inv);
+  try {
+    return await RESOLUTION_STACK.run([...currentFrames(), { target, inv }], run);
+  } finally {
+    unlinkWait(waiterInv, inv);
+    endFrame(inv);
   }
 }
 
@@ -384,9 +420,10 @@ function assertNotResolving(target         , path        )       {
 // a compiled entity target is wired through a fresh per-entity builder so its
 // `routes:(r, Entity)=>...` thunk runs (awaited — it may be async).
 async function resolveMount(path        , target             , entityOf          )                         {
+  const waiterInv = topFrameInv();
   if (target && typeof (target                            ).resolveFor === 'function') {
     assertNotResolving(target, path);
-    return RESOLUTION_STACK.run([...(RESOLUTION_STACK.getStore() ?? []), target], async () => {
+    return runFrame(target, waiterInv, async () => {
       const resolved = await (target                       ).resolveFor(entityOf);
       return resolved.map((route) => rebaseRoute(route, path));
     });
@@ -395,21 +432,22 @@ async function resolveMount(path        , target             , entityOf         
     // The sub-router tracks itself inside its own resolveRoutes(); reaching it
     // while it is still resolving means the mount graph loops back through it.
     assertNotResolving(target, path);
-    await (target                      ).resolveRoutes();
+    assertWaitAcyclic(target, target, path);
+    linkWait(waiterInv, target);
+    try {
+      await (target                      ).resolveRoutes();
+    } finally {
+      unlinkWait(waiterInv, target);
+    }
     return (target                      ).routes.map((route) => rebaseRoute(route, path));
   }
-  // Compiled entity: its per-entity builder is created fresh per resolution, so
-  // identity is tracked on the entity object itself (stable across resolutions).
+  // Compiled entity: fresh builder per resolution; track identity on the entity.
   assertNotResolving(target, path);
-  return RESOLUTION_STACK.run([...(RESOLUTION_STACK.getStore() ?? []), target], () => buildEntityRoutes(entityOf(target), path, entityOf));
+  return runFrame(target, waiterInv, () => buildEntityRoutes(entityOf(target), path, entityOf));
 }
 
-// Expand the five CRUD verbs for `entity` at `base`. The per-verb route gate is
-// owned by the entity declaration (resolved once at compile time through
-// resolveRouteGate, unlisted verbs default to requireUser()). There is no
-// per-mount gate override — the route gate and the row grant are one
-// authorization story on the entity, not two places (AGENTS: prefer a singular
-// system). A path needing bespoke admission is a bespoke imperative route.
+// The five CRUD route records for `entity` at `base`; per-verb gates come
+// from the entity declaration (no per-mount override).
 function resolveResource(entity                , base        )                {
   const resolvedGate = entity.gate;
   const routes                = RESOURCE_VERBS.map(({ verb, method, suffix }) =>
@@ -436,11 +474,8 @@ function resolveResource(entity                , base        )                {
   return routes;
 }
 
-// Wire one compiled entity at `base` into its route records. The entity's
-// `routes:(r, Entity)=>...` thunk receives a per-entity builder (a mountable
-// surface that also carries `.resource()` bound to this entity+base). The thunk
-// may be async (it can dynamic-import a child module at wiring time); we await it.
-// An entity that omits `routes` is auto-CRUD'd via a default `r.resource()`.
+// Wire one entity at `base` through its routes thunk (awaited; may be async),
+// or the default `r.resource()` when the entity omits `routes`.
 async function buildEntityRoutes(entity                , base        , entityOf          )                         {
   const r = makeMountable({ entity, base, entityOf });
   if (typeof entity.routes === 'function') {

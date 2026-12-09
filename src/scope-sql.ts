@@ -957,12 +957,12 @@ interface ScopeEvalContext {
 
 // The unevaluable third value: not `false`, so `not` cannot flip it to true and
 // `and` cannot sweep it away. Only `=== true` at the top admits the row.
-const UNEVALUABLE: unique symbol = Symbol('scope.unevaluable');
-type ScopeTruth = true | false | typeof UNEVALUABLE;
+export const UNEVALUABLE: unique symbol = Symbol('scope.unevaluable');
+export type ScopeTruth = true | false | typeof UNEVALUABLE;
 
 // SQL NULL on either operand: `col = NULL`, `NULL = NULL`, and `NOT (col = NULL)`
 // are all NULL in SQLite — none of them satisfy a WHERE clause.
-const sqlNull = (value: unknown): boolean => value === null || value === undefined;
+export const sqlNull = (value: unknown): boolean => value === null || value === undefined;
 
 // The stored cell a predicate reads, distinguishing "the row omits this field"
 // from "the field is present and NULL". A row the SQL path returns always
@@ -982,7 +982,7 @@ function scopeCell(node: AstNode, ctx: ScopeEvalContext): unknown | typeof UNEVA
 // Everything else is strict — NULL never equals a value (not even NULL; a NULL
 // comparison is UNEVALUABLE upstream, never a boolean here) — and the coercion
 // is deliberately narrow (only finite numeric text), never JS's `==` semantics.
-function sqliteEqual(a: unknown, b: unknown): boolean {
+export function sqliteEqual(a: unknown, b: unknown): boolean {
   if (a === null || a === undefined || b === null || b === undefined) return false;
   if (a === b) return true;
   if (typeof a === 'number' && typeof b === 'string') {

@@ -276,11 +276,12 @@ test('editor copy then paste dispatches annotation.paste and converges to the fr
   let clientNonce;
   let bootstrapCursor;
   let releaseEcho;
+  let pasteActionNumber = 0;
   const echoHeld = new Promise((resolve) => { releaseEcho = resolve; });
   const session = createAnnotatedTextHttpSession({
     baseUrl: 'https://example.test/live-delivery',
     context: { entity: PasteDoc, field: PasteDoc.body, documentId: 'd1' },
-    historySession: 'tab-a', createActionId: () => 'paste-action-1',
+    historySession: 'tab-a', createActionId: () => `paste-action-${pasteActionNumber += 1}`,
     fetchImpl: async (url, options) => {
       if (options?.method === 'POST') {
         if (url.includes('/authoring/ack')) {
@@ -348,6 +349,31 @@ test('editor copy then paste dispatches annotation.paste and converges to the fr
     const selection = dom.window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
+  };
+
+  const waitFor = async (check, label) => {
+    for (let i = 0; i < 100; i += 1) {
+      if (check()) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.fail(`timed out waiting for ${label}`);
+  };
+
+  const operatedCount = () => db.prepare("SELECT count(*) AS n FROM _Log WHERE eventType = 'PasteEditorDoc.body.operated'").get().n;
+
+  const settleLatest = async () => {
+    const latestEvents = db.prepare("SELECT * FROM _Log WHERE eventType = 'PasteEditorDoc.body.operated' ORDER BY seq").all();
+    const latestEvent = latestEvents[latestEvents.length - 1];
+    const foldDocumentNow = {
+      entity: PasteDoc, fieldName: 'body', descriptor: PasteDoc.fields.body,
+      documentId: 'd1', clientNonce,
+    };
+    const latestEnvelope = await tryBuildAnnotatedTextFoldEnvelopes(
+      { event: { ...latestEvent, data: JSON.parse(latestEvent.eventData) }, scope: 'Project:p1', principal: { id: 'u1' }, db, document: foldDocumentNow },
+      { db, document: foldDocumentNow },
+    );
+    sources[0].onmessage({ data: JSON.stringify(latestEnvelope) });
+    releaseEcho();
   };
 
   // Copy the annotated run: the editor captures the one covering annotation
@@ -428,5 +454,72 @@ test('editor copy then paste dispatches annotation.paste and converges to the fr
   assert.deepEqual(resolveRangeOffsets(pastedRange, session.family), { annotationId: pasted.id, start: 0, end: 5 });
   const marked = [...element.querySelectorAll('[data-annotation-families~="note"]')].map((node) => node.textContent).sort();
   assert.deepEqual(marked, ['world', 'world']);
+
+  // Cross-app stale-capture case (adversarial review P2 on #367): copy the
+  // annotated run (the binding captures it), then paste a READABLE plain
+  // "world" whose dataTransfer carries no custom payload — the clipboard was
+  // overwritten outside this binding, so the current clipboard is
+  // authoritative and the stale capture must not annotate the paste.
+  const annotationsBeforePlain = structuredClone(session.document.annotations);
+  selectOffsets(0, 5);
+  const recopyEvent = new dom.window.Event('copy', { bubbles: true, cancelable: true });
+  Object.defineProperty(recopyEvent, 'clipboardData', { value: clipboard });
+  element.dispatchEvent(recopyEvent);
+  assert.deepEqual(
+    JSON.parse(clipboard.data['application/x-workbench-annotated-text-annotation']),
+    { text: 'world', annotation: { family: 'note', fields: { label: 'important' } } },
+  );
+  selectOffsets(16, 16);
+  const plainPasteEvent = new dom.window.InputEvent('beforeinput', {
+    bubbles: true, cancelable: true, inputType: 'insertFromPaste', data: null,
+  });
+  Object.defineProperty(plainPasteEvent, 'dataTransfer', {
+    value: {
+      types: ['text/plain'],
+      getData: (type) => (type === 'text/plain' ? 'world' : ''),
+    },
+  });
+  const plainEventsBefore = operatedCount();
+  element.dispatchEvent(plainPasteEvent);
+  await waitFor(() => dispatched.length >= 2, 'plain paste dispatch');
+  assert.equal(findPasteEdit(dispatched[1]), null, 'readable plain paste never dispatches annotation.paste from the stale capture');
+  await waitFor(() => operatedCount() > plainEventsBefore, 'plain paste commit');
+  await settleLatest();
+  await waitFor(() => session.document.text === 'worldhello worldworld', 'plain paste convergence');
+  assert.deepEqual(session.document.annotations, annotationsBeforePlain, 'plain paste creates no annotation');
+  await waitFor(() => element.getAttribute('aria-busy') === 'false', 'editor idle after plain paste');
+
+  // Fallback case: the paste carries no readable dataTransfer at all
+  // (jsdom-style absent transfer, text rides on event.data), so the
+  // in-binding copy capture still applies and annotates the paste.
+  selectOffsets(0, 5);
+  const fallbackCopyEvent = new dom.window.Event('copy', { bubbles: true, cancelable: true });
+  Object.defineProperty(fallbackCopyEvent, 'clipboardData', { value: clipboard });
+  element.dispatchEvent(fallbackCopyEvent);
+  const annotationIdsBeforeFallback = new Set(session.document.annotations.map((candidate) => candidate.id));
+  selectOffsets(21, 21);
+  const fallbackPasteEvent = new dom.window.InputEvent('beforeinput', {
+    bubbles: true, cancelable: true, inputType: 'insertFromPaste', data: 'world',
+  });
+  Object.defineProperty(fallbackPasteEvent, 'dataTransfer', { value: null });
+  const fallbackEventsBefore = operatedCount();
+  element.dispatchEvent(fallbackPasteEvent);
+  await waitFor(() => dispatched.length >= 3, 'fallback paste dispatch');
+  const fallbackEdit = findPasteEdit(dispatched[2]);
+  assert.ok(fallbackEdit, 'unreadable-transfer paste still dispatches annotation.paste from the capture');
+  assert.equal(fallbackEdit.text, 'world');
+  assert.equal(fallbackEdit.at.offset, 21);
+  assert.deepEqual(fallbackEdit.annotation, { family: 'note', fields: { label: 'important' } });
+  assert.equal('id' in fallbackEdit.annotation, false, 'capture never carries the source annotation id');
+  await waitFor(() => operatedCount() > fallbackEventsBefore, 'fallback paste commit');
+  await settleLatest();
+  await waitFor(() => session.document.text === 'worldhello worldworldworld' && session.document.annotations.length === 3, 'fallback paste convergence');
+  const fallbackPasted = session.document.annotations.find((candidate) => !annotationIdsBeforeFallback.has(candidate.id));
+  assert.ok(fallbackPasted, 'fallback paste landed a fresh annotation');
+  assert.deepEqual(fallbackPasted.fields, { label: 'important' });
+  const fallbackRange = session.document.ranges.find((range) => range.annotationId === fallbackPasted.id);
+  assert.deepEqual(resolveRangeOffsets(fallbackRange, session.family), { annotationId: fallbackPasted.id, start: 21, end: 26 });
+  const markedAfterFallback = [...element.querySelectorAll('[data-annotation-families~="note"]')].map((node) => node.textContent).sort();
+  assert.deepEqual(markedAfterFallback, ['world', 'world', 'world']);
   assert.deepEqual(errors, []);
 });

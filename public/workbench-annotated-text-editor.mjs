@@ -1134,16 +1134,17 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
   }
 
   // The annotation a paste carries: the custom clipboard payload when it
-  // matches the pasted plain text exactly, else this binding's copy capture
-  // on the same exact-text match. The server re-validates family and fields.
+  // matches the pasted plain text exactly. A readable transfer with no
+  // matching payload is authoritative plain text, never the stale capture.
   function pasteAnnotationFor(event, text) {
     try {
-      const parsed = JSON.parse(event.dataTransfer?.getData?.(ANNOTATION_CLIPBOARD_TYPE) ?? '');
+      const parsed = JSON.parse(event.dataTransfer?.getData?.(ANNOTATION_CLIPBOARD_TYPE) || 'null');
       const annotation = parsed?.annotation;
       if (parsed?.text === text && typeof annotation?.family === 'string' && annotation.family
         && (annotation.fields === undefined || (annotation.fields && typeof annotation.fields === 'object' && !Array.isArray(annotation.fields)))) {
         return { family: annotation.family, ...(annotation.fields ? { fields: annotation.fields } : {}) };
       }
+      if (typeof event.dataTransfer?.getData === 'function' && Array.isArray(event.dataTransfer?.types) && event.dataTransfer.types.length > 0) return null;
     } catch { /* fall through to the in-binding capture */ }
     return clipboardAnnotation?.text === text ? clipboardAnnotation.annotation : null;
   }

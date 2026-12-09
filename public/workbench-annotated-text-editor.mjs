@@ -15,18 +15,12 @@ import {
   wireToDisplayPosition,
 } from './workbench-annotated-text-redaction-coords.mjs';
 import { applyOffsetTextEdit } from './workbench-annotated-text-continuous.mjs';
+import { BLOCK_ID, pointInSpan, rootSpan, textWalker, wireDocumentOf } from './workbench-annotated-text-editor-dom.mjs';
 import { tryResolveRangesOffsets, shiftOffsetRangesOverEdit } from './workbench-annotated-text-snapshot.mjs';
 
 // The coordinate aggregator re-exports these from the editor, so the editor
 // keeps the bindings while the single implementation lives in the leaf module.
 export { changedRange, scalarEnd, scalarStart };
-
-// The blockless document renders as ONE contentEditable root span. The root
-// holds interval marker spans (annotation runs) and redaction placeholders
-// plus plain text nodes, so a selection point maps to the display offset by
-// walking the root's text in document order rather than assuming one direct
-// text child.
-const BLOCK_ID = 'b';
 
 // Project a caret offset through the single edit between `before` and `after`.
 // Offsets before the edit are unchanged, offsets after it shift by the length
@@ -40,70 +34,6 @@ function projectCaretOffset(offset, before, after) {
   if (offset <= edit.from) return offset;
   if (offset >= edit.to) return offset + delta;
   return edit.from;
-}
-
-// NodeFilter.SHOW_TEXT is 4 per spec; jsdom does not expose a global
-// NodeFilter, so use the numeric constant to walk text nodes in any host.
-const SHOW_TEXT = 4;
-
-function textWalker(root) {
-  return root.ownerDocument.createTreeWalker(root, SHOW_TEXT);
-}
-
-function textLengthBefore(span, target) {
-  let total = 0;
-  const walker = textWalker(span);
-  while (walker.nextNode()) {
-    const current = walker.currentNode;
-    if (current === target) return total;
-    if (target.contains(current)) break;
-    total += current.data.length;
-  }
-  return total;
-}
-
-function pointInSpan(span, node, offset) {
-  if (node === span) {
-    if (offset === 0) return 0;
-    if (offset === span.childNodes.length) return (span.textContent ?? '').length;
-    return null;
-  }
-  if (!span.contains(node)) return null;
-  if (node.nodeType === 3) {
-    if (offset < 0 || offset > node.data.length) return null;
-    return textLengthBefore(span, node) + offset;
-  }
-  if (offset < 0 || offset > node.childNodes.length) return null;
-  let local = textLengthBefore(span, node);
-  for (let index = 0; index < offset; index += 1) local += (node.childNodes[index]?.textContent ?? '').length;
-  return local;
-}
-
-function rootSpan(element) {
-  return [...element.children].find((child) => child.dataset.blockId === BLOCK_ID) ?? null;
-}
-
-/**
- * Reconstruct the wire document (text + zero-width markers) from the rendered
- * DOM. Real text nodes concatenate; `[data-restricted]` placeholder spans
- * record a zero-width marker at their wire position. The editor's optimistic
- * drafts are built on the wire text, so placeholder columns never enter the
- * draft, and a placeholder shifts with adjacent typing instead of swallowing
- * the caret. Annotation marker spans wrap real text and contribute normally.
- */
-function wireDocumentOf(span) {
-  let wire = '';
-  const redactions = [];
-  const walker = textWalker(span);
-  while (walker.nextNode()) {
-    const node = walker.currentNode;
-    if (node.parentElement?.hasAttribute('data-restricted')) {
-      redactions.push({ start: wire.length, end: wire.length, placeholder: node.data });
-      continue;
-    }
-    wire += node.data;
-  }
-  return { text: wire, redactions };
 }
 
 // A failed result normally carries a known envelope (`failure` for a rejected
@@ -144,6 +74,8 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
   let submitting = false;
   let blockedComposition = false;
   let historyInputHandled = false;
+  const ANNOTATION_CLIPBOARD_TYPE = 'application/x-workbench-annotated-text-annotation';
+  let clipboardAnnotation = null;
 
   // Recipient-projected caret presence (issue #9). The surface is OPTIONAL and
   // binds only when the host passes a `caretLayer` element AND the session
@@ -1175,6 +1107,47 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
     return null;
   }
 
+  // Copy/cut capture (#176): remember the ONE annotation wholly covering the
+  // copied selection (family + a JSON clone of its fields; never its id or
+  // protected edges) beside the browser's plain-text clipboard write, and
+  // mirror it into a custom clipboard type for pastes into other editor
+  // bindings. A pending draft, a plain/multi-annotation/partial selection,
+  // or unresolvable ranges capture nothing and paste as plain text.
+  function captureAnnotationClipboard(event) {
+    clipboardAnnotation = null;
+    if (closed || queued || submitted || composing) return;
+    const selected = getSelection();
+    if (!selected || selected.from.offset === selected.to.offset) return;
+    const document = currentDocument();
+    const ranges = document ? tryResolveRangesOffsets(document.ranges, session.family ?? null) : null;
+    const covering = ranges?.filter((range) => range.end > range.start && range.end > selected.from.offset && range.start < selected.to.offset) ?? [];
+    if (covering.length !== 1 || covering[0].start > selected.from.offset || covering[0].end < selected.to.offset) return;
+    const annotation = (document.annotations ?? []).find((candidate) => candidate.id === covering[0].annotationId);
+    if (!annotation || typeof annotation.family !== 'string' || !annotation.family) return;
+    let fields;
+    try { fields = JSON.parse(JSON.stringify(annotation.fields ?? {})); } catch { return; }
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return;
+    const text = document.text.slice(selected.from.offset, selected.to.offset);
+    if (!text) return;
+    clipboardAnnotation = { text, annotation: { family: annotation.family, fields } };
+    try { event.clipboardData?.setData?.(ANNOTATION_CLIPBOARD_TYPE, JSON.stringify(clipboardAnnotation)); } catch { /* in-binding capture still applies */ }
+  }
+
+  // The annotation a paste carries: the custom clipboard payload when it
+  // matches the pasted plain text exactly, else this binding's copy capture
+  // on the same exact-text match. The server re-validates family and fields.
+  function pasteAnnotationFor(event, text) {
+    try {
+      const parsed = JSON.parse(event.dataTransfer?.getData?.(ANNOTATION_CLIPBOARD_TYPE) ?? '');
+      const annotation = parsed?.annotation;
+      if (parsed?.text === text && typeof annotation?.family === 'string' && annotation.family
+        && (annotation.fields === undefined || (annotation.fields && typeof annotation.fields === 'object' && !Array.isArray(annotation.fields)))) {
+        return { family: annotation.family, ...(annotation.fields ? { fields: annotation.fields } : {}) };
+      }
+    } catch { /* fall through to the in-binding capture */ }
+    return clipboardAnnotation?.text === text ? clipboardAnnotation.annotation : null;
+  }
+
   function beforeInput(event) {
     if (closed || rendering) return;
     if (event.isComposing || event.inputType === 'insertCompositionText') return;
@@ -1205,6 +1178,28 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
         // text attaches to that neighbor instead of defaulting to the marker's
         // 'right' edge (the placeholder must never swallow the caret).
         const affinity = selected.from.offset === selected.to.offset ? (selected.from.affinity ?? 'right') : 'right';
+        // An annotation-bearing paste is its own semantic operation (#176):
+        // route it through session.paste (the same authoring queue as every
+        // other edit) instead of the buffered replace path, which would drop
+        // the annotation sidecar. Only a collapsed caret with no pending
+        // draft names the at-position the wire contract expects.
+        if (event.inputType === 'insertFromPaste' && !queued && !submitted && !submitting && !composing
+          && typeof session.paste === 'function' && selected.from.offset === selected.to.offset) {
+          const annotation = pasteAnnotationFor(event, text);
+          if (annotation) {
+            const at = selected.from;
+            let pending;
+            try {
+              pending = session.paste({ at, text, annotation });
+            } catch {
+              bufferEdit(selected.from.offset, selected.to.offset, text, affinity);
+              return;
+            }
+            setCaret(at.offset + text.length, at.affinity);
+            void report(pending).then((result) => { if (!result?.ok) render(); });
+            return;
+          }
+        }
         bufferEdit(selected.from.offset, selected.to.offset, text, affinity);
       }
       return;
@@ -1344,6 +1339,8 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
   element.setAttribute('contenteditable', 'plaintext-only');
   element.setAttribute('aria-busy', 'false');
   element.addEventListener('beforeinput', beforeInput);
+  element.addEventListener('copy', captureAnnotationClipboard);
+  element.addEventListener('cut', captureAnnotationClipboard);
   element.addEventListener('compositionstart', compositionStart);
   element.addEventListener('compositionend', compositionEnd);
   element.addEventListener('keydown', keyDown);
@@ -1394,6 +1391,8 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
         element.ownerDocument.defaultView?.removeEventListener('resize', repositionCaretBars);
       }
       element.removeEventListener('beforeinput', beforeInput);
+      element.removeEventListener('copy', captureAnnotationClipboard);
+      element.removeEventListener('cut', captureAnnotationClipboard);
       element.removeEventListener('compositionstart', compositionStart);
       element.removeEventListener('compositionend', compositionEnd);
       element.removeEventListener('keydown', keyDown);

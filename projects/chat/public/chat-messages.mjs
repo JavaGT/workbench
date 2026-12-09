@@ -1,8 +1,9 @@
-// chat-messages.mjs — send + scroll decisions for the chat page, kept out of
-// index.html so they can be tested without a browser or a running server.
-// The page supplies the transport (fetch POST) and the DOM elements; this
-// module owns what happens to the draft when the transport answers and
-// whether a poll render may move the reader's scroll position.
+// chat-messages.mjs — send, scroll, and chat-list decisions for the chat
+// page, kept out of index.html so they can be tested without a browser or a
+// running server. The page supplies the transport (fetch POST) and the DOM
+// elements; this module owns what happens to the draft when the transport
+// answers, whether a poll render may move the reader's scroll position, and
+// how chat-list rows are built and marked active.
 
 /**
  * Attempt one message send through `postMessage(chatId, body)`, which resolves
@@ -85,4 +86,70 @@ export function shouldStickToBottom({ appended, wasNearBottom }) {
 /** Stick `box` to its bottom iff `shouldStickToBottom` allows it. */
 export function stickToBottomOnAppend(box, { appended, wasNearBottom }) {
   if (shouldStickToBottom({ appended, wasNearBottom })) box.scrollTop = box.scrollHeight;
+}
+
+// --- chat list rows (issue #244) ---
+
+/** Paint one row's active state: highlight class plus `aria-current`. */
+function paintActiveChatRow(row, isActive) {
+  row.classList.toggle('active', isActive);
+  if (isActive) row.setAttribute('aria-current', 'page');
+  else row.removeAttribute('aria-current');
+}
+
+/**
+ * Mark the row for `activeId` in `list` as the open chat — highlight plus
+ * `aria-current="page"` — and clear every other row. Ids compare as strings
+ * because they round-trip through `dataset`. A nullish `activeId` (nothing
+ * open yet) clears all rows.
+ *
+ * This is the in-place refresh `openChat` runs after a list rebuild: the
+ * previous hand-rolled toggle cleared every highlight and restored none, so
+ * at rest no chat looked open.
+ */
+export function setActiveChat(list, activeId) {
+  for (const row of list.children) {
+    if (!row.classList?.contains('chat')) continue;
+    paintActiveChatRow(row, activeId != null && row.dataset.chatId === String(activeId));
+  }
+}
+
+/**
+ * Build one chat-list row as a real <button>: native focusability and
+ * Enter/Space activation come from the element, so no tabindex or key
+ * handler is needed. Page CSS resets the button chrome (border, background,
+ * font) so the row looks exactly like the old clickable div. Text goes in
+ * through text nodes, never innerHTML, so titles/owners cannot inject markup.
+ */
+function buildChatRow(doc, chat, activeId, onOpen) {
+  const row = doc.createElement('button');
+  row.type = 'button';
+  row.className = 'chat';
+  row.dataset.chatId = chat.id;
+  row.appendChild(doc.createTextNode(chat.title));
+  row.appendChild(doc.createElement('br'));
+  const owner = doc.createElement('small');
+  owner.textContent = `owner @${chat.owner}`;
+  row.appendChild(owner);
+  paintActiveChatRow(row, activeId != null && String(chat.id) === String(activeId));
+  row.addEventListener('click', () => onOpen(chat.id));
+  return row;
+}
+
+/**
+ * Rebuild `list` with one button row per chat in `rows`, marking `activeId`
+ * (if any) as the open chat. Activating a row calls `onOpen(chat.id)`. An
+ * empty list shows the "no chats yet" placeholder.
+ */
+export function renderChatList({ list, rows, activeId, onOpen }) {
+  const doc = list.ownerDocument;
+  list.replaceChildren();
+  if (!rows.length) {
+    const empty = doc.createElement('p');
+    empty.style.color = 'var(--muted)';
+    empty.textContent = 'no chats yet';
+    list.appendChild(empty);
+    return;
+  }
+  for (const chat of rows) list.appendChild(buildChatRow(doc, chat, activeId, onOpen));
 }

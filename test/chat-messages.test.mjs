@@ -1,9 +1,12 @@
 // chat-messages.test.mjs — regression tests for projects/chat page behavior
 // (issue #258): a failed send must keep the draft and show an error, and a
-// poll must not yank a scrolled-up reader to the bottom. The page logic under
-// test lives in projects/chat/public/chat-messages.mjs, which index.html
-// imports; these tests drive that module directly (jsdom for the composer
-// elements, plain objects for scroll metrics) — no server, no browser.
+// poll must not yank a scrolled-up reader to the bottom. Also issue #244:
+// chat rows are keyboard-operable buttons, the open chat keeps its highlight
+// and aria-current, the "+" button has an accessible name, and the page's
+// text/border colors meet contrast thresholds. The page logic under test
+// lives in projects/chat/public/chat-messages.mjs, which index.html imports;
+// these tests drive that module directly (jsdom for the composer and chat
+// list elements, plain objects for scroll metrics) — no server, no browser.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -12,7 +15,8 @@ import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 
 import {
-  isNearBottom, markSeen, sendMessage, shouldStickToBottom, stickToBottomOnAppend, submitDraft,
+  isNearBottom, markSeen, renderChatList, sendMessage, setActiveChat, shouldStickToBottom,
+  stickToBottomOnAppend, submitDraft,
 } from '../projects/chat/public/chat-messages.mjs';
 
 const PAGE = new URL('../projects/chat/public/index.html', import.meta.url);
@@ -186,4 +190,123 @@ test('chat page wires the tested scroll path', () => {
   assert.match(html, /stickToBottomOnAppend\(box/, 'poll scroll must go through the stick guard');
   assert.match(html, /chatId !== currentChatId/, 'seen set resets only on chat switch');
   assert.doesNotMatch(html, /if \(appended\) box\.scrollTop = box\.scrollHeight;/, 'no unconditional scroll-to-bottom');
+});
+
+// --- chat list accessibility (issue #244) ---
+
+function pageDocument() {
+  const html = readFileSync(PAGE, 'utf-8');
+  const dom = new JSDOM(html);
+  return dom.window.document;
+}
+
+function chatList() {
+  const dom = new JSDOM('<div id="chatlist"></div>');
+  return dom.window.document.getElementById('chatlist');
+}
+
+const CHATS = [
+  { id: 'c1', title: 'Alpha', owner: 'amy' },
+  { id: 'c2', title: 'Beta', owner: 'bo' },
+];
+
+test('chat rows are real buttons a keyboard can reach and activate', () => {
+  const list = chatList();
+  const opened = [];
+  renderChatList({ list, rows: CHATS, activeId: null, onOpen: (id) => opened.push(id) });
+  const rows = [...list.querySelectorAll('.chat')];
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.equal(row.tagName, 'BUTTON', 'row must be a real <button>, not a clickable div');
+    assert.equal(row.type, 'button');
+    assert.equal(row.tabIndex, 0, 'row must be in the keyboard tab order');
+  }
+  assert.match(rows[0].textContent, /Alpha/);
+  assert.match(rows[0].textContent, /owner @amy/);
+  rows[1].click();
+  assert.deepEqual(opened, ['c2'], 'activating the row (click, Enter, or Space) opens that chat');
+});
+
+test('active chat row keeps its highlight and aria-current across re-renders', () => {
+  const list = chatList();
+  const onOpen = () => {};
+  const state = () => [...list.querySelectorAll('.chat')]
+    .map((el) => [el.dataset.chatId, el.classList.contains('active'), el.getAttribute('aria-current')]);
+
+  renderChatList({ list, rows: CHATS, activeId: 'c2', onOpen });
+  assert.deepEqual(state(), [['c1', false, null], ['c2', true, 'page']]);
+
+  // loadChats re-renders the list on every refresh; the highlight must survive.
+  renderChatList({ list, rows: CHATS, activeId: 'c2', onOpen });
+  assert.deepEqual(state(), [['c1', false, null], ['c2', true, 'page']], 'highlight survives a list refresh');
+
+  // openChat re-marks the open chat in place. Regression: the old toggle
+  // cleared every highlight, so no row stayed marked at rest.
+  setActiveChat(list, 'c1');
+  assert.deepEqual(state(), [['c1', true, 'page'], ['c2', false, null]]);
+  setActiveChat(list, 'c2');
+  assert.deepEqual(state(), [['c1', false, null], ['c2', true, 'page']]);
+});
+
+test('create "+" button has an accessible name', () => {
+  const create = pageDocument().getElementById('create');
+  assert.equal(create.getAttribute('aria-label'), 'New chat');
+});
+
+test('chat page pins a light color scheme over its all-light palette', () => {
+  const css = pageDocument().querySelector('style').textContent;
+  assert.match(css, /color-scheme:\s*light\s*;/, 'page must declare color-scheme: light only');
+  assert.doesNotMatch(css, /color-scheme:[^;]*dark/, 'no dark scheme over an all-light palette');
+});
+
+function luminance(hex) {
+  const full = hex.length === 4 ? `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}` : hex;
+  const channels = [1, 3, 5].map((i) => parseInt(full.slice(i, i + 2), 16) / 255);
+  const linear = channels.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+function contrastRatio(a, b) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function cssToken(css, name) {
+  const match = css.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{3,8})`));
+  assert.ok(match, `page CSS must define ${name}`);
+  return match[1];
+}
+
+test('chat page text and input-border colors meet contrast thresholds', () => {
+  const css = pageDocument().querySelector('style').textContent;
+  const muted = cssToken(css, '--muted');
+  const border = cssToken(css, '--border');
+  const panel = cssToken(css, '--panel');
+  const bg = cssToken(css, '--bg');
+  const activeBg = css.match(/#chats \.chat\.active \{\s*background:\s*(#[0-9a-fA-F]{3,8})/)[1];
+
+  for (const background of [panel, bg, activeBg]) {
+    const ratio = contrastRatio(muted, background);
+    assert.ok(ratio >= 4.5, `--muted ${muted} on ${background} is ${ratio.toFixed(2)}:1, must be >= 4.5:1`);
+  }
+  const borderRatio = contrastRatio(border, panel);
+  assert.ok(borderRatio >= 3, `--border ${border} on ${panel} is ${borderRatio.toFixed(2)}:1, must be >= 3:1`);
+
+  // Controls must use the passing border token, not the decorative hairline.
+  for (const rule of ['#newchat input', 'button', '#send input', '#login', '#login input']) {
+    const body = css.match(new RegExp(`${rule.replaceAll(' ', '\\s+')} \\{([^}]*)\\}`))?.[1] ?? '';
+    assert.match(body, /border:[^;]*var\(--border\)/, `${rule} must border with var(--border)`);
+  }
+  assert.doesNotMatch(css, /#(?:999|777)(?:[^0-9a-fA-F]|$)/i, 'no sub-threshold #999/#777 text colors remain');
+});
+
+test('chat page renders rows and re-marks the open chat through the tested module', () => {
+  const html = readFileSync(PAGE, 'utf-8');
+  assert.match(html, /renderChatList\(\{/, 'page must render the chat list through the tested module');
+  assert.match(html, /setActiveChat\(\$\('chatlist'\), chatId\)/, 'openChat must re-mark the open row in place');
+  assert.doesNotMatch(
+    html,
+    /toggle\('active', el\.onclick && false\)/,
+    'regression: openChat must not clear every highlight',
+  );
 });

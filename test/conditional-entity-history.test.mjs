@@ -383,3 +383,34 @@ test('conditional generated create records projected defaults for omitted option
   const fact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'optional-create'").get().fact);
   assert.equal(fact.after.body, null);
 });
+
+test('mutating conditional-create root grant cannot rewrite the private preimage or block removal', async (t) => {
+  // Regression (#335 follow-up): the root row carried into cascade enumeration
+  // was the same object admission exposed to user `.can` code, so a mutating
+  // grant poisoned `privateFact.before` and the removal spuriously conflicted.
+  const db = new DatabaseSync(':memory:');
+  const Parent = entity('MutatingConditionalCascadeParent', {
+    body: text(), grant: () => grant(read, write, subscribe), history: { create: 'conditional' },
+  });
+  const Child = entity('MutatingConditionalCascadeChild', {
+    parentId: ref(Parent, { onRemove: 'cascade', physical: true }),
+    body: text(), grant: () => grant(read, write, subscribe), history: { create: 'conditional' },
+  });
+  const app = workbench({ db, entities: [Parent, Child] });
+  t.after(async () => { await app.shutdown(); db.close(); });
+  await app.start();
+  await app.dispatch({ actionId: 'mutating-conditional-parent-create', type: 'MutatingConditionalCascadeParent.create', payload: { id: 'parent', body: 'parent' }, principal: user });
+  db.prepare('INSERT INTO MutatingConditionalCascadeChild (id, parentId, body) VALUES (?, ?, ?)').run('child', 'parent', 'child');
+  const parentBefore = { ...db.prepare('SELECT * FROM MutatingConditionalCascadeParent WHERE id = ?').get('parent') };
+  app.entities.get('MutatingConditionalCascadeParent').grant = () => [scope(() => everyone()).can(({ entity: row }) => {
+    row.body = 'mutated-body';
+    return grant(read, write, subscribe);
+  })];
+  const result = await app.dispatch({ actionId: 'mutating-conditional-parent-remove', type: 'MutatingConditionalCascadeParent.remove', payload: { id: 'parent' }, principal: user });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.events.map((event) => event.type), ['MutatingConditionalCascadeChild.removed', 'MutatingConditionalCascadeParent.removed']);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM MutatingConditionalCascadeParent').get().count, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM MutatingConditionalCascadeChild').get().count, 0);
+  const fact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'mutating-conditional-parent-remove'").get().fact);
+  assert.deepEqual(fact.before, parentBefore);
+});

@@ -3,6 +3,7 @@ import { rawRow } from './query.ts';
 
 export const CASCADE_PREAUTHORIZED: unique symbol = Symbol('workbench.cascade-preauthorized');
 export const CASCADE_DESCENDANT: unique symbol = Symbol('workbench.cascade-descendant');
+export const CASCADE_PREIMAGE: unique symbol = Symbol('workbench.cascade-preimage');
 
 interface FieldDescriptor {
   kind?: string;
@@ -35,6 +36,7 @@ interface ChildRef {
 interface CascadeEntry {
   entity: EntityRecord;
   id: string;
+  row: Record<string, unknown>;
 }
 
 function targetName(descriptor: FieldDescriptor | undefined): string | undefined {
@@ -71,27 +73,31 @@ export function installRemovalCascades(entities: Map<string, EntityRecord>): Map
     if ((children.get(root.name) ?? []).length === 0) continue;
     // Declaration resolution happens after binding, so only actual cascade
     // roots join the transaction required to authorize and enumerate children.
-    async function enumerate(id: string, db: DbHandle, authorize: unknown, includeRoot: boolean): Promise<CascadeEntry[]> {
+    async function enumerate(id: string, db: DbHandle, authorize: unknown, includeRoot: boolean, rootRow?: Record<string, unknown>): Promise<CascadeEntry[]> {
       const result: CascadeEntry[] = [];
-      async function visit(entity: EntityRecord, rowId: string): Promise<void> {
-        const row = rawRow(db, entity.name, rowId);
-        if (!row) throw Object.assign(new Error(`${entity.name} '${rowId}' not found`), { status: 404 });
+      async function visit(entity: EntityRecord, row: Record<string, unknown>): Promise<void> {
+        const rowId = row.id as string;
+        // Snapshot the pristine row before grant code runs: mayRow exposes
+        // `row` itself to user `.can` bodies, so anything they write there is
+        // discarded with it. The pushed preimage, event id, and child
+        // enumeration all read the snapshot/rowId captured here.
+        const snapshot = { ...row };
         if (authorize && !(await mayRow(entity, 'remove', row, authorize))) {
           throw Object.assign(new Error('forbidden'), { status: 403 });
         }
         for (const { entity: child, fieldName } of children.get(entity.name) ?? []) {
-          const rows = db.prepare(`SELECT id FROM ${child.name} WHERE ${fieldName} = ? ORDER BY id ASC`).all(rowId);
-          for (const childRow of rows) await visit(child, childRow.id as string);
+          const rows = db.prepare(`SELECT * FROM ${child.name} WHERE ${fieldName} = ? ORDER BY id ASC`).all(rowId);
+          for (const childRow of rows) await visit(child, childRow);
         }
-        if (includeRoot || entity !== root || rowId !== id) result.push({ entity, id: rowId });
+        if (includeRoot || entity !== root || rowId !== id) result.push({ entity, id: rowId, row: snapshot });
       }
-      await visit(root, id);
+      const initialRow = rootRow ?? rawRow(db, root.name, id);
+      if (!initialRow) throw Object.assign(new Error(`${root.name} '${id}' not found`), { status: 404 });
+      await visit(root, initialRow);
       return result;
     }
-    Object.defineProperty(root, 'removalCascade', { value: async (id: string, principal: unknown, db: DbHandle): Promise<CascadeEntry[]> => {
-      const descendants = await enumerate(id, db, principal, false);
-      const row = rawRow(db, root.name, id);
-      return [...descendants, { entity: root, id: (row as { id: string }).id }];
+    Object.defineProperty(root, 'removalCascade', { value: async (id: string, principal: unknown, db: DbHandle, rootRow?: Record<string, unknown>): Promise<CascadeEntry[]> => {
+      return enumerate(id, db, principal, true, rootRow);
     } });
     Object.defineProperty(root, 'removalCascadeDescendants', { value: (id: string, db: DbHandle) => enumerate(id, db, null, false) });
     Object.defineProperty(root.crudHandlers[`${root.name}.remove`], 'inTransaction', { value: true });

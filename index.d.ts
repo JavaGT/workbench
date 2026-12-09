@@ -2080,6 +2080,7 @@ export interface AppLiveDeliveryOptions {
    *  access fails closed without one. */
   principalSnapshotAuthorize?: PrincipalSnapshotAuthorize | null;
   maxCatchupEvents?: number;
+  maxCatchupBytes?: number;
 }
 
 /** Transport-neutral delivery operations for focused hosts and tests. */

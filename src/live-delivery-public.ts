@@ -11,7 +11,7 @@ import { projectAnnotatedTextSnapshot } from './annotated-text-snapshot.ts';
 import { authoringRedactionsForRecipient } from './annotated-text-recipient-projection.ts';
 import { tryParseScopeKey } from './scope-handle.ts';
 import type { ScopeHandle } from './scope-handle.ts';
-import { readSeq } from './committed-log.ts';
+import { readSeq, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES } from './committed-log.ts';
 import { invalidationRecovery } from './invalidation-ledger.ts';
 import { readSnapshotTxn } from './driver.ts';
 import { compileSnapshots, captureSnapshot, authorizeSnapshot, projectSnapshot } from './snapshot-projection.ts';
@@ -193,6 +193,8 @@ export interface OwnedLiveDeliveryOptions {
   schema?: unknown;
   log?: FrameworkLog | null;
   maxCatchupEvents?: number;
+  // Stored-bytes arm (#332, byte-accurate SUM(LENGTH(CAST(eventData AS BLOB))), default 8 MiB).
+  maxCatchupBytes?: number;
   includeActionId?: boolean;
 }
 
@@ -200,8 +202,9 @@ export interface OwnedLiveDeliveryOptions {
 // factory below deliberately returns only the delivery protocol; application
 // lifecycle wiring retains the committed consumer, the shared core (which the
 // WebSocket transport presents over the same authority), and shutdown.
-export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, snapshots, principalSnapshots, principalSnapshotAuthorize, schema, log = null, maxCatchupEvents = 1000, includeActionId = true }: OwnedLiveDeliveryOptions): { delivery: OwnedLiveDelivery; consumer: (events: readonly LiveCommittedEvent[]) => Promise<void>; close: () => void; core: LiveDeliveryCore; patchPlans: ReadonlyMap<string, AnchorPatchPlan> } {
-  if (!Number.isSafeInteger(maxCatchupEvents) || maxCatchupEvents < 1) throw new TypeError('maxCatchupEvents must be a positive safe integer');
+export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, snapshots, principalSnapshots, principalSnapshotAuthorize, schema, log = null, maxCatchupEvents = DEFAULT_MAX_CATCHUP_EVENTS, maxCatchupBytes = DEFAULT_MAX_CATCHUP_BYTES, includeActionId = true }: OwnedLiveDeliveryOptions): { delivery: OwnedLiveDelivery; consumer: (events: readonly LiveCommittedEvent[]) => Promise<void>; close: () => void; core: LiveDeliveryCore; patchPlans: ReadonlyMap<string, AnchorPatchPlan> } {
+  if (!Number.isSafeInteger(maxCatchupEvents) || maxCatchupEvents < 1 || maxCatchupEvents >= Number.MAX_SAFE_INTEGER) throw new TypeError('maxCatchupEvents must be a positive safe integer');
+  if (!Number.isSafeInteger(maxCatchupBytes) || maxCatchupBytes < 1 || maxCatchupBytes >= Number.MAX_SAFE_INTEGER) throw new TypeError('maxCatchupBytes must be a positive safe integer');
   const resolveEntity = typeof entities === 'function' ? entities : (name: string) => entities.get(name);
   const composites = compileSnapshots(snapshots, resolveEntity, db as never) as unknown as CompiledSnapshots;
   // Composite patch plans derive from the SAME compiled declarations (#122):
@@ -281,13 +284,11 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
     const projectEntity = project && resolveEntity(project.entity);
     if (projectEntity) {
       const projectScope = projectEntity.scopeFilter(principal);
-      const projectRow = db.prepare(`SELECT * FROM ${projectEntity.name} AS t0 WHERE ${projectScope.sql} AND t0.id = :id`)
-        .get({ ...projectScope.params, id: project.id });
+      const projectRow = db.prepare(`SELECT * FROM ${projectEntity.name} AS t0 WHERE ${projectScope.sql} AND t0.id = :id`).get({ ...projectScope.params, id: project.id });
       if (!projectRow || !(await admitSubscribeRow(projectEntity, projectRow, principal, { mayVerb, authorization }))) return null;
     }
     const { sql, params } = document.entity.scopeFilter(principal);
-    const row = db.prepare(`SELECT * FROM ${document.entity.name} AS t0 WHERE ${sql} AND t0.id = :id`)
-      .get({ ...params, id: document.documentId });
+    const row = db.prepare(`SELECT * FROM ${document.entity.name} AS t0 WHERE ${sql} AND t0.id = :id`).get({ ...params, id: document.documentId });
     if (!row || !(await admitSubscribeRow(document.entity, row, principal, { mayVerb, authorization }))) return null;
     // Field-read admission (S5/A3) on the annotated-text field: a principal who
     // cannot READ the field must not receive document content, snapshot
@@ -417,6 +418,8 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
       }
     },
     log,
+    // Same budgets gate the core subscribe/catchUp loop, so live-subscription gaps are bounded too (#332).
+    maxCatchupEvents, maxCatchupBytes,
   });
 
   const delivery: OwnedLiveDelivery = {
@@ -585,7 +588,7 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
       if (input.document) {
         // Document-bound catch-up may still fold sequential text envelopes when
         // the core can project them; long gaps and non-foldable ops bootstrap.
-        if (core.exceedsCatchupLimit(input.scope, typeof input.after === 'object' ? input.after?.anchor ?? 0 : input.after ?? 0, maxCatchupEvents)) {
+        if (core.exceedsCatchupBudget(input.scope, typeof input.after === 'object' ? input.after?.anchor ?? 0 : input.after ?? 0)) {
           return this.bootstrap({ principal: input.principal, scope: input.scope, document: input.document });
         }
         const row = await this.authorizeAnnotatedTextDocument(input.document, input.principal);
@@ -602,17 +605,17 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
         if (patchRequest.patchCapable && patchDelivery && cursor && typeof cursor === 'object' && 'composite' in cursor && typeof (cursor as { composite?: unknown }).composite === 'number' && typeof input.projectionToken === 'string') {
           if (typeof cursor.anchor !== 'number') return this.bootstrap({ principal: input.principal, scope: input.scope, capabilities: input.capabilities });
           const outcome = await patchDelivery.catchupWithPatches({
-            principal: input.principal,
-            scope: input.scope,
-            after: cursor as { anchor: number; composite: number },
-            projectionToken: input.projectionToken,
-          });
+            principal: input.principal, scope: input.scope, after: cursor as { anchor: number; composite: number }, projectionToken: input.projectionToken });
           if (outcome.kind === 'catchup') return { kind: 'catchup', envelopes: outcome.envelopes, cursor: outcome.cursor } as unknown as PublicCatchupResult;
           if (outcome.kind === 'revoked') return { kind: 'revoked' };
           void outcome.reason;
           return this.bootstrap({ principal: input.principal, scope: input.scope, capabilities: input.capabilities });
         }
         if (!cursor || typeof cursor !== 'object' || !('aggregate' in cursor) || cursor.aggregate !== aggregateRevision()) {
+          return this.bootstrap({ principal: input.principal, scope: input.scope });
+        }
+        // Bounded composite catch-up (#332): same pre-decode budget before the core re-reads anchor history; fallback is always the full snapshot.
+        if (typeof cursor.anchor === 'number' && core.exceedsCatchupBudget(input.scope, cursor.anchor)) {
           return this.bootstrap({ principal: input.principal, scope: input.scope });
         }
         const result = await core.catchup({ ...input, after: cursor.anchor });
@@ -622,10 +625,8 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
           return this.bootstrap({ principal: input.principal, scope: input.scope });
         }
         return result.kind === 'revoked' ? result : { ...result, cursor: Object.freeze({ anchor: result.cursor as number, aggregate: cursor.aggregate }) };
-      }      // Never materialize an unbounded retained history merely to discover it
-      // cannot fit a transport frame. A fresh paired recipient snapshot is the
-      // canonical opaque recovery for a long gap.
-      if (core.exceedsCatchupLimit(input.scope, input.after as never, maxCatchupEvents)) {
+      } // Never materialize unbounded history just to discover it cannot fit a frame; a fresh snapshot is the recovery.
+      if (core.exceedsCatchupBudget(input.scope, typeof input.after === 'object' ? input.after?.anchor ?? 0 : input.after ?? 0)) {
         return this.bootstrap({ principal: input.principal, scope: input.scope });
       }
       return core.catchup(input as unknown as { principal: Principal; scope: string; after?: number; document?: unknown }) as unknown as Promise<PublicCatchupResult>;
@@ -664,12 +665,7 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
   const isSafeSqlIdent = (name: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
   const readTableRow = (table: string, id: string): Record<string, unknown> | null => {
     if (!isSafeSqlIdent(table)) return null;
-    try {
-      const row = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
-      return row ?? null;
-    } catch {
-      return null;
-    }
+    try { return (db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Record<string, unknown> | undefined) ?? null; } catch { return null; }
   };
   const findBranchesForEntity = (plan: AnchorPatchPlan, entityName: string): PatchPlanRelation[] => {
     const found: PatchPlanRelation[] = [];
@@ -736,18 +732,12 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
     }
     return null;
   };
-  const resolveCompositeResyncScopes = (
-    anchorName: string,
-    event: LiveCommittedEvent,
-    handle: ScopeHandle,
-  ): { kind: 'scopes'; scopes: string[] } | { kind: 'entity-wide' } => {
+  const resolveCompositeResyncScopes = (anchorName: string, event: LiveCommittedEvent, handle: ScopeHandle): { kind: 'scopes'; scopes: string[] } | { kind: 'entity-wide' } => {
     // 1. Durable composite journal entries (written in-txn with pre/post-image
     // evidence for deletes, reparents, nested paths, and wide invalidations).
     if (typeof event.actionId === 'string' && event.actionId.length > 0) {
       try {
-        const rows = db.prepare(
-          'SELECT DISTINCT scope FROM _CompositeChange WHERE actionId = :actionId AND declaration = :declaration',
-        ).all({ actionId: event.actionId, declaration: anchorName }) as Array<{ scope?: unknown }>;
+        const rows = db.prepare('SELECT DISTINCT scope FROM _CompositeChange WHERE actionId = :actionId AND declaration = :declaration').all({ actionId: event.actionId, declaration: anchorName }) as Array<{ scope?: unknown }>;
         if (rows.length > 0) {
           const scopes = new Set<string>();
           for (const row of rows) {

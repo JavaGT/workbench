@@ -4,7 +4,7 @@
 import type { TextReducerSeed } from './text-reducer-transport.ts';
 import { readScopedRow, authorizeRow, type CrudEntity } from './http-crud-dispatch.ts';
 import { rawRow } from './entity/query.ts';
-import { readSeq, readSince, minSeqForScope, decodeLogRowData } from './committed-log.ts';
+import { readSeq, readSincePage, historyBudget, minSeqForScope, decodeLogRowData, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES } from './committed-log.ts';
 import type { DbHandle } from './driver.ts';
 import { scopeOf, tryParseScopeKey } from './scope-handle.ts';
 import { createdTextReducerSeeds, textReducerCheckpoints } from './text-reducer-transport.ts';
@@ -19,13 +19,19 @@ import { hasAnnotatedTextFields, projectEntitySnapshot } from './entity-snapshot
 import { projectRowForRecipient } from './entity/projection.ts';
 import { readableFieldNames } from './field-admission.ts';
 import { handleBlobReadRoute } from './http-routes-blobs.ts';
-import {
-  type FrameworkApp,
-  type FrameworkRequest,
-  type ScopeAccess,
-  reject,
-  routeAuthorization,
-} from './http-routes-shared.ts';
+import { type FrameworkApp, type FrameworkRequest, type ScopeAccess, reject, routeAuthorization } from './http-routes-shared.ts';
+
+// Bounded replay (#332) for the events-since routes: runs only after authorization + retention; a pre-decode budget (positive safe integers strictly below MAX_SAFE_INTEGER from app settings — set by attachLiveDelivery — else defaults) reads budget+1 rows — over budget answers stale/snapshot-required (null).
+function boundedSinceRows(app: FrameworkApp, res: HttpResponseLike, scope: string, cursor: number) {
+  const db = app.db! as unknown as DbHandle;
+  const pick = (v: unknown, d: number) => (Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) < Number.MAX_SAFE_INTEGER ? (v as number) : d);
+  const maxEvents = pick((app as { maxCatchupEvents?: unknown }).maxCatchupEvents, DEFAULT_MAX_CATCHUP_EVENTS);
+  const maxBytes = pick((app as { maxCatchupBytes?: unknown }).maxCatchupBytes, DEFAULT_MAX_CATCHUP_BYTES);
+  const owed = historyBudget(db, scope, cursor);
+  const rows = owed.count > maxEvents || owed.storedBytes > maxBytes ? null : readSincePage(db, scope, cursor, maxEvents + 1);
+  if (rows === null || rows.length > maxEvents) { sendJson(res, 200, { resync: 'stale', reason: 'recipient-snapshot-required' }); return null; }
+  return rows;
+}
 
 /**
  * Locate the owning scope of a deleted annotated-text document by decoding its
@@ -35,8 +41,7 @@ import {
  * mismatching. Newest-first, matching the prior query's ordering.
  */
 function findRetiredAnnotatedDocumentScope(db: { prepare(sql: string): { get(...args: unknown[]): unknown; all(...args: unknown[]): unknown } }, documentId: string): string | undefined {
-  const rows = db.prepare('SELECT scope, seq, eventType, eventData FROM _Log ORDER BY rowid DESC')
-    .all() as Array<{ scope: unknown; seq: unknown; eventType: unknown; eventData: unknown }>;
+  const rows = db.prepare('SELECT scope, seq, eventType, eventData FROM _Log ORDER BY rowid DESC').all() as Array<{ scope: unknown; seq: unknown; eventType: unknown; eventData: unknown }>;
   for (const row of rows) {
     let data: unknown;
     try {
@@ -46,9 +51,7 @@ function findRetiredAnnotatedDocumentScope(db: { prepare(sql: string): { get(...
       // surfaces rather than serving a wrong scope for a deleted document.
       throw new Error('retired annotated document lookup hit a tampered v16 event');
     }
-    if (data && typeof data === 'object' && !Array.isArray(data)
-      && (data as { id?: unknown }).id === documentId
-      && typeof row.scope === 'string') {
+    if (data && typeof data === 'object' && !Array.isArray(data) && (data as { id?: unknown }).id === documentId && typeof row.scope === 'string') {
       return row.scope;
     }
   }
@@ -170,8 +173,7 @@ async function captureEntitySnapshot(
   // async mayVerb yields. The pair we authorize is the pair we return.
   const row = readScopedRow(app, entity, id, principal);
   const { sql: where, params } = entity.scopeFilter(principal);
-  const storedRow = db.prepare(`SELECT * FROM ${entity.name} AS t0 WHERE ${where} AND t0.id = :id`)
-    .get({ ...params, id });
+  const storedRow = db.prepare(`SELECT * FROM ${entity.name} AS t0 WHERE ${where} AND t0.id = :id`).get({ ...params, id });
   const lastSeq = readSeq(db, scopeKey);
   const auth = await authorizeRow(app, entity, 'read', id, principal, row, { authorization: routeAuthorization(app) ?? undefined });
   if (auth.status) return { ok: false, status: auth.status };
@@ -379,15 +381,14 @@ async function eventsSinceScopeRoute(
     sendJson(res, 200, { resync: 'stale', reason: 'cursor-behind-retention' });
     return true;
   }
-  const rows = readSince(app.db! as unknown as DbHandle, scope, cursor);
+  const rows = boundedSinceRows(app, res, scope, cursor);
+  if (!rows) return true;
   // The T5b snapshot reader is the only recipient grammar for annotated text.
   // Historical operation facts cannot cross replay until a projected event
   // grammar exists, so force the client through that reader instead.
-  if (hasAnnotatedTextFields(entity)) {
-    if (rows.length > 0) {
-      sendJson(res, 200, { resync: 'stale', reason: 'annotated-text-snapshot-required' });
-      return true;
-    }
+  if (hasAnnotatedTextFields(entity) && rows.length > 0) {
+    sendJson(res, 200, { resync: 'stale', reason: 'annotated-text-snapshot-required' });
+    return true;
   }
   const envelopes = createLiveEnvelopeBuilder({ stateful: false });
   const events = [] as unknown[];
@@ -439,9 +440,7 @@ async function authorizeScope(app: FrameworkApp, scope: string, principal: Princ
   if (!anchor) {
     if (typeof app.resolveScope !== 'function') return { status: 404, direct: false };
     const resolved = await app.resolveScope(scope) as { entity?: unknown; id?: unknown } | null | undefined;
-    anchor = resolved && typeof resolved.entity === 'string' && resolved.id != null
-      ? { entity: resolved.entity, id: String(resolved.id) }
-      : null;
+    anchor = resolved && typeof resolved.entity === 'string' && resolved.id != null ? { entity: resolved.entity, id: String(resolved.id) } : null;
     direct = false;
   }
   if (!anchor || typeof anchor.entity !== 'string' || anchor.id == null) {
@@ -453,21 +452,10 @@ async function authorizeScope(app: FrameworkApp, scope: string, principal: Princ
   const row = readScopedRow(app, entity, String(anchor.id), principal);
   const auth = await authorizeRow(app, entity, 'read', String(anchor.id), principal, row, { authorization: routeAuthorization(app) ?? undefined });
   if (auth.status) return { status: auth.status, direct };
-  return {
-    anchor: { entity: anchor.entity, id: String(anchor.id), row: auth.row },
-    direct,
-  };
+  return { anchor: { entity: anchor.entity, id: String(anchor.id), row: auth.row }, direct };
 }
 
-async function eventsSinceRoute(
-  app: FrameworkApp,
-  entity: CrudEntity,
-  scopeKey: string,
-  documentId: string,
-  principal: Principal,
-  res: HttpResponseLike,
-  cursor: number,
-): Promise<boolean> {
+async function eventsSinceRoute(app: FrameworkApp, entity: CrudEntity, scopeKey: string, documentId: string, principal: Principal, res: HttpResponseLike, cursor: number): Promise<boolean> {
   // events-since authorizes against the CURRENT row, falling back to the
   // deleted-row history anchor when the row is gone (Wave 3.7 Contract 1): an
   // owner who held read+subscribe at the moment of deletion can still resync
@@ -496,7 +484,8 @@ async function eventsSinceRoute(
     sendJson(res, 200, { resync: 'stale', reason: 'cursor-behind-retention' });
     return true;
   }
-  const rows = readSince(app.db! as unknown as DbHandle, scopeKey, cursor);
+  const rows = boundedSinceRows(app, res, scopeKey, cursor);
+  if (!rows) return true;
   // Do not selectively redact event.data: annotated-text events also carry
   // canonical family facts in reducers and framework metadata. A nonempty
   // replay is terminally redirected to the recipient-projected snapshot.

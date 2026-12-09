@@ -14,6 +14,7 @@ import type { PrincipalSnapshotAuthorize } from './principal-snapshot-delivery.t
 import { collapseForAdmission, type Principal } from './principal.ts';
 import type { FrameworkLog } from './log.ts';
 import type { LiveDatabase, LiveEntityRecord } from './live-fanout.ts';
+import { DEFAULT_MAX_CATCHUP_BYTES, DEFAULT_MAX_CATCHUP_EVENTS } from './committed-log.ts';
 
 export interface ApplicationLiveDeliveryOptions {
   principalOf: (request: IncomingMessage) => Principal | Promise<Principal>;
@@ -26,6 +27,7 @@ export interface ApplicationLiveDeliveryOptions {
   // closed without one.
   principalSnapshotAuthorize?: PrincipalSnapshotAuthorize | null;
   maxCatchupEvents?: number;
+  maxCatchupBytes?: number;
   authorization?: AuthorizationAdapter;
   /**
    * Entity names whose row changes can revoke or admit other rows (membership
@@ -42,6 +44,8 @@ interface ApplicationLiveApp {
   _applicationLiveDelivery?: unknown;
   _compositeJournalPlans?: ReadonlyMap<string, unknown> | null;
   _compositeAuthorizationDependencies?: readonly string[] | null;
+  maxCatchupEvents?: number;
+  maxCatchupBytes?: number;
   ready?: Promise<unknown> | null;
   db?: LiveDatabase | null;
   schema?: unknown;
@@ -63,6 +67,7 @@ export function attachApplicationLiveDelivery(app: ApplicationLiveApp, {
   principalSnapshots,
   principalSnapshotAuthorize,
   maxCatchupEvents,
+  maxCatchupBytes,
   authorization,
   authorizationDependencies,
 }: ApplicationLiveDeliveryOptions): ApplicationLiveApp {
@@ -97,6 +102,7 @@ export function attachApplicationLiveDelivery(app: ApplicationLiveApp, {
     schema: app.schema,
     log: app.log,
     maxCatchupEvents,
+    maxCatchupBytes,
     // Ordinary lifecycle envelopes omit actionId (public receipt privacy).
     // Annotated-text fold envelopes attach actionId themselves for own-echo.
     includeActionId: false,
@@ -105,6 +111,9 @@ export function attachApplicationLiveDelivery(app: ApplicationLiveApp, {
   // compilation of the declared snapshots; the commit pipeline routes journal
   // entries from them. The patch lane itself is owned INSIDE the delivery
   // (one ledger, one compilation); no second lane is created here.
+  // One budget source (#332): createOwnedLiveDelivery validated the budgets above; store the effective values on the app so /events-since reads the same config (boundedSinceRows) — no second source.
+  app.maxCatchupEvents = maxCatchupEvents ?? DEFAULT_MAX_CATCHUP_EVENTS;
+  app.maxCatchupBytes = maxCatchupBytes ?? DEFAULT_MAX_CATCHUP_BYTES;
   app._compositeJournalPlans = owned.patchPlans?.size ? owned.patchPlans : null;
   app._compositeAuthorizationDependencies = authorizationDependencies ?? null;
   const handler = createLiveDeliveryHttpHandler({

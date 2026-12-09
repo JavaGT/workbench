@@ -444,7 +444,7 @@ export function compactReceiptResultData(db          , cutoffIso        )       
   const compacted = Number(prepareCached(db, `
     UPDATE _ActionReceipt
     SET resultData = json_object(
-      '__workbenchCompactedResult', json_object('version', 1, 'reclaimedBytes', length(resultData)),
+      '__workbenchCompactedResult', json_object('version', 1, 'reclaimedBytes', length(CAST(resultData AS BLOB))),
       'actionId', json_extract(resultData, '$.actionId'),
       'confirmedThrough', json_extract(resultData, '$.confirmedThrough')
     )

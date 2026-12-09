@@ -48,6 +48,29 @@ test('compacts an old, provably replayable receipt down to the replay pair', () 
   assert.equal(result.bigPayload, undefined, 'the stored payload is gone');
 });
 
+test('reclaimedBytes counts UTF-8 bytes, not characters, for astral payloads (#332)', () => {
+  const db = openDb();
+  const actionId = 'act-😀-unicode';
+  const original = JSON.stringify({
+    actionId,
+    confirmedThrough: 41,
+    bigPayload: '😀'.repeat(20),
+  });
+  assert.ok(Buffer.byteLength(original, 'utf8') > original.length, 'astral payload: UTF-8 bytes exceed UTF-16 units');
+  insertReceipt(db, { actionId, committedAt: OLD, resultData: original });
+
+  assert.equal(compactReceiptResultData(db, NOW), 1);
+
+  const result = receiptResult(db, 's', actionId);
+  assert.equal(
+    result.__workbenchCompactedResult.reclaimedBytes,
+    Buffer.byteLength(original, 'utf8'),
+    'plain arm reports UTF-8 bytes, matching the envelope arm'
+  );
+  assert.equal(result.actionId, actionId);
+  assert.equal(result.confirmedThrough, 41);
+});
+
 test('leaves protected, malformed, and inadmissible receipts untouched', () => {
   const db = openDb();
   // Mixed-tier replay envelope — the replay authority; losing it would turn a retry into a re-apply.

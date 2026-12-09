@@ -1246,12 +1246,13 @@ function censusOf(plugin) {
   return census;
 }
 
-function recordingIndex(inner, recorded) {
+function recordingIndex(inner, recorded, writes) {
   return Object.freeze({
     ...inner,
     query(statement) { recorded.push(statement.sql); return inner.query(statement); },
     async write(request) {
       for (const statement of request.statements) recorded.push(statement.sql);
+      writes?.push(request.statements.map((statement) => statement.sql));
       return inner.write(request);
     },
   });
@@ -1277,11 +1278,11 @@ async function boundNoteSetup(t, { scopeField } = {}) {
   registry.register(plugin);
   registry.bindSource(db);
   for (const object of plugin.ownedObjects) for (const sql of object.ddl) db.exec(sql);
-  const queue = createWriteQueue(), recorded = [];
+  const queue = createWriteQueue(), recorded = [], writes = [];
   const capability = createSearchOwnedIndexCapability({
     db, census: censusOf(plugin), writeCoordinator: queue, fenceOf: (id) => registry.stateOf(id).fence,
   });
-  registry.bindIndex((id) => recordingIndex(capability(id), recorded));
+  registry.bindIndex((id) => recordingIndex(capability(id), recorded, writes));
   t.after(async () => { await queue.close(); db.close(); });
   assert.equal((await registry.prepare('note-vectors')).ok, true);
   const insert = db.prepare('INSERT INTO Note (id, projectId, embedding, embedding_model, owner) VALUES (?, ?, ?, ?, ?)');
@@ -1292,9 +1293,9 @@ async function boundNoteSetup(t, { scopeField } = {}) {
     expectedCount: Number(row.expected_count), indexedCount: Number(row.indexed_count),
   }));
   return {
-    db, registry, plugin, recorded, manifestRows,
+    db, registry, plugin, recorded, writes, manifestRows,
     insert: (id, projectId = 'p1', embedding = [1, 0]) => insert.run(id, projectId, JSON.stringify(embedding), 'embed-v1', 'alice'),
-    reset: () => { recorded.length = 0; },
+    reset: () => { recorded.length = 0; writes.length = 0; },
     unscopedCounts: () => recorded.filter((sql) => sql.includes('COUNT(*) AS count FROM vec_')).length,
     counts: () => registry.stateOf('note-vectors').counts.vectors,
     activeManifest: () => manifestRows().find((row) => row.status === 'active'),
@@ -1386,6 +1387,65 @@ test('a reconcile spanning the statement cap keeps counters exact across chunk b
   assert.equal(kit.unscopedCounts(), 0);
   assert.equal(kit.activeManifest().indexedCount, 51);
   assert.equal(kit.activeManifest().expectedCount, 51);
+});
+
+// Every countDeltaByExists delta must be immediately followed, in the SAME
+// write, by the mutation it prices: INSERT OR REPLACE for a +1 create/update
+// delta, DELETE for a -1 remove delta, each against the delta's own table.
+function assertCounterGroupsIntact(writes) {
+  for (const write of writes) {
+    for (let index = 0; index < write.length; index += 1) {
+      const delta = write[index].match(/^UPDATE \S+ SET expected_count = indexed_count ([+-]) CASE WHEN EXISTS \(SELECT 1 FROM (\S+) WHERE source_key = \?\)/);
+      if (delta === null) continue;
+      const [, sign, table] = delta;
+      const mutation = write[index + 1];
+      assert.ok(mutation !== undefined, `counter delta for ${table} must not be the last statement of its write`);
+      if (sign === '+') {
+        assert.ok(mutation.startsWith(`INSERT OR REPLACE INTO ${table} (`), `+1 delta for ${table} must be paired with its upsert in the same write, got: ${mutation}`);
+      } else {
+        assert.ok(mutation.startsWith(`DELETE FROM ${table} `), `-1 delta for ${table} must be paired with its delete in the same write, got: ${mutation}`);
+      }
+    }
+  }
+}
+
+test('a mixed create/remove reconcile misaligned to the 128 cap never splits a counter group across writes', async (t) => {
+  const kit = await boundNoteSetup(t);
+  for (let index = 0; index < 40; index += 1) kit.insert(`seed-${index}`);
+  await rebuild(kit);
+  kit.reset();
+
+  // Arithmetic (MAX_WRITE_STATEMENTS = 128; a create/update group is 2
+  // statements [delta, upsert], a remove group is 4 [delta, delete] x2
+  // generations): 3 creates (6) + 32 removes (128) + 40 creates (80) = 214
+  // statements in ONE reconcile. Naive slicing at flat offsets 128, 256, ...
+  // would cut at 128 — two statements into remove #31's group (flat 126..129:
+  // [delta g0, delete g0 | delta g1, delete g1]) — committing the g0
+  // delta+delete pair in one transaction without its g1 pair. pushGroup
+  // flushes only at group boundaries: after the 3 creates (6) exactly 30
+  // remove groups fit (6 + 120 = 126 <= 128; the 31st would reach 130), so the
+  // writes are 126 and the remaining 8 + 80 = 88 — never [128, 86].
+  const changes = [];
+  for (let index = 0; index < 3; index += 1) {
+    kit.insert(`misalign-create-${index}`);
+    changes.push({ entity: 'Note', rowId: `misalign-create-${index}`, kind: 'created' });
+  }
+  for (let index = 0; index < 32; index += 1) {
+    kit.db.prepare('DELETE FROM Note WHERE id = ?').run(`seed-${index}`);
+    changes.push({ entity: 'Note', rowId: `seed-${index}`, kind: 'removed' });
+  }
+  for (let index = 0; index < 40; index += 1) {
+    kit.insert(`misalign-late-${index}`);
+    changes.push({ entity: 'Note', rowId: `misalign-late-${index}`, kind: 'created' });
+  }
+  const mixed = await kit.registry.reconcile('note-vectors', changes);
+  assert.equal(mixed.ok, true, mixed.lastError?.message);
+  assert.equal(kit.counts(), 51, '40 seeds - 32 removed + 3 + 40 created');
+  assert.equal(kit.unscopedCounts(), 0);
+  assert.equal(kit.activeManifest().indexedCount, 51);
+  assert.equal(kit.activeManifest().expectedCount, 51);
+  assert.deepEqual(kit.writes.map((write) => write.length), [126, 88], 'writes flush only at mutation-group boundaries, never at a naive 128 slice');
+  assertCounterGroupsIntact(kit.writes);
 });
 
 test('scope revoke maintains generation counters without full-table COUNTs', async (t) => {
@@ -1480,4 +1540,90 @@ test('a manifest-less legacy index stays exact through the COUNT fallback', asyn
   assert.equal(counts(), 1);
   const active = db.prepare(`SELECT active FROM ${BASE}_state WHERE slot = 'active'`).get().active;
   assert.equal(Number(db.prepare(`SELECT COUNT(*) AS count FROM ${BASE}_g${active}`).get().count), 1);
+});
+
+test('a manifest table without a generation row keeps counts exact through the COUNT fallback', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE Note (id TEXT PRIMARY KEY, embedding TEXT, embedding_model TEXT, owner TEXT);');
+  for (const sql of [
+    legacyState,
+    ...legacyGeneration(`${BASE}_g0`),
+    ...legacyGeneration(`${BASE}_g1`),
+  ]) db.exec(sql);
+
+  // Intermediate upgrade state: the manifest table DDL has landed but no
+  // generation row exists yet. Counter deltas are UPDATEs (and, on revoke,
+  // countByCount UPDATEs) against the absent row — no-ops — so
+  // materializedCount must fall back to an exact COUNT of the active table.
+  const plugin = persistentNotePlugin();
+  const manifestTable = manifestTableOf(plugin);
+  for (const object of plugin.ownedObjects.filter((owned) => owned.name === manifestTable)) {
+    for (const sql of object.ddl) db.exec(sql);
+  }
+  assert.notEqual(
+    db.prepare('SELECT name FROM sqlite_master WHERE type = ? AND name = ?').get('table', manifestTable),
+    undefined,
+    'manifest table exists',
+  );
+  const manifestRowCount = () => Number(db.prepare(`SELECT COUNT(*) AS count FROM ${manifestTable}`).get().count);
+  assert.equal(manifestRowCount(), 0, 'no generation row yet');
+
+  // Seed the active generation directly. No rebuild: staging/activating a
+  // generation would write a manifest row and leave this state.
+  const insertNote = db.prepare('INSERT INTO Note (id, embedding, embedding_model, owner) VALUES (?, ?, ?, ?)');
+  const insertVector = db.prepare(`INSERT INTO ${BASE}_g0 (source_key, scope_id, norm, embedding) VALUES (?, '', 1, ?)`);
+  for (const rowId of ['n1', 'n2']) {
+    insertNote.run(rowId, JSON.stringify([1, 0]), 'embed-v1', 'alice');
+    insertVector.run(rowId, float32([1, 0]));
+  }
+
+  const registry = createSearchPluginRegistry();
+  registry.register(plugin);
+  registry.bindSource(db);
+  const queue = createWriteQueue(), recorded = [];
+  t.after(async () => { await queue.close(); });
+  const capability = createSearchOwnedIndexCapability({
+    db, census: censusOf(plugin), writeCoordinator: queue, fenceOf: (id) => registry.stateOf(id).fence,
+  });
+  registry.bindIndex((id) => recordingIndex(capability(id), recorded));
+  assert.equal((await registry.prepare('note-vectors')).ok, true);
+  const counts = () => registry.stateOf('note-vectors').counts.vectors;
+  const expectExact = (expected) => {
+    assert.equal(counts(), expected);
+    assert.equal(manifestRowCount(), 0, 'no counter row magically appears');
+  };
+  assert.equal(manifestRowCount(), 0, 'prepare writes no counter row');
+
+  insertNote.run('n3', JSON.stringify([1, 0]), 'embed-v1', 'alice');
+  const created = await registry.reconcile('note-vectors', [{ entity: 'Note', rowId: 'n3', kind: 'created' }]);
+  assert.equal(created.ok, true, created.lastError?.message);
+  expectExact(3);
+
+  db.prepare('UPDATE Note SET embedding = ? WHERE id = ?').run(JSON.stringify([0, 1]), 'n3');
+  const updated = await registry.reconcile('note-vectors', [{ entity: 'Note', rowId: 'n3', kind: 'updated' }]);
+  assert.equal(updated.ok, true, updated.lastError?.message);
+  expectExact(3);
+
+  db.prepare('DELETE FROM Note WHERE id = ?').run('n2');
+  const removed = await registry.reconcile('note-vectors', [{ entity: 'Note', rowId: 'n2', kind: 'removed' }]);
+  assert.equal(removed.ok, true, removed.lastError?.message);
+  expectExact(2);
+
+  const revoked = await registry.revoke('note-vectors', { kind: 'revocation', entity: 'Note', rowId: 'n1' });
+  assert.equal(revoked.ok, true, revoked.lastError?.message);
+  expectExact(1);
+
+  // The deltas WERE issued (the table exists, so the counters path is on) and
+  // were no-ops against the absent row; exactness came from the COUNT
+  // fallback on the active generation, and the table never gained a row.
+  assert.ok(
+    recorded.some((sql) => sql.startsWith(`UPDATE ${manifestTable} SET expected_count = indexed_count`)),
+    'counter deltas issued against the manifest table',
+  );
+  assert.ok(
+    recorded.some((sql) => sql.includes(`COUNT(*) AS count FROM ${BASE}_g0`)),
+    'materializedCount fell back to COUNT on the active generation',
+  );
+  assert.equal(Number(db.prepare(`SELECT COUNT(*) AS count FROM ${BASE}_g0`).get().count), 1);
 });

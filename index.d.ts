@@ -1148,26 +1148,14 @@ export interface AnnotatedTextStructuralEndpoint {
 export type AnnotatedTextRecipientRange =
   | { readonly annotationId: string; readonly start: number; readonly end: number }
   | { readonly annotationId: string; readonly start: AnnotatedTextStructuralEndpoint; readonly end: AnnotatedTextStructuralEndpoint };
-/** The blockless recipient document: one continuous text frame plus document-scoped annotation ranges. */
-export interface AnnotatedTextDocument {
-  readonly kind: 'workbench.annotatedText.recipient';
-  readonly version: 1 | 2;
-  readonly text: string;
-  readonly ranges: readonly AnnotatedTextRecipientRange[];
-  readonly annotations: readonly AnnotatedTextAnnotation[];
-  readonly orphans?: readonly {
-    readonly id: string;
-    readonly family: string;
-    readonly fields: Readonly<Record<string, unknown>>;
-    readonly savedQuote: string;
-    readonly owner?: string;
-  }[];
-  readonly measurements?: readonly AnnotatedTextMeasurement[];
-  readonly capabilities: readonly string[] | null;
-  readonly capabilityHints?: readonly string[];
-  readonly restricted?: boolean;
-  readonly redactions?: readonly { readonly start: number; readonly end: number; readonly placeholder: string }[];
-}
+/**
+ * The materialized (client-side) blockless recipient document: one continuous
+ * text frame plus document-scoped annotation ranges, as produced by
+ * `materializeAnnotatedTextSnapshot` (declared in `client.d.ts` under this
+ * same name). It carries `capabilities`, never the wire `capabilityHints`;
+ * the server-side wire shape is `AnnotatedTextRecipientWireDocument`.
+ */
+export type AnnotatedTextDocument = AnnotatedTextRecipientMaterializedDocument;
 
 // ── Blockless document shapes (live contract) ──────────────────────────────
 /** One character range in the document text. Half-open absolute UTF-16 offsets. */
@@ -1208,15 +1196,14 @@ export interface AnnotatedTextRecipientRedaction {
   readonly end: number;
   readonly placeholder: string;
 }
-export interface AnnotatedTextRecipientDocument {
+/** Fields shared by the recipient wire envelope and its client materialization. */
+interface AnnotatedTextRecipientDocumentBase {
   readonly kind: 'workbench.annotatedText.recipient';
   readonly version: 1 | 2 | 3;
   readonly text: string;
   readonly ranges: readonly AnnotatedTextRecipientRange[];
   readonly annotations: readonly AnnotatedTextAnnotation[];
   readonly measurements?: readonly AnnotatedTextMeasurement[];
-  readonly capabilities: readonly string[] | null;
-  readonly capabilityHints?: readonly string[];
   readonly orphans?: readonly {
     readonly id: string;
     readonly family: string;
@@ -1227,12 +1214,39 @@ export interface AnnotatedTextRecipientDocument {
   readonly redactions?: readonly { readonly start: number; readonly end: number; readonly placeholder: string }[];
   readonly restricted?: boolean;
 }
+/**
+ * Server-to-client wire envelope emitted by the recipient projection
+ * (`projectAnnotatedTextRecipient`): granted capability names travel as
+ * `capabilityHints`; there is no `capabilities` field on the wire.
+ */
+export interface AnnotatedTextRecipientWireDocument extends AnnotatedTextRecipientDocumentBase {
+  readonly capabilityHints: readonly string[];
+}
+/**
+ * Client materialized document returned by `materializeAnnotatedTextSnapshot`:
+ * validated wire hints project into `capabilities` (`null` for restricted,
+ * review-only recipients); there is no `capabilityHints` field after
+ * materialization.
+ */
+export interface AnnotatedTextRecipientMaterializedDocument extends AnnotatedTextRecipientDocumentBase {
+  readonly capabilities: readonly string[] | null;
+}
+/**
+ * @deprecated Legacy unified name for either recipient shape. Prefer
+ * `AnnotatedTextRecipientWireDocument` for server reads and
+ * `AnnotatedTextRecipientMaterializedDocument` for client documents; narrow
+ * this union (`'capabilityHints' in document` / `'capabilities' in document`)
+ * before reading a capability field.
+ */
+export type AnnotatedTextRecipientDocument =
+  | AnnotatedTextRecipientWireDocument
+  | AnnotatedTextRecipientMaterializedDocument;
 export interface AnnotatedTextExpectedOwningScope {
   readonly entity: AnyWorkbenchEntity;
   readonly id: string;
 }
 export type AnnotatedTextRecipientReadResult =
-  | { readonly kind: 'snapshot'; readonly document: AnnotatedTextRecipientDocument; readonly owningScopeCursor: number }
+  | { readonly kind: 'snapshot'; readonly document: AnnotatedTextRecipientWireDocument; readonly owningScopeCursor: number }
   | { readonly kind: 'unavailable' }
   | { readonly kind: 'retry' };
 export function readAnnotatedTextForRecipient(input: {

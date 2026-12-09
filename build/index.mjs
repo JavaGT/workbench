@@ -105,6 +105,11 @@ export {
 
 } from './query-scoped-read.mjs';
 export {
+  compileQueryRowFilter,
+
+
+} from './query-row-filter.mjs';
+export {
   compileQueryFamily,
   executeQueryFamily,
   createQueryFamilyRegistry,

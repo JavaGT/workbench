@@ -348,6 +348,24 @@ test('entity-projection: update — non-struct field update unchanged by struct 
   assert.deepEqual(fold.linkShare, row.linkShare, 'reducer fold matches materialized row');
 });
 
+// Struct review P2-3: `linkShare: []` passes struct validation (no keys to
+// reject) and flattens to no columns, so the row is a no-op. The fold must
+// agree: a non-record whole value supplies no cells and keeps the previous
+// struct, instead of replacing it with the malformed payload.
+test('entity-projection: update — empty-array struct payload is a no-op in row and fold', async () => {
+  const { Doc, Doc_b, server, createRes, id } = await setupDoc();
+  const upd = await server.dispatch({
+    actionId: 'E1', type: 'Doc.update', payload: { id, linkShare: [] }, principal: { id: 'u1' },
+  });
+  assert.equal(upd.ok, true, 'empty array passes struct validation (pre-existing)');
+
+  const row = Doc_b.findById(id);
+  assert.deepEqual(row.linkShare, { token: 'tok-1', tier: 'view' }, 'row unchanged by empty-array payload');
+  const fold = foldDoc(Doc, createRes, [upd]);
+  assert.deepEqual(fold.linkShare, { token: 'tok-1', tier: 'view' }, 'fold unchanged by empty-array payload');
+  assert.deepEqual(fold.linkShare, row.linkShare, 'reducer fold matches materialized row');
+});
+
 test('entity-projection: remove — projection deletes row', async () => {
   const db = new DatabaseSync(':memory:');
   for (const sql of generateFrameworkDDL()) db.exec(sql);

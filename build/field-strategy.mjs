@@ -680,10 +680,10 @@ export function flattenStruct(fieldName        , descriptor                 , va
 }
 
 // Fold twin of flattenStruct: supplied cells win (explicit null included),
-// absent cells keep the previous value. A null whole value supplies no cells.
+// absent cells keep the previous value. A null or non-record whole value supplies no cells.
 export function mergeStructValue(previous         , next         )          {
   if (next === null || next === undefined) return previous ?? null;
-  if (typeof next !== 'object' || Array.isArray(next)) return next;
+  if (typeof next !== 'object' || Array.isArray(next)) return previous ?? null;
   return { ...(previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : {}), ...next };
 }
 

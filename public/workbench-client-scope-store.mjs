@@ -91,13 +91,22 @@ export function createScopeLiveStore({
   /** True when buffered events still sit behind an unresolved replay gap. */
   function hasUnresolvedGap() {
     let floor = null;
+    let queuedHi = null;
     for (const event of queued) {
       let span;
       try { span = normalizeSeqSpan(event.seqSpan ?? event.seq); } catch { continue; }
+      queuedHi = queuedHi == null ? span[1] : Math.max(queuedHi, span[1]);
       const decision = decideReplay(cursor, span);
       if (decision.kind === 'gap') floor = floor == null ? span[1] : Math.min(floor, span[1]);
     }
-    if (floor === null && queued.length === 0) floor = gapFloor;
+    // A remembered floor (subscribe ack / checkpoint seq) is only obsolete
+    // when the queue itself reaches it: replay filled the gap and the queued
+    // frame completes it. A floor past every queued frame is a server-seen
+    // seq replay still owes us, even when no queued frame decides 'gap'
+    // against the (already advanced) cursor.
+    if (floor === null && gapFloor != null && cursor < gapFloor && (queuedHi == null || queuedHi < gapFloor)) {
+      floor = gapFloor;
+    }
     if (floor === null || cursor >= floor) {
       gapFloor = null;
       return false;
@@ -309,13 +318,23 @@ export function createScopeLiveStore({
     if (closed) throw new ClientClosedError('Scope live store is closed');
     const ack = await resolvedChannel.subscribeScope(scope, {
       onCheckpoint({ currentSeq }) {
-        if (ready && currentSeq > cursor) resync().catch(() => {});
+        if (ready && currentSeq > cursor) {
+          // Checkpoint seq is server-seen past our cursor: remember it as the
+          // gap floor so an empty replay escalates instead of idling.
+          noteGapFloor(currentSeq);
+          resync().catch(() => {});
+        }
       },
     }, onLive);
-    if (ack.currentSeq > cursor) await resync();
+    if (ack.currentSeq > cursor) {
+      noteGapFloor(ack.currentSeq);
+      await resync();
+    }
     ready = true;
     drainQueued();
-    if (!closed && !stalled) setStoreStatus('idle');
+    // Only settle idle when no gap is unresolved: a gap that surfaced while
+    // draining the queue must keep the recovery status already set.
+    if (!closed && !stalled && !hasUnresolvedGap()) setStoreStatus('idle');
     publish();
   }
 

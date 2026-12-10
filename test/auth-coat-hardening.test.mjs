@@ -958,3 +958,43 @@ test('password-reset confirm rejects expired tokens', async (t) => {
   });
   assert.equal(res.status, 400);
 });
+
+test('password-reset request timing does not reveal whether the account exists', async (t) => {
+  const delivered = [];
+  const { authUrl } = await bootApp(t, {
+    identifyBy: ['email', 'username'],
+    emailSeam: {
+      transport: async (payload) => {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        delivered.push(payload);
+      },
+    },
+  });
+  const reg = await registerUser(authUrl, 'timed@example.com', 'initialpass1');
+  assert.equal(reg.status, 201);
+
+  const timed = async (email) => {
+    const started = Date.now();
+    const res = await fetch(`${authUrl}/password-reset/request`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true });
+    return Date.now() - started;
+  };
+
+  const knownMs = await timed('timed@example.com');
+  const unknownMs = await timed('nobody@example.com');
+  // Awaiting the 250ms transport (pre-fix) makes the known path >= 250ms.
+  assert.ok(knownMs < 200, `known-user request took ${knownMs}ms (delivery must not be awaited)`);
+  assert.ok(unknownMs < 200, `unknown-user request took ${unknownMs}ms`);
+
+  // Delivery still happens, just not on the request's clock.
+  const deadline = Date.now() + 3000;
+  while (delivered.length === 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(delivered.length, 1, 'detached delivery still delivers the token email');
+});

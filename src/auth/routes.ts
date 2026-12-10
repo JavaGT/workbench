@@ -785,29 +785,43 @@ export function authRoutes({
         subject: 'Password reset',
         body: `Use this single-use token to reset your password: ${plainToken}`,
       };
-      if (emailSeam) {
-        try {
-          if (emailApp?.jobs && typeof emailSeam.send === 'function') {
-            emailSeam.send(emailApp, emailPayload);
-          } else if (typeof emailSeam.transport === 'function') {
-            await emailSeam.transport(emailPayload);
+      // Delivery is detached: awaiting the transport here made the known-
+      // account path measurably slower than the unknown-account path
+      // (response-time enumeration, despite the identical 200 body — the
+      // same class login equalizes with its decoy hash). The jobs-backed
+      // send() is already a durable enqueue; direct transports run
+      // fire-and-forget with failures contained.
+      const deliver = async () => {
+        if (emailSeam) {
+          try {
+            if (emailApp?.jobs && typeof emailSeam.send === 'function') {
+              emailSeam.send(emailApp, emailPayload);
+            } else if (typeof emailSeam.transport === 'function') {
+              await emailSeam.transport(emailPayload);
+            }
+          } catch {
+            // Best-effort post-commit delivery; do not leak delivery failures.
           }
-        } catch {
-          // Best-effort post-commit delivery; do not leak delivery failures.
         }
-      }
-      if (typeof sendPasswordResetEmail === 'function') {
-        try {
-          await sendPasswordResetEmail({
-            user: { id: String(user.id), username: user.username ?? null, email: user.email ?? null },
-            to,
-            token: plainToken,
-            expiresAt,
-          });
-        } catch {
-          // Best-effort delivery; do not leak failures.
+        if (typeof sendPasswordResetEmail === 'function') {
+          try {
+            await sendPasswordResetEmail({
+              user: { id: String(user.id), username: user.username ?? null, email: user.email ?? null },
+              to,
+              token: plainToken,
+              expiresAt,
+            });
+          } catch {
+            // Best-effort delivery; do not leak failures.
+          }
         }
-      }
+      };
+      void deliver().catch(() => {});
+    } else {
+      // Same-shaped dummy work for unknown identities: mint + hash a token
+      // that is never stored, so this path costs the same CPU as the known
+      // path minus its (sub-ms) ledger writes.
+      hashSessionToken(randomBytes(32).toString('base64url'));
     }
     res.status(200).json({ ok: true });
   });

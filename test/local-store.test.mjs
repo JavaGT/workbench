@@ -325,6 +325,7 @@ describe('createLocalStore', () => {
   it('WS event received through a subscribed LiveList is forwarded', async () => {
     const dbName = freshDbName();
     const channel = makeFakeChannel();
+    channel._setAck({ currentSeq: 0 });
     const fetch = makeFakeFetch([
       { match: '/snapshot/Todo/1', response: { snapshot: { id: '1', title: 'initial' }, seq: 0 } },
     ]);
@@ -366,6 +367,8 @@ describe('createLocalStore', () => {
     const dbName = freshDbName();
     const ch1 = makeFakeChannel();
     const ch2 = makeFakeChannel();
+    ch1._setAck({ currentSeq: 0 });
+    ch2._setAck({ currentSeq: 0 });
 
     const fetch1 = makeFakeFetch([
       { match: '/snapshot/Todo/1', response: { snapshot: { id: '1', title: 'start' }, seq: 0 } },

@@ -7,10 +7,11 @@
 // behavior per docs/conflict-merge-policy.md; the stale-cursor rule
 // (SPEC §7.1 hard-fail re-bootstrap never truncates queued actions).
 import 'fake-indexeddb/auto';
-import { describe, it } from 'node:test';
+import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createLocalStore, OutboxEntry } from '../public/workbench-local-store.mjs';
 import { openLocalLog } from '../public/workbench-local-log.mjs';
+import { createOutboxCoordinator } from '../public/workbench-client-outbox.mjs';
 import { makeFakeChannel } from './fixtures/fake-transport.mjs';
 import { makeCrudServer } from './fixtures/fake-crud-server.mjs';
 
@@ -27,10 +28,10 @@ function freshDbName() {
 async function waitFor(probe, { timeoutMs = 4000, stepMs = 25 } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (probe()) return;
+    if (await probe()) return;
     await new Promise((r) => setTimeout(r, stepMs));
   }
-  assert.ok(probe(), 'waitFor condition not met in time');
+  assert.ok(await probe(), 'waitFor condition not met in time');
 }
 
 /**
@@ -207,6 +208,29 @@ describe('offline → reconnect → converge', () => {
     await waitFor(() => list.state.title === 'original');
     assert.equal(server.state.requests.filter((r) => r.method === 'PATCH').length, 2);
 
+    store.close();
+  });
+
+  it('suspension retains a queued action and resume sends the same durable identity', async () => {
+    const { server, transport, make } = makeStore({ seedRows: { 1: { id: '1', title: 'start' } } });
+    const store = await make();
+    const list = store.subscribe('1', {});
+    await list.ready;
+
+    transport.gate.online = false;
+    const queued = await store.update('1', { title: 'later' });
+    assert.equal(queued.status, 'queued');
+    store.suspendOutbox();
+    transport.gate.online = true;
+    store.flushOutbox();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(server.state.requests.length, 0, 'suspended coordinator sends nothing');
+    assert.equal(pendingCount(store), 1, 'the durable row survives suspension');
+
+    store.resumeOutbox();
+    await waitFor(() => pendingCount(store) === 0);
+    await waitFor(() => list.state.title === 'later');
+    assert.deepEqual(server.state.requests.map((request) => request.actionId), [queued.actionId]);
     store.close();
   });
 
@@ -414,8 +438,12 @@ describe('cross-tab outbox coherence', () => {
     assert.equal(transport.calls.length, 0, 'offline: nothing sent yet');
     assert.ok(followerSeen.some((statuses) => statuses.includes('queued')), 'followers observe queued entries');
 
-    // Reconnect: the LEADER sends, exactly once, with the follower's actionId.
+    // Reconnect: wait until the leader has observed the durable row, then
+    // explicitly kick its flusher so the assertion does not depend on a
+    // BroadcastChannel microtask race.
     transport.gate.online = true;
+    await waitFor(() => leader.outbox().some((row) => row.actionId === result.actionId));
+    leader.flushOutbox();
     await waitFor(() => transport.calls.filter((c) => c.method === 'PATCH').length === 1);
     await waitFor(() => pendingCount(leader) === 0 && pendingCount(follower) === 0);
     assert.equal(transport.calls.filter((c) => c.method === 'PATCH').length, 1, 'exactly one resend');
@@ -444,11 +472,13 @@ describe('cross-tab outbox coherence', () => {
     await followerList.ready;
 
     transport.gate.online = false;
-    await follower.update('1', { title: 'doomed edit' });
+    const queued = await follower.update('1', { title: 'doomed edit' });
     assert.equal(follower.overlayFor('1').title, 'doomed edit');
+    await waitFor(() => leader.outbox().some((row) => row.actionId === queued.actionId));
 
     server.state.revoked = true;
     transport.gate.online = true;
+    leader.flushOutbox();
     await waitFor(() => pendingCount(follower) === 0);
     const [entry] = follower.outbox();
     assert.equal(entry.status, 'rejected');
@@ -639,11 +669,29 @@ describe('per-kind conflict behavior on resend', () => {
     store.close();
   });
 
+  it('custom actions use the same durable action lane and retain exact request identity', async () => {
+    const { transport, make } = makeStore();
+    const store = await make();
+    const bump = store.action('Todo.bump', { method: 'POST', path: '/todos/bump' });
+    transport.gate.online = false;
+
+    const result = await bump({ id: '1', value: 1 });
+    assert.equal(result.status, 'queued');
+    const [row] = store.outbox();
+    assert.equal(row.kind, 'action');
+    assert.equal(row.method, 'POST');
+    assert.equal(row.url, 'http://test/todos/bump');
+    assert.equal(row.targetScope, 'Todo:1');
+    assert.deepEqual(JSON.parse(row.body), { id: '1', value: 1 });
+    store.close();
+  });
+
   it('crdt text ops stay on their own durable text outbox — the CRUD outbox never captures .apply', async () => {
     const { make } = makeStore({});
     const store = await make();
     const result = await store.apply('1', 'body', { op: 'insert', at: 0, text: 'x' });
-    assert.equal(result.status, 'outcome-unknown', 'unchanged apply semantics');
+    assert.equal(result.status, 'failed-rolled-back', 'raw apply is retired on the durable path');
+    assert.match(result.failure.message, /store\.text/);
     assert.deepEqual(store.outbox(), [], 'the CRUD outbox does not own text ops');
     store.close();
   });
@@ -726,6 +774,28 @@ describe('reload durability', () => {
 // ---------------------------------------------------------------------------
 
 describe('outbox rows in the local log', () => {
+  it('reload sweeps a committed row orphaned by a leader crash', async () => {
+    const db = freshDbName();
+    const log = await openLocalLog(db);
+    await log.outboxAppend({
+      actionId: 'committed-1', opId: 'op_1', entity: 'Todo', rowId: '1', kind: 'update',
+      payload: { title: 'x' }, body: '{"title":"x"}', targetScope: 'Todo:1',
+      status: 'committed', committedSeq: 4, resultRow: { id: '1', title: 'x' },
+      attempts: 1, createdAt: 1, updatedAt: 1, timestamp: 1,
+    });
+    log.close();
+
+    const { make } = makeStore({ db });
+    const store = await make();
+    await waitFor(async () => {
+      const check = await openLocalLog(db);
+      const rows = await check.outboxEntries(0);
+      check.close();
+      return rows.length === 0;
+    });
+    store.close();
+  });
+
   it('prune never drops outbox rows — they are live mutations, not history', async () => {
     const db = freshDbName();
     const log = await openLocalLog(db);
@@ -748,6 +818,44 @@ describe('outbox rows in the local log', () => {
   });
 });
 
+test('one coordinator routes both durable lanes and suspends without deleting either queue', async () => {
+  const calls = [];
+  const action = {
+    send: async (request) => { calls.push(['action', request]); return { status: 'queued' }; },
+    snapshot: () => [],
+    observe: () => () => {},
+    flush: () => calls.push(['flush']),
+    dismiss: () => true,
+    noteCommittedEvent: () => {},
+    setSuspended: (value) => calls.push(['action-suspended', value]),
+    close: () => calls.push(['action-close']),
+  };
+  const text = {
+    reserve: async () => ({}),
+    head: async () => null,
+    reconcile: async () => [],
+    send: async () => ({ status: 'queued' }),
+    retry: async () => ({ status: 'queued' }),
+    setSuspended: (value) => calls.push(['text-suspended', value]),
+  };
+  const coordinator = createOutboxCoordinator({ action, text });
+
+  await coordinator.send({ kind: 'update' });
+  await coordinator.text.send('Doc\0d1\0body', 'd1', 'body', 1);
+  coordinator.suspend();
+  assert.equal(coordinator.suspended, true);
+  await coordinator.text.send('Doc\0d1\0body', 'd1', 'body', 1);
+  coordinator.resume();
+  assert.equal(coordinator.suspended, false);
+  coordinator.close();
+  assert.throws(() => coordinator.send({ kind: 'update' }), /closed/);
+  assert.deepEqual(calls.filter(([name]) => name.endsWith('suspended')), [
+    ['action-suspended', true], ['text-suspended', true],
+    ['action-suspended', false], ['text-suspended', false],
+    ['text-suspended', true],
+  ]);
+  assert.ok(calls.some(([name]) => name === 'action-close'));
+});
 // ---------------------------------------------------------------------------
 // Retry wakeup — an early-firing retry timer must not strand the queue
 // ---------------------------------------------------------------------------

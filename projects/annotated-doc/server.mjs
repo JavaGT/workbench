@@ -5,6 +5,13 @@
 // ranges reference. No comment thread/entity, split/merge chrome, auth, or
 // Scope domain nouns.
 //
+// SECURITY BOUNDARY: none. This is a localhost demo — `viewAs` is a UI
+// switch between two fixed demo principals, NOT authentication (any caller
+// omitting `viewAs` is the owner). The owner-only checks below are
+// demo-coherence guards between the two views, never access control. Do not
+// expose this server beyond a trusted localhost demo without replacing
+// principalOfFromRequest with real credential-based principals.
+//
 //   node projects/annotated-doc/server.mjs
 //   open http://127.0.0.1:3460
 //
@@ -147,7 +154,11 @@ const readerPrincipal = Object.freeze({ type: 'user', id: 'reader', attributes: 
  *
  * The view-as is per-request (each browser tab carries its own `viewAs` in its
  * live-delivery query string / action document), NOT a shared cookie — two tabs
- * in one browser can be owner and reader independently. */
+ * in one browser can be owner and reader independently.
+ *
+ * NOT authentication: any value other than exactly 'reader' (including
+ * absent/garbage) resolves to the owner. See the SECURITY BOUNDARY note at
+ * the top of this file before trusting any check built on this resolver. */
 function principalOfFromRequest(req, { viewAs } = {}) {
   const url = new URL(req.url, 'http://localhost');
   const queryViewAs = url.searchParams.get('viewAs');
@@ -198,6 +209,31 @@ function listDocs(app) {
   return app.db.prepare(
     `SELECT id, project, owner FROM Doc ORDER BY id`,
   ).all();
+}
+
+// Docs visible to a principal, through the SAME recipient-authorized read the
+// single-doc path uses — the list must not leak metadata for documents the
+// caller could not open. (Demo-scale N is small; each check projects the
+// recipient snapshot.)
+async function listDocsForRecipient(app, Doc, Project, principal) {
+  const visible = [];
+  for (const doc of listDocs(app)) {
+    try {
+      const recipient = await readAnnotatedTextForRecipient({
+        app,
+        entity: Doc,
+        field: Doc.body,
+        documentId: doc.id,
+        expectedOwningScope: { entity: Project, id: doc.project },
+        principal,
+      });
+      if (recipient.kind === 'snapshot') visible.push(doc);
+    } catch {
+      // Not visible to this principal — omitted from the list, same verdict
+      // as the single-doc path's opaque 404.
+    }
+  }
+  return visible;
 }
 
 function readJson(rawReq) {
@@ -352,10 +388,18 @@ export function createAnnotatedDocApp({ db = DB_PATH } = {}) {
     }
     if (tail !== '' && req.method !== 'DELETE') return;
     if (req.method === 'GET') {
-      res.status(200).json({ docs: listDocs(app) });
+      res.status(200).json({ docs: await listDocsForRecipient(app, Doc, Project, principalOf(req)) });
       return;
     }
     if (req.method === 'POST') {
+      // Create is owner-only, like codebook mutations and retire: dispatching
+      // as the hardcoded demoPrincipal let the reader view create
+      // owner-owned documents while every other mutation checked the caller.
+      const principal = principalOf(req);
+      if (principal?.id !== DEMO_USER) {
+        res.status(403).json({ error: 'only the owner may create documents' });
+        return;
+      }
       let body;
       try {
         body = await readJson(req.raw);
@@ -371,7 +415,7 @@ export function createAnnotatedDocApp({ db = DB_PATH } = {}) {
       });
       const result = await app.dispatch({
         actionId: `create-${id}`,
-        principal: demoPrincipal,
+        principal,
         clientId: typeof body.clientId === 'string' ? body.clientId : 'demo-tab',
         ...action,
       });

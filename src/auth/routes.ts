@@ -1,24 +1,17 @@
-// The framework-owned auth battery — the routes `projects/session.mjs` hand-rolls,
-// PLUS the Set-Cookie handling that sample omits (the 0→1 auth bug: a client
-// following the exemplar is anonymous on every subsequent request because
-// `sessionPrincipalOf` reads ONLY the cookie the exemplar never sets).
+// The framework-owned auth battery (mounted at `/auth` by `.auth()`): the
+// routes `projects/session.mjs` hand-rolls PLUS the Set-Cookie handling that
+// sample omits (the 0→1 bug: following the exemplar leaves clients anonymous
+// because `sessionPrincipalOf` reads ONLY the cookie). Built from the SAME
+// public primitives an app would use — no private second auth path; bespoke
+// login mounts its own router instead.
 //
-// `.auth()` mounts this router at `/auth`. Auth is the framework's concern, not
-// the app's (`auth-entities.mjs:5-7`); following that argument to its conclusion
-// means the framework provides the *routes*, not just the entities. The routes
-// are built from the SAME public primitives an app would use to write its own
-// (`router`, `allowAnonymous`, `User`, `Session`, `sessionCookie`) — there is no
-// private second auth path here. An app that needs bespoke login behavior mounts
-// its own router instead; this is the smooth default.
+// The token travels in the fail-closed `sid` cookie, never the JSON body:
+// HttpOnly, SameSite=Lax, Path=/, Secure only in production (plain-http dev
+// must work; sessionCookie refuses secure:false in production). Login/link
+// mint a principal so they `allowAnonymous()`; logout inherits requireUser.
 //
-// The token travels in the fail-closed `sid` cookie, never the JSON body. The
-// cookie is HttpOnly (never readable by client JS), SameSite=Lax (CSRF-resistant),
-// Path=/, and Secure only in production — plain-http local dev must work, so
-// `secure` follows `config.env` (sessionCookie refuses secure:false in
-// production, so the dev drop is the only non-TLS path and it cannot leak into
-// prod). Login/link mint a principal, so they `allowAnonymous()`; logout inherits
-// the default-on `requireUser` gate — you cannot log out a session you don't have.
-//
+// Passkey routes: challenge issue/verify, registration, assertion → session,
+// list/delete. Workbench owns challenge + storage; the app owns the UI.
 // Passkey (WebAuthn) routes: challenge issue/verify, credential registration,
 // assertion verification → session minting, credential list/delete. The ceremony
 // split: workbench owns challenge issue/verify + credential storage; the app owns
@@ -61,11 +54,9 @@ import type { ResponseFacade } from '../http-response-factory.ts';
 import type { Principal } from '../principal.ts';
 
 // ---- Structural types --------------------------------------------------------
-// The router's handler chain dispatches `(req, res, next)` where req carries the
-// parsed body/params/query and the server-side principal (http-handler-chain.mjs),
-// res is the response facade, and next forwards an error to the error renderer.
-// The entity facades (User, Session, ...) are compiled bindings from the untyped
-// entity layer, so they stay `any`; the request surface is pinned here.
+// Handler chain dispatches (req, res, next): req = parsed body/params/query +
+// principal; entity facades stay `any` (untyped compiled bindings), the
+// request surface is pinned here.
 
 export interface AuthEmailSeamLike {
   send?: (app: any, payload: { to: string; subject: string; body: string }) => void;
@@ -189,11 +180,9 @@ async function authorizeScopedApiKey({
   return { ok: true };
 }
 
-// The one platform write coordinator, structurally typed so an auth router
-// mounted against a raw test db (no coordinator attached) keeps its existing
-// synchronous behavior. In a running app `createServer` attaches this exact
-// coordinator to the db handle, so `writeQueueForDatabase(db)` is the same
-// mutex the kernel's BEGIN IMMEDIATE transactions use.
+// The platform write coordinator, structurally typed so a raw test db
+// (no coordinator) keeps synchronous behavior; in a running app it is the
+// same mutex the kernel's BEGIN IMMEDIATE transactions use.
 type WriteCoordinatorLike = { run<T>(fn: () => T): Promise<T> };
 
 interface AuthRequest {
@@ -207,27 +196,20 @@ interface AuthRequest {
 type AuthResponse = ResponseFacade;
 type AuthNext = (err?: unknown) => void;
 
-// A scrypt digest of a random password that was never stored anywhere: the
-// login route verifies a miss against it so an unknown identity costs the same
-// one async scrypt a known identity's wrong password costs (see the login route).
-// The `scrypt:` prefix ensures the decoy check runs native scrypt once and
-// never falls through to legacy better-auth scrypt.
+// Scrypt of a never-stored random password: login verifies misses against it
+// so unknown identities cost the same as a known wrong password. The
+// `scrypt:` prefix keeps it on the native path (never legacy better-auth).
 const LOGIN_DECOY_HASH =
   'scrypt:57fe0f27ec0e50aae5f5a04d905cb5d5:9e2aeee12a38d92ff7d9c544c79e335c447e6c26390af3468ade7abc44390da2adc3fe72e0674c280b0d0f445284698372a45fe088fa18ac2b52e86abeb56947';
 
-// Passkey timing decoy, the same pattern as LOGIN_DECOY_HASH: an unknown
-// credential id still pays one full signature verification against this
-// never-registered P-256 key, so the authenticate route's cost and answer
-// do not reveal whether the credential exists (or why a real one failed).
+// Passkey timing decoy (LOGIN_DECOY_HASH pattern): unknown credential ids
+// still pay one full signature verification against this never-registered
+// P-256 key, so cost/answer reveal neither existence nor failure reason.
 let passkeyDecoy: { credentialId: string; publicKey: string; signCount: number } | null = null;
-function decoyStoredCredential(): { credentialId: string; publicKey: string; signCount: number } {
+function decoyStoredCredential() {
   if (!passkeyDecoy) {
     const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    passkeyDecoy = {
-      credentialId: 'decoy',
-      publicKey: publicKey.export({ type: 'spki', format: 'der' }).toString('base64url'),
-      signCount: 0,
-    };
+    passkeyDecoy = { credentialId: 'decoy', publicKey: publicKey.export({ type: 'spki', format: 'der' }).toString('base64url'), signCount: 0 };
   }
   return passkeyDecoy;
 }
@@ -238,18 +220,11 @@ const TOTP_REPLAY_TTL_MS = 120_000; // > 90s (±1 step) window
 const TOTP_REPLAY_MAX_ENTRIES = 10_000;
 const SAFE_SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-// Build the `/auth` router. `secure` follows the app env (true only in
-// production) so the same fail-closed cookie attributes apply on login and
-// logout, and plain-http dev works. The router is mounted at `/auth` by
-// `app.auth()`; the paths below are the suffixes under that mount.
-//
-// `identifyBy` declares which User field(s) a login credential is matched
-// against, in order. Defaults to `['username']` (the built-in shape). An app
-// whose users log in by email passes `identifyBy: ['email', 'username']` so a
-// posted credential is looked up by email first, then username. The credential
-// always travels in the body's `username` slot (kept for backward
-// compatibility); only the lookup columns change. Every named field MUST exist
-// on the User entity — a typo fails closed at first login with a thrown lookup.
+// Build the `/auth` router (mounted at `/auth` by `app.auth()`; paths below
+// are suffixes). `secure` follows app env (true only in production).
+// `identifyBy` declares lookup field(s) in order (default ['username']);
+// the credential always travels in the body's `username` slot. Every named
+// field MUST exist on User — a typo fails closed at first login.
 export function authRoutes({
   secure = config.env === 'production',
   identifyBy = ['username'],
@@ -996,9 +971,7 @@ export function authRoutes({
     }
     const storedCredential = Credential.findOne(Credential.credentialId.is(credId));
     if (!storedCredential) {
-      // Uniform failure + timing parity: dummy-verify against the decoy key
-      // (result discarded) so unknown-credential and bad-signature paths
-      // cost the same work and return byte-identical answers.
+      // Uniform failure + timing parity via decoy verify (discarded).
       try {
         verifyAuthentication(String(clientData.challenge), credential, decoyStoredCredential(), rp, {
           requireUserVerification,

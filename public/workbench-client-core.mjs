@@ -33,7 +33,8 @@ export function normalizeSeqSpan(seqOrSpan) {
 }
 export function decideReplay(cursor, seqOrSpan) {
   const [lo, hi] = normalizeSeqSpan(seqOrSpan);
-  const expected = (Number(cursor) || 0) + 1;
+  const cursorNumber = Number(cursor);
+  const expected = (Number.isFinite(cursorNumber) ? cursorNumber : 0) + 1;
   if (hi < expected) return { kind: 'duplicate' };
   if (lo > expected) return { kind: 'gap' };
   return { kind: 'next', cursor: hi };

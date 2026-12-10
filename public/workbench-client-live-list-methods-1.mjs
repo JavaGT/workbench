@@ -57,6 +57,9 @@ const LiveListMethods = {
     this._assertActive();
 
     if (subscriptionAck?.currentSeq > session.cursor) {
+      // Server-seen ack seq ahead of the cursor: record the session floor
+      // so an empty/short replay escalates instead of settling idle.
+      this._internals.noteServerSeen(subscriptionAck.currentSeq);
       const reconnectRetry = new Promise((resolve) => { this._retryScheduledResolve = resolve; });
       const reconnect = session.reconnect();
       void reconnect.then(() => this._finishDelivery()).catch(() => this._syncStatus());
@@ -139,6 +142,7 @@ const LiveListMethods = {
   },
   _onCheckpoint(currentSeq) {
     if (this._closed || !this._ready || currentSeq <= this.cursor) return;
+    this._internals.noteServerSeen(currentSeq);
     void this._session.reconnect().then(() => this._finishDelivery()).catch(() => this._syncStatus());
   },
   _onLiveResync(control) {

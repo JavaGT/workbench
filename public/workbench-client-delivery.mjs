@@ -75,6 +75,7 @@ return {
       deliverNow: (envelopes, generation) => S.deliverNow(envelopes, generation),
       deliverTerminal: (envelope, generation) => S.deliverTerminal(envelope, generation),
       configureRecovery: (policy) => S.configureRecovery(policy),
+      noteServerSeen: (seq) => S.noteServerSeenFloor(seq),
       whenSettled: () => S.whenSettled(),
     }),
     operations() {

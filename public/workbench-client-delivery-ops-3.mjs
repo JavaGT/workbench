@@ -183,6 +183,32 @@ S.recover = async function recover(mode, snapshotCursorFloor, retryAttempt = 0) 
       }
       if (S.closed || S.status === 'revoked' || generation !== S.recoveryGeneration) return;
       S.lastSnapshotInstalledFromReceipt = false;
+      // Server-seen floor: catchup applied cleanly but the cursor is still
+      // below a seq the server already showed us (ack/checkpoint ahead,
+      // replay empty or short). That is a gap replay owes us — escalate to
+      // snapshot recovery instead of settling live. The floor persists
+      // until covered, so a queued frame applying en route cannot clear it
+      // early (main 7b5659d3 semantics, one mechanism in the session).
+      if (!S.serverSeenFloorCovered()) {
+        const recovery = S.requestSnapshotRecovery(S.serverSeenFloor, !S.hasUnknownTransmission(), true);
+        if (!S.hasUnknownTransmission()) {
+          // The kick re-verifies coverage and throws when the replacement
+          // snapshot does not supersede the floor — that throw IS the
+          // uncovered verdict; fall through to the explicit stale marking.
+          try { await recovery; } catch { /* coverage re-checked below */ }
+        }
+        if (S.closed || S.status === 'revoked' || S.status === 'unavailable' || generation !== S.recoveryGeneration) return;
+        if (!S.serverSeenFloorCovered()) {
+          // Settle stale (recoverable) rather than throwing into another
+          // recovery round that would reinstall + re-apply and settle live
+          // below the shown seq. A later frame/checkpoint re-enters recovery.
+          if (!S.closed && S.status !== 'revoked') S.markStale();
+          return;
+        }
+        S.serverSeenFloor = null;
+      } else {
+        S.serverSeenFloor = null;
+      }
       S.finishRecoveryWarning();
       // The delayed-warning completion callback runs synchronously and may
       // close or revoke this session, or start a superseding recovery. Never
@@ -320,7 +346,11 @@ S.deliver = function deliver(envelopes, generation)  {
       S.deliveryOverflowGeneration += 1;
       S.queuedDeliveries = 0;
       try { S.onBufferOverflow?.(true); } catch { /* isolate consumers */ }
-      return S.requestSnapshotRecovery(S.deliveryFloor(envelopes), !S.hasUnknownTransmission(), false).catch(() => {});
+      // No floor: the dropped envelopes are superseded by the snapshot
+      // itself (fetched after the drop), not a receipt fence the snapshot
+      // must cover. Passing deliveryFloor would install it as receiptFloor
+      // and mark stale whenever the snapshot anchor lags the dropped seqs.
+      return S.requestSnapshotRecovery(undefined, !S.hasUnknownTransmission(), false).catch(() => {});
     }
     const overflowGeneration = S.deliveryOverflowGeneration;
     S.queuedDeliveries += 1;

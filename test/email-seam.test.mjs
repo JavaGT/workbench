@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { emailSeam, noopTransport } from '../build/email-seam.mjs';
 import { createJobQueue } from '../build/job-queue.mjs';
 import { executeFrameworkDDL } from '../build/ddl.mjs';
+import { createLog, setAmbientLog } from '../build/log.mjs';
 
 test('noopTransport is a function and resolves without throwing', async () => {
   assert.equal(typeof noopTransport, 'function');
@@ -73,6 +74,33 @@ test('emailSeam.send is a no-op warn when jobs not configured', () => {
   // Must not throw
   seam.send({}, { to: 'a@b.c', subject: 's', body: 'b' });
   seam.send(null, { to: 'a@b.c', subject: 's', body: 'b' });
+});
+
+test('emailSeam.send logs enqueue failures (sync throw and coordinated rejection) instead of swallowing', async () => {
+  const seam = emailSeam();
+  const warnings = [];
+  setAmbientLog(createLog({
+    level: 'warn',
+    format: 'json',
+    output: (...args) => warnings.push(args.join(' ')),
+  }));
+  try {
+    // Coordinated (async) rejection: logged, never unhandled.
+    seam.send(
+      { jobs: { enqueue: () => Promise.reject(new Error('coordinator closed')) } },
+      { to: 'a@b.c', subject: 's', body: 'b' },
+    );
+    // Synchronous throw: same logged path, send() does not throw.
+    seam.send(
+      { jobs: { enqueue: () => { throw new Error('queue down'); } } },
+      { to: 'a@b.c', subject: 's', body: 'b' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } finally {
+    setAmbientLog(null);
+  }
+  const failureWarns = warnings.filter((line) => line.includes('email enqueue failed'));
+  assert.equal(failureWarns.length, 2, `expected both failure modes logged, got: ${JSON.stringify(warnings)}`);
 });
 
 test('default emailSeam uses noopTransport', async () => {

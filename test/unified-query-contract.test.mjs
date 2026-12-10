@@ -1116,6 +1116,107 @@ test('B21 aggregate contracts fail closed on unsafe fields, measures, aliases an
   assert.throws(() => compileQueryAggregate({ ...base, sort: [{ key: 'n', direction: 'asc' }, { key: 'N', direction: 'desc' }] }, CodeApplication), /duplicate sort key/);
   assert.throws(() => compileQueryAggregate({ ...base, groupBy: Array(5).fill('codeId') }, CodeApplication), /at most 4/);
   assert.throws(() => compileQueryAggregate({ ...base, limit: 501 }, CodeApplication), /1 through 500/);
+  assert.throws(() => compileQueryAggregate({ ...base, limit: 0 }, CodeApplication), /1 through 500/);
+  assert.throws(() => compileQueryAggregate({ ...base, offset: 100001 }, CodeApplication), /0 through 100000/);
+  assert.throws(() => compileQueryAggregate({ ...base, offset: null }, CodeApplication), /0 through 100000/);
+  assert.throws(
+    () => compileQueryAggregate({ ...base, measures: Array.from({ length: 9 }, (_, i) => ({ op: 'count', alias: `m${i}` })) }, CodeApplication),
+    /1 through 8 entries/,
+  );
+  assert.throws(
+    () => compileQueryAggregate({ ...base, sort: Array.from({ length: 5 }, () => ({ key: 'n', direction: 'asc' })) }, CodeApplication),
+    /at most 4 entries/,
+  );
+});
+
+test('B21 __proto__ measure alias is preserved as an own property (review P1)', () => {
+  const { db, CodeApplication } = setupAnalytics();
+  try {
+    const compiled = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: ['codeId'],
+      measures: [{ op: 'count', alias: '__proto__' }],
+      limit: 10,
+    }, CodeApplication);
+    const result = executeQueryAggregate(db, CodeApplication, alice, compiled);
+    const row = result.rows.find((candidate) => candidate.codeId === 'codeA');
+    assert.ok(row, 'codeA group present');
+    assert.equal(Object.prototype.hasOwnProperty.call(row, '__proto__'), true);
+    assert.equal(row['__proto__'], 2);
+  } finally {
+    db.close();
+  }
+});
+
+test('B21 execute revalidates a fabricated compiled aggregate (review P1)', () => {
+  const { db, CodeApplication } = setupAnalytics();
+  try {
+    const compiled = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: ['codeId'],
+      measures: [{ op: 'count', alias: 'n' }],
+      limit: 10,
+    }, CodeApplication);
+    // Negative LIMIT is unbounded in SQLite: a tampered compiled value must
+    // fail closed at execute instead of widening the read.
+    assert.throws(
+      () => executeQueryAggregate(db, CodeApplication, alice, { ...compiled, limit: -1 }),
+      (err) => err instanceof QueryScopedReadError,
+    );
+    assert.throws(
+      () => executeQueryAggregate(db, CodeApplication, alice, {
+        ...compiled,
+        measures: [{ op: 'count) AS n; DROP TABLE CodeApplication; --', alias: 'n' }],
+      }),
+      (err) => err instanceof QueryScopedReadError,
+    );
+    assert.throws(
+      () => executeQueryAggregate(db, CodeApplication, alice, {
+        ...compiled,
+        sort: [{ key: 'n', direction: 'desc; DROP TABLE CodeApplication' }],
+      }),
+      (err) => err instanceof QueryScopedReadError,
+    );
+    assert.throws(
+      () => executeQueryAggregate(db, CodeApplication, alice, { ...compiled, identity: 'forged' }),
+      (err) => err instanceof QueryScopedReadError && /identity/.test(err.message),
+    );
+    assert.throws(
+      () => executeQueryAggregate(db, CodeApplication, alice, null),
+      (err) => err instanceof QueryScopedReadError,
+    );
+    // Table untouched by the injection attempts above.
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM CodeApplication').get().n, 6);
+  } finally {
+    db.close();
+  }
+});
+
+test('B21 empty-set aggregate semantics: count is 0, sum/avg/min/max are SQL NULL (documented)', () => {
+  const { db, CodeApplication } = setupAnalytics();
+  try {
+    const nobody = { type: 'user', id: 'nobody' };
+    const compiled = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: [],
+      measures: [
+        { op: 'count', alias: 'n' },
+        { op: 'sum', alias: 'totalMs', field: 'startMs' },
+        { op: 'avg', alias: 'meanMs', field: 'startMs' },
+        { op: 'min', alias: 'loMs', field: 'startMs' },
+        { op: 'max', alias: 'hiMs', field: 'startMs' },
+      ],
+      limit: 10,
+      includeTotal: true,
+    }, CodeApplication);
+    const result = executeQueryAggregate(db, CodeApplication, nobody, compiled);
+    assert.equal(result.rows.length, 1, 'ungrouped aggregate always yields one totals row');
+    assert.deepEqual({ ...result.rows[0] }, { n: 0, totalMs: null, meanMs: null, loMs: null, hiMs: null });
+    assert.equal(result.totalGroups, 1);
+    assert.equal(result.hasMore, false);
+  } finally {
+    db.close();
+  }
 });
 
 test('B5 corpus: saved-list and Insights boolean forms execute as typed authorized pages', () => {

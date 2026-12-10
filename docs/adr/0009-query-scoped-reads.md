@@ -257,6 +257,14 @@ query contract rather than adding a second read machine:
 - Results are bounded to 500 rows and offset 100,000, optionally include the
   total group count, and carry the same `_CommittedRevision.actions` token as
   row pages. Rows, totals and revision are read in one SQLite snapshot.
+- Execute revalidates the compiled value through the same compiler (identity
+  must match), mirroring the row path: a fabricated `CompiledQueryAggregate`
+  cannot widen bounds or inject SQL through ops/directions.
+- Empty-set semantics are SQL semantics: an ungrouped aggregate over zero
+  authorized rows yields one row with `count = 0` and `sum`/`avg`/`min`/`max`
+  = NULL; `countDistinct` ignores NULLs. Dimension and measure values are raw
+  stored cells (booleans as 0/1, dates as epoch ms), not row-page hydrated
+  values — callers needing hydration compose above this contract.
 - No raw SQL, free-form query program, service account or direct-SQL exception
   is introduced.
 

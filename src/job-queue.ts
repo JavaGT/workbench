@@ -910,11 +910,10 @@ export function createJobQueue({
   // (principalKey + operations), so enforcement is identical whether the job was
   // enqueued in this process, a prior process, or a separate worker.
   //
-  // `once()` runs one claim→fn→submit cycle and returns the result (or null when
-  // nothing claimable) — awaitable for deterministic tests. The poll loop calls
-  // once() on `pollIntervalMs`. `stop()` halts the loop. The fn's thrown error →
-  // failed result → substrate retry/dead-letter policy; its return value →
-  // completed result.
+  // `once()` runs one claim→fn→submit cycle (null when nothing claimable) —
+  // awaitable for deterministic tests. The poll loop calls it on
+  // `pollIntervalMs` (poll failures warn, never reject unhandled); `stop()`
+  // halts the loop. fn throw → failed result → retry/dead-letter; return → completed.
   function work(kind: string, fn: (job: JobRow) => unknown | Promise<unknown>, { principal, operations, pollIntervalMs: intervalMs = pollIntervalMs, handlerTimeoutMs: workTimeoutMs }: { principal: MachinePrincipal; operations: readonly string[]; pollIntervalMs?: number; handlerTimeoutMs?: number }): { once(): Promise<{ job: JobRow; result: SubmitResult; denied?: string } | null>; stop(): void; workerId: string } {
     if (!kind) throw new Error('work: kind is required');
     if (typeof fn !== 'function') throw new Error('work: fn must be a function');
@@ -922,7 +921,6 @@ export function createJobQueue({
       throw new Error('work: an attributable machine principal is required (machinePrincipal({ id, operations })) — operational work never runs unattributed');
     }
     const declared = normalizeDeclaredOperations(operations, 'work');
-    // Per-worker override, else the queue-wide bound; absent = no timeout.
     const timeoutMs = normalizeHandlerTimeout(workTimeoutMs, 'work') ?? defaultHandlerTimeoutMs;
     const workerId = `in-process:${kind}:${randomUUID()}`;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -1038,11 +1036,13 @@ export function createJobQueue({
     function start() {
       if (pollTimer || pollWatcher || stopped) return;
       if (!Number.isFinite(intervalMs)) return;
+      // Shared caught poll for both drivers (clock catches only sync throws).
+      const poll = () => { void once().catch((err) => getLog().warn('system', 'job worker poll failed', { err, kind })); };
       if (clock) {
-        pollWatcher = clock.add({ name: `job-worker-${kind}`, intervalMs, fn: () => void once() });
+        pollWatcher = clock.add({ name: `job-worker-${kind}`, intervalMs, fn: poll });
         return;
       }
-      pollTimer = setInterval(() => { void once().catch((err) => getLog().warn('system', 'job worker poll failed', { err, kind })); }, intervalMs);
+      pollTimer = setInterval(poll, intervalMs);
       if (typeof pollTimer.unref === 'function') pollTimer.unref();
     }
     function stop() {

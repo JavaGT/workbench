@@ -40,6 +40,7 @@ import { getAnnotatedTextCompiledMetadata } from './annotated-text-field.mjs';
 
 
 import { rawRow } from './entity/query.mjs';
+import { tryParseScopeKey } from './scope-handle.mjs';
 
 
 
@@ -181,10 +182,13 @@ function opsWellFormed(operations       , beforeFrontier         )          {
 }
 
 function scopeParts(scope         )                                               {
-  if (typeof scope !== 'string') return { entity: null, id: null };
-  const idx = scope.indexOf(':');
-  if (idx <= 0) return { entity: null, id: null };
-  return { entity: scope.slice(0, idx), id: scope.slice(idx + 1) };
+  // The Scope-handle grammar is the one authority for scope-key parsing
+  // (fail-closed tryParseScopeKey): an ad-hoc split accepted empty ids
+  // ('Doc:' -> id ''), which then defeated the documentId fallback below,
+  // and dotted entity names the grammar rejects. Null here preserves this
+  // function's fall-through-to-document intent.
+  const parsed = tryParseScopeKey(scope          );
+  return parsed ? { entity: parsed.entity, id: parsed.id } : { entity: null, id: null };
 }
 
 /**

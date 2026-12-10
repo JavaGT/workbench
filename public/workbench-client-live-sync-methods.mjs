@@ -2,7 +2,7 @@
 // ./workbench-client.mjs; this module is loaded by the browser over HTTP.
 import { ClientClosedError, backoffDelay, isPlainJsonObject, subscribeEnvelope } from './workbench-client-core.mjs';
 import { WorkbenchFailureError, isWorkbenchFailure } from './workbench-client-errors.mjs';
-import { LiveSyncSession } from './workbench-client-live-sync.mjs';
+import { LiveSyncSession, isValidEntityIdParts } from './workbench-client-live-sync.mjs';
 
 const LiveSyncSessionMethods = {
 clearCaret({ entity, id, field }) {
@@ -151,11 +151,26 @@ _subscriptionEnvelope(key, sub) {
     if (sub.envelope) return sub.envelope;
     const nullSep = key.indexOf('\0');
     if (nullSep > 0) {
-      return subscribeEnvelope(key.slice(0, nullSep), key.slice(nullSep + 1), sub);
+      const entityPart = key.slice(0, nullSep);
+      const idPart = key.slice(nullSep + 1);
+      if (isValidEntityIdParts(entityPart, idPart)) {
+        return subscribeEnvelope(entityPart, idPart, sub);
+      }
+      return { type: 'subscribe', scope: `${entityPart}:${idPart}` };
     }
     const colon = key.indexOf(':');
+    // Mirror the Scope-handle grammar (src/scope-handle.ts): the entity/id
+    // subscribe form is only valid with a non-empty id and a grammar-valid
+    // entity (no '.'; ':' impossible before the first colon). Anything else
+    // ('Doc:', 'a.b:1') stays in raw scope form for the server to judge,
+    // instead of minting an entity/id envelope the grammar would reject.
+    // (The generated-grammar embed should absorb this predicate.)
     if (colon > 0) {
-      return subscribeEnvelope(key.slice(0, colon), key.slice(colon + 1), sub);
+      const entityPart = key.slice(0, colon);
+      const idPart = key.slice(colon + 1);
+      if (isValidEntityIdParts(entityPart, idPart)) {
+        return subscribeEnvelope(entityPart, idPart, sub);
+      }
     }
     const envelope = { type: 'subscribe', scope: key };
     const interest = {};

@@ -223,18 +223,16 @@ function classifyNativeInsert(handle: ContributionHandle, payload: unknown): Con
   if (!documentIdPresent(payload)) return 'barrier';
   // Strict-equivalent classification (hostile review MAJOR 1): the retired
   // classifier only called an action eligible after the FULL v9 offset-edit
-  // shape validation (assertV9AnnotatedTextOffsetEditPayload) AND a non-empty
-  // text.insert edit. A malformed persisted receipt (missing fields, wrong
+  // shape validation (assertV9AnnotatedTextOffsetEditPayload) AND a supported
+  // edit kind. A malformed persisted receipt (missing fields, wrong
   // types, bad offsets/position tokens) must never reconstruct as eligible on
   // cursor/list reconstruction. Per the rev-2 matrix, classification fails
-  // CLOSED: malformed/non-insert native actions are BARRIERS (the "unsupported
-  // annotated action is a barrier" law) — the cursor cleaves there instead of
-  // exposing an older insert across it. There is no annotated-move special case.
-  //
-  // #174 exception: `annotation.update` is also ELIGIBLE — it is a semantic
-  // atomic step whose compensation rides its own captured before/after image
-  // fact (annotated-text.annotation-update), with compare-and-compensate no-ops
-  // when the live state moved on.
+  // CLOSED: malformed or unsupported native actions are BARRIERS (the
+  // "unsupported annotated action is a barrier" law) — the cursor cleaves
+  // there instead of exposing an older insert across it. There is no
+  // annotated-move special case. Eligible kinds: text.insert (incl. paste),
+  // annotation.update (#174), and native text.delete/text.replace
+  // (compensated through v16 replay).
   let command: { edit: { kind: string; text?: string } };
   try {
     command = assertV9AnnotatedTextOffsetEditPayload(handle.entity, handle.fieldName, payload);

@@ -63,7 +63,7 @@ export function regionDeclarationsFor(compiledMeta: any, descriptor: any): Regio
       placeholder: compiledMeta?.protectingFamilies?.[family]?.placeholder,
       // A protecting family with `access` but no `protects` is legal; the
       // policy source is part of the declaration identity either way. This
-      // must match `regionDeclarationsFromAuthored` exactly.
+      // builder is the single declaration-assembly seam for every path.
       accessPolicySource: typeof access === 'function'
         ? Function.prototype.toString.call(access)
         : null,

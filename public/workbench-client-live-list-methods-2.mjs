@@ -148,8 +148,9 @@ _applyFieldOp(field, op, event) {
         break;
 
       case 'added':
-      case 'changed': {
-        // Map add/change — {member, role}
+      case 'roleChanged': {
+        // Map add/role-change — {member, role} (server strategy/map.ts
+        // emits 'added' and 'roleChanged', never a bare 'changed').
         const m = { ...(this._state?.[field] ?? {}) };
         m[data.member] = data.role;
         this._writableState();

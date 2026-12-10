@@ -16,9 +16,9 @@
 // finalizes out-of-band (promote pending → final) via the cursor-backed
 // blob-finalize consumer (blob-lifecycle.mjs) — crash recovery for a missed
 // finalize replays from committed events, not from a reaper scan. The reaper
-// here sweeps orphans/danglers only: bytes with no committed-event trail to
-// replay from (an abandoned upload, or bytes a removed row no longer
-// references).
+// here sweeps orphans/danglers and row-less torn pending files (#132): bytes
+// with no committed-event trail to replay from (an abandoned upload, or bytes
+// a removed row no longer references).
 //
 // This module fuses METADATA (the BlobStore table) + LIFECYCLE (the
 // pending→adopt→finalize state machine, the reaper's orphan/dangler sweep).
@@ -52,9 +52,11 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 
-import { BlobSlotNotFoundError, fsBlobs, hasPathFor,                                            } from './fs-blobs.mjs';
+import { BlobSlotNotFoundError, fsBlobs, hasPathFor,                                                                   } from './fs-blobs.mjs';
 
 
+import { isReferenced, prepareReferenceQueries } from './blob-reference-queries.mjs';
+import { getLog } from './log.mjs';
 
 /** Default maximum upload size in bytes for streaming uploads (50 MiB). */
 export const DEFAULT_BLOB_MAX_BYTES = 50 * 1024 * 1024;
@@ -654,7 +656,7 @@ export function createBlobStore({ root, stagingRoot, db, bytes, lowDiskHeadroomB
     // the cleanup-retry, refcount, and replaced sweeps (a declared table that
     // is not (yet) provisioned holds no rows and so references nothing — the
     // same discipline as the pre-#94 reaper).
-    const referenceQueries = prepareReferenceQueries(census);
+    const referenceQueries = prepareReferenceQueries(db, census);
 
     // ONE eligibility gate, shared by the durable-cleanup retry and the three
     // fresh sweeps (S6/A5): a row is reapable only when its STATUS's own rule
@@ -744,23 +746,29 @@ export function createBlobStore({ root, stagingRoot, db, bytes, lowDiskHeadroomB
       }
     }
 
-    return { orphans, danglers };
-  }
-
-  // Compile the census's reference existence queries ONCE per sweep. A
-  // declared table that is not (yet) provisioned holds no rows and so
-  // references nothing (skipped after one catalog check) — the same discipline
-  // as the pre-#94 reaper, extracted so the adopted + replaced sweeps share one
-  // query set.
-  function prepareReferenceQueries(census            )                                                 {
-    const existingTables = new Set        ();
-    const tableStmt = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
-    for (const ref of census.references) {
-      if (!existingTables.has(ref.table) && tableStmt.get(ref.table)) existingTables.add(ref.table);
+    // 4. Row-less pending-slot sweep (#132): a torn staged write whose
+    // best-effort unlink failed leaves a pending file NO row references —
+    // the row sweeps above cannot see it (they key on BlobStore rows).
+    // Enumerate pending slots via the byte-store seam (absent on memory,
+    // which skips this step) and delete only files BOTH older than `ttl`
+    // and row-less, via the one remove() path, verified before logging.
+    // Fail closed per entry (row, young/future mtime, failed removal).
+    let pendingSlots                              = [];
+    try { pendingSlots = store.listPendingSlots?.() ?? []; } catch { pendingSlots = []; }
+    for (const slot of pendingSlots) {
+      if (!Number.isFinite(slot.modifiedAtMs) || now - slot.modifiedAtMs < ttl) continue;
+      try {
+        if (db.prepare('SELECT 1 FROM BlobStore WHERE id = ?').get(slot.id)) continue;
+        if (db.prepare('SELECT 1 FROM _PendingBlob WHERE blobId = ?').get(slot.id)) continue;
+        remove(slot.id, { pending: true });
+        if (exists(slot.id, { pending: true })) continue;
+        getLog().debug('system', 'swept orphaned pending blob file', { filename: slot.filename, id: slot.id });
+      } catch {
+        continue;
+      }
     }
-    return census.references
-      .filter((ref) => existingTables.has(ref.table))
-      .map((ref) => ({ query: db.prepare(`SELECT 1 FROM "${ref.table}" WHERE "${ref.column}" = ? LIMIT 1`) }));
+
+    return { orphans, danglers };
   }
 
   // stat surfaces the row's FULL metadata (S6/A5): replacement state
@@ -827,13 +835,4 @@ export function createBlobStore({ root, stagingRoot, db, bytes, lowDiskHeadroomB
     capabilities: store.capabilities,
     ...internalHandle,
   };
-}
-
-// One reference is enough to keep a generation alive: the shared existence
-// test used by the refcount + replaced sweeps.
-function isReferenced(referenceQueries                                                , id        )          {
-  for (const { query } of referenceQueries) {
-    if (query.get(id)) return true;
-  }
-  return false;
 }

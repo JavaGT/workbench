@@ -13,13 +13,15 @@ import { text, ref, blob, scope, grant, read, write, subscribe } from '../build/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import workbench, {
   entity } from '../build/internal.mjs';
 import { declaredBlobField } from '../build/server.mjs';
+import { createLog, withLog } from '../build/log.mjs';
+import { fsBlobs } from '../build/fs-blobs.mjs';
 
 function photoNote() {
   return entity('Note', {
@@ -251,4 +253,118 @@ test('a declared reference whose table is not provisioned is skipped, not fatal'
   await app.sweepBlobs();
 
   assert.equal(app.blobs.stat(up.id), undefined, 'no table means no reference — the blob is reaped as a dangler without a crash');
+});
+
+// ---- row-less torn pending files (#132) ------------------------------------
+// writePendingStream's best-effort unlink can fail after a maxBytes abort or
+// mid-stream failure, leaving a torn pending file NO BlobStore row references.
+// The row sweeps above key on rows and cannot see it; reap step 4 enumerates
+// the pending slot directory and deletes only files older than the
+// abandoned-upload TTL with no matching durable row. Time is faked by
+// backdating file mtimes (utimesSync) — no sleeps.
+
+function backdateFile(file, agoMs) {
+  const when = new Date(Date.now() - agoMs);
+  utimesSync(file, when, when);
+}
+
+function sweepWithLog(app) {
+  const entries = [];
+  const log = createLog({ level: 'debug', output: (level, channel, message, ctx) => entries.push({ level, channel, message, ctx }) });
+  return withLog(log, () => app.sweepBlobs()).then(() => entries);
+}
+
+const OLD_MS = 2 * 3600_000; // older than the default 1h abandoned-upload TTL
+
+test('#132: an old row-less torn pending file is swept and the removal is debug-logged with its filename', async (t) => {
+  const { app, root } = await harness(t);
+  const torn = path.join(root, 'torn1.pending');
+  writeFileSync(torn, Buffer.from('torn bytes'));
+  backdateFile(torn, OLD_MS);
+  // A FINAL slot is never a pending-sweep candidate, row or no row.
+  const finalOnly = path.join(root, 'tornfinal');
+  writeFileSync(finalOnly, Buffer.from('final bytes'));
+  backdateFile(finalOnly, OLD_MS);
+
+  const entries = await sweepWithLog(app);
+
+  assert.ok(!existsSync(torn), 'the old row-less pending file was swept');
+  assert.ok(existsSync(finalOnly), 'final slots are outside the pending sweep');
+  const removals = entries.filter((e) => e.level === 'debug' && e.ctx?.filename === 'torn1.pending');
+  assert.equal(removals.length, 1, 'the removal is logged exactly once at debug with the filename');
+  assert.equal(removals[0].ctx.id, 'torn1');
+});
+
+test('#132: a young row-less pending file survives the sweep (it may still be claimed)', async (t) => {
+  const { app, root } = await harness(t);
+  const torn = path.join(root, 'torn2.pending');
+  writeFileSync(torn, Buffer.from('maybe still streaming'));
+  // fresh mtime — younger than the TTL, so the file may belong to an
+  // in-flight staged write whose row has simply not been recorded yet.
+
+  const entries = await sweepWithLog(app);
+
+  assert.ok(existsSync(torn), 'the young row-less pending file survives');
+  assert.equal(entries.filter((e) => e.ctx?.filename === 'torn2.pending').length, 0, 'no removal was logged');
+});
+
+test('#132: an old pending file WITH a matching durable row survives (the row sweeps own its lifecycle)', async (t) => {
+  const { app, root } = await harness(t);
+  app.blobs.upload({ bytes: Buffer.from('row-backed'), id: 'rowkept' });
+  const pending = path.join(root, 'rowkept.pending');
+  assert.ok(existsSync(pending), 'the pending file landed');
+  // Backdate only the FILE; the row's createdAt stays fresh, so the orphan
+  // row sweep must also keep it — isolating the pending sweep's row check.
+  backdateFile(pending, OLD_MS);
+
+  const entries = await sweepWithLog(app);
+
+  assert.ok(existsSync(pending), 'a pending file with a matching row is never swept by the row-less sweep');
+  assert.ok(app.blobs.stat('rowkept'), 'the matching row survives with its file');
+  assert.equal(entries.filter((e) => e.ctx?.filename === 'rowkept.pending').length, 0, 'no removal was logged');
+});
+
+test('#132: doubtful pending-directory entries are skipped, never deleted', async (t) => {
+  const { app, root } = await harness(t);
+  const unparseable = path.join(root, 'bad name.pending');
+  writeFileSync(unparseable, Buffer.from('not a blob id'));
+  backdateFile(unparseable, OLD_MS);
+  const dirSlot = path.join(root, 'dirslot.pending');
+  mkdirSync(dirSlot);
+  backdateFile(dirSlot, OLD_MS);
+
+  await sweepWithLog(app);
+
+  assert.ok(existsSync(unparseable), 'an unparseable filename is skipped (fail closed)');
+  assert.ok(existsSync(dirSlot), 'a directory is not a pending file and is skipped');
+});
+
+test('#132: the stagingRoot layout is swept (stagingRoot/<id>); only the live layout is enumerated', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  const base = mkdtempSync(path.join(tmpdir(), 'express-blobreap-staging-'));
+  const root = path.join(base, 'blobs');
+  const stagingRoot = path.join(base, 'staging');
+  const app = workbench({ db, blobs: fsBlobs({ root, stagingRoot }) });
+  app.mount('/notes', photoNote());
+  await app.ddl();
+  app.listen(0, { principalOf: () => ({ id: 'u1' }) });
+  await app.ready;
+  t.after(async () => { await app.shutdown(); db.close(); rmSync(base, { recursive: true, force: true }); });
+
+  const torn = path.join(stagingRoot, 'stagetorn');
+  writeFileSync(torn, Buffer.from('torn staged bytes'));
+  backdateFile(torn, OLD_MS);
+  // A legacy <root>/<id>.pending file is NOT this store's live pending
+  // layout (its pending slots stage under stagingRoot) — this store never
+  // enumerates or deletes it. The legacy layout is swept by stores built
+  // without a stagingRoot, as the tests above prove.
+  const legacy = path.join(root, 'legacy1.pending');
+  writeFileSync(legacy, Buffer.from('not my layout'));
+  backdateFile(legacy, OLD_MS);
+
+  const entries = await sweepWithLog(app);
+
+  assert.ok(!existsSync(torn), 'the old row-less staging file was swept');
+  assert.ok(existsSync(legacy), 'files outside the live pending layout are untouched');
+  assert.equal(entries.filter((e) => e.level === 'debug' && e.ctx?.filename === 'stagetorn').length, 1, 'the staging removal is debug-logged with its filename');
 });

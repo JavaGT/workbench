@@ -624,6 +624,18 @@ export class BlobTooLargeError extends Error {
 }
 
 /**
+ * One pending slot found by `listPendingSlots`: the blob id it stages, the
+ * filename it lives under, and its last-modified instant (epoch ms). The
+ * reaper deletes a slot only when it is older than the abandoned-upload TTL
+ * AND no durable row references its id — the byte store merely enumerates.
+ */
+export interface PendingSlotEntry {
+  readonly id: string;
+  readonly filename: string;
+  readonly modifiedAtMs: number;
+}
+
+/**
  * The byte-store contract — what `createBlobStore`'s `bytes` option must
  * provide, and what any conforming backend (fs, memory, or a future S3
  * adapter) guarantees. Each method's guarantee is PART OF THE TYPE: the blob
@@ -746,6 +758,15 @@ export interface ByteStore {
    * `null` (or omits the member).
    */
   freeBytes?(): number | null;
+
+  /**
+   * OPTIONAL: enumerate this backend's pending slots as
+   * `{ id, filename, modifiedAtMs }` entries, for the reaper's row-less
+   * torn-file sweep (#132). Only regular files whose names parse as a
+   * pending slot in this backend's live layout are returned; backends
+   * whose pending slots cannot outlive the process (memory) omit it.
+   */
+  listPendingSlots?(): readonly PendingSlotEntry[];
 }
 
 // Compiled blob-reference census (S6/A3): one deterministic registry of every

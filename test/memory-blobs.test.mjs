@@ -30,6 +30,11 @@ test('memoryBlobs declares honest capabilities — ephemeral durability, in-proc
   });
 });
 
+test('memoryBlobs omits listPendingSlots — the reaper pending sweep is gated on the fs seam (#132)', () => {
+  const store = memoryBlobs();
+  assert.equal(store.listPendingSlots, undefined, 'ephemeral pending slots cannot outlive the process, so no directory sweep exists to gate');
+});
+
 test('durability is in-process only — a fresh backing (a process boundary) sees nothing', () => {
   const first = memoryBlobs();
   first.writePending('x', Buffer.from('in-process'));

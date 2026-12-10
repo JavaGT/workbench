@@ -87,6 +87,14 @@
 //     it; `ephemeral` (memory) omits it. The blob store's upload guard fails
 //     closed when a durable backend cannot declare free space.
 //
+//   listPendingSlots()
+//     OPTIONAL: enumerate the pending slot directory as { id, filename,
+//     modifiedAtMs } entries. Only REGULAR FILES whose names parse as a
+//     pending slot in this backend's live layout are returned; an unreadable
+//     directory yields NO entries (a sweep fails closed, never guesses).
+//     The blob reaper uses it to find row-less torn pending files (#132);
+//     memory omits it — its pending slots cannot outlive the process.
+//
 //   pathFor(id, { pending }) — RETIRED from the portable contract (S6/A2)
 //     The physical path of a slot. No longer part of `ByteStore`: the surface
 //     consumed by application code and the /blobs route must not use a physical
@@ -126,6 +134,7 @@ import {
   existsSync,
   statSync,
   statfsSync,
+  readdirSync,
   createReadStream,
   createWriteStream,
 } from 'node:fs';
@@ -133,6 +142,10 @@ import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
+
+import { BlobSlotNotFoundError, BlobTooLargeError, abortError, validateBlobRange } from './blob-slot-contract.mjs';
+
+export { BlobSlotNotFoundError, BlobTooLargeError, abortError, validateBlobRange };
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -165,35 +178,15 @@ const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 // must keep it, because the lifecycle in blob-store.ts depends on these
 // semantics. See the module header for the narrative version.
 
-// The contract's typed MISSING-SLOT signal. A conforming backend MUST throw an
-// instance of this (never a bare Error) when a read targets a slot that has no
-// bytes — the pending-blob claim machinery distinguishes "the pending slot is
-// gone, read the final slot" from "the bytes failed to read" by this TYPE,
-// never by a message string: a conforming backend phrases its message however
-// it likes (ENOENT-style, S3 "NoSuchKey", …). Callers must never treat any
-// other error as a missing slot.
-export class BlobSlotNotFoundError extends Error {
-  constructor(message = 'blob not found') {
-    super(message);
-    this.name = 'BlobSlotNotFoundError';
-  }
-}
+// One pending slot found by listPendingSlots: the blob id it stages, the
+// filename it lives under, and its last-modified instant (epoch ms). The
+// reaper deletes a slot only when it is older than the abandoned-upload TTL
+// AND no durable row references its id — the byte store merely enumerates.
 
-// The typed signal writePendingStream throws when the streamed payload exceeds
-// `maxBytes` — raised MID-STREAM (the write aborts as soon as the bound is
-// crossed, never after buffering the whole payload). Carries both the limit
-// and the byte count received when the abort fired. Consumers branch on this
-// TYPE, never on a message string, exactly like BlobSlotNotFoundError.
-export class BlobTooLargeError extends Error {
-           limit        ;
-           received        ;
-  constructor(limit        , received         ) {
-    super(received === undefined ? `blob exceeds ${limit} bytes` : `blob exceeds ${limit} bytes (received ${received})`);
-    this.name = 'BlobTooLargeError';
-    this.limit = limit;
-    this.received = received ?? limit;
-  }
-}
+
+
+
+
 
 
 
@@ -326,6 +319,15 @@ export class BlobTooLargeError extends Error {
 
 
 
+
+
+
+
+
+
+
+
+
 // TEST/DEBUG-ONLY introspection handle — pathFor was RETIRED from the portable
 // ByteStore surface (S6/A2): no production caller may use a physical path to
 // authorize, read, or locate bytes. It survives only on the concrete
@@ -346,16 +348,6 @@ function safeId(id         )       {
   }
 }
 
-// The error a cancelled stream surfaces, shaped like Node's AbortError (name
-// 'AbortError', message 'The operation was aborted') so callers and tests treat
-// cancellation uniformly whether the backend is fs or memory.
-function abortError()        {
-  const error = new Error('The operation was aborted');
-  error.name = 'AbortError';
-  return error;
-}
-
-export { abortError };
 
 
 
@@ -375,32 +367,6 @@ export { abortError };
 
 
 
-
-
-// Range validation shared by every byte read (buffered and streaming) across
-// conforming backends, so the strict-bound guarantees are ONE code path. Reads
-// reject negative / non-finite / non-integer / inverted bounds cleanly (→
-// throw) rather than handing a bogus position to the underlying store; the
-// upper bound clamps to the byte length, so `null`/`undefined` end (and
-// open-ended → EOF via Infinity) mean "to the end". Infinity stays an EOF
-// sentinel ONLY for `end` — an Infinity `start` is rejected.
-export function validateBlobRange(
-  size        ,
-  [start, end]                                ,
-)                                                 {
-  const startValue = start ?? 0;
-  if (!Number.isFinite(startValue) || startValue < 0 || !Number.isInteger(startValue)) {
-    throw new Error('invalid blob range: start');
-  }
-  const endValue = end == null ? size : Math.min(end, size);
-  if (!Number.isFinite(endValue) || endValue < 0 || !Number.isInteger(endValue)) {
-    throw new Error('invalid blob range: end');
-  }
-  if (endValue < startValue) {
-    throw new Error('invalid blob range: end < start');
-  }
-  return { start: startValue, end: endValue, length: endValue - startValue };
-}
 
 export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes }                )                                       {
   if (defaultMaxBytes !== undefined && (!Number.isFinite(defaultMaxBytes) || defaultMaxBytes < 0)) {
@@ -609,6 +575,37 @@ export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes }        
     }
   }
 
+  // Enumerate the pending slot directory for this store's ONE live pending
+  // layout (stagingRoot/<id> when a staging root is given, else the legacy
+  // <root>/<id>.pending): a store instance serves exactly one layout, so
+  // its reaper (#132) sweeps exactly that layout's files. Fail closed: an
+  // unreadable directory yields no candidates, and non-regular files or
+  // unparseable names are skipped — never returned for deletion.
+  function listPendingSlots()                     {
+    const pendingDir = stagingRoot ?? root;
+    let dirents          ;
+    try {
+      dirents = readdirSync(pendingDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const slots                     = [];
+    for (const dirent of dirents) {
+      if (!dirent.isFile()) continue;
+      const filename = dirent.name;
+      const id = stagingRoot ? filename : filename.endsWith('.pending') ? filename.slice(0, -'.pending'.length) : '';
+      if (!ID_PATTERN.test(id)) continue;
+      let modifiedAtMs        ;
+      try {
+        modifiedAtMs = statSync(path.join(pendingDir, filename)).mtimeMs;
+      } catch {
+        continue;
+      }
+      if (Number.isFinite(modifiedAtMs)) slots.push({ id, filename, modifiedAtMs });
+    }
+    return slots;
+  }
+
   // Free bytes on the filesystem holding the final slots, via statfs (bavail ×
   // frsize = bytes available to this process). Throws never — an unreadable
   // statfs returns null so the caller can fail closed.
@@ -634,6 +631,7 @@ export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes }        
     remove,
     exists,
     statSlot,
+    listPendingSlots,
     freeBytes,
     pathFor,
   };

@@ -155,8 +155,26 @@ interface StatusError {
   status?: unknown;
   message?: unknown;
   code?: unknown;
+  errcode?: unknown;
   details?: unknown;
   failure?: WorkbenchFailure;
+}
+
+/**
+ * SQLite constraint failures wear a different code per driver: Bun and
+ * better-sqlite3 throw `SQLITE_CONSTRAINT_*`; node:sqlite throws
+ * `ERR_SQLITE_ERROR` with the numeric extended result code in `errcode`
+ * (2067 is CONSTRAINT_UNIQUE; the low byte, 19, is SQLITE_CONSTRAINT). The
+ * raw sqlite message is shared across drivers, so it is the last signal —
+ * accepted only beside a sqlite code, never from a bare user error.
+ */
+function isSqliteConstraintFailure(e: StatusError | null | undefined): boolean {
+  if (!e) return false;
+  if (typeof e.code === 'string' && e.code.startsWith('SQLITE_CONSTRAINT')) return true;
+  if (typeof e.errcode === 'number' && (e.errcode & 0xff) === 19) return true;
+  return e.code === 'ERR_SQLITE_ERROR'
+    && typeof e.message === 'string'
+    && /(UNIQUE|FOREIGN KEY|CHECK|NOT NULL) constraint failed/i.test(e.message);
 }
 
 export function failureFromError(error: unknown): WorkbenchFailure {
@@ -173,7 +191,7 @@ export function failureFromError(error: unknown): WorkbenchFailure {
     );
   }
 
-  if (typeof e?.code === 'string' && e.code.startsWith('SQLITE_CONSTRAINT')) {
+  if (isSqliteConstraintFailure(e)) {
     return failure('conflict', 'The requested change conflicts with existing data.');
   }
 

@@ -127,6 +127,37 @@ test('failureFromError maps only known SQLite constraints to conflict', () => {
   });
 });
 
+// node:sqlite does not throw SQLITE_CONSTRAINT_*: it throws ERR_SQLITE_ERROR
+// with the extended result code in errcode (2067 = CONSTRAINT_UNIQUE). A
+// concurrent duplicate create surfaced as 'internal' on Node while Bun
+// answered 'conflict' for the same race (tear-big lane, probe2 25/25).
+test('failureFromError maps the node:sqlite constraint dialect to conflict', () => {
+  const conflict = { category: 'conflict', message: 'The requested change conflicts with existing data.' };
+  assert.deepEqual(
+    failureFromError(Object.assign(new Error('UNIQUE constraint failed: Note.id'), { code: 'ERR_SQLITE_ERROR', errcode: 2067 })),
+    conflict,
+  );
+  // Extended codes share the SQLITE_CONSTRAINT low byte (19): 787 is FK.
+  assert.deepEqual(
+    failureFromError(Object.assign(new Error('FOREIGN KEY constraint failed'), { code: 'ERR_SQLITE_ERROR', errcode: 787 })),
+    conflict,
+  );
+  // Message-only fallback still requires the sqlite code beside it.
+  assert.deepEqual(
+    failureFromError(Object.assign(new Error('UNIQUE constraint failed: Note.id'), { code: 'ERR_SQLITE_ERROR' })),
+    conflict,
+  );
+  assert.deepEqual(failureFromError(new Error('UNIQUE constraint failed: Note.id')), {
+    category: 'internal',
+    message: 'Internal error.',
+  });
+  // A non-constraint sqlite error stays internal (and sanitized).
+  assert.deepEqual(
+    failureFromError(Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 })),
+    { category: 'internal', message: 'Internal error.' },
+  );
+});
+
 test('failureFromError sanitizes unexpected errors', () => {
   assert.deepEqual(failureFromError(new Error('database password leaked')), {
     category: 'internal',

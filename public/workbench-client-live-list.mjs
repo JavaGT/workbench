@@ -142,6 +142,11 @@ export class LiveList {constructor({
 
       // 3. If the server has progressed past our snapshot cursor, there is a
       //    race-gap — resync via events-since BEFORE releasing the queue.
+      //    Record the ack seq as the gap floor first: a checkpoint cannot
+      //    carry this signal during bootstrap (_onCheckpoint requires
+      //    _ready), so without the floor an empty replay reads as resolved
+      //    and bootstrap would settle idle below a server-seen seq.
+      if (ack.currentSeq > this._cursor) this._noteGapFloor(ack.currentSeq);
       if (this._bufferOverflow) {
         await this._resync(true);
         this._assertActive(epoch);
@@ -163,7 +168,11 @@ export class LiveList {constructor({
       // 5. Render initial state, then resolve.
       this._flushDirtyTextFields();
       this._render();
-      this._setStatus(this._removed ? 'removed' : 'idle');
+      // Only settle idle when no gap is unresolved: a gap that surfaced while
+      // draining the queue (or an ack floor the resync could not cover) must
+      // keep the recovery status the resync machinery already set.
+      if (this._removed) this._setStatus('removed');
+      else if (!this._hasUnresolvedGap()) this._setStatus('idle');
       this._readyResolve();
     } catch (err) {
       this._setStatus('stale');

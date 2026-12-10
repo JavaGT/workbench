@@ -154,10 +154,23 @@ export function createDerivedResourceRegistry({
           resources.get(id)?.onTransition?.(read(id));
         }
       }
-      // Boot recovery: a row in 'preparing' inside a coordinator turn cannot
-      // belong to a live materialize (that holds the same coordinator), so it
-      // is an orphan from a crashed process. Demote it on the legal
-      // 'preparing' → 'failed' edge; prepare/rebuild then re-claim the work.
+      // Boot recovery: demote each 'preparing' row on the legal
+      // 'preparing' → 'failed' edge; rebuild then re-claims the work.
+      // That reading — orphaned by a crashed process — needs two
+      // assumptions this module does not enforce: (a) one writer process
+      // per DB file, since this coordinator turn excludes only turns in
+      // this process; (b) prepare/rebuild callbacks never re-enter this
+      // registry during materialize, since a nested coordinator run joins
+      // the active turn and a re-entrant engage() sweep therefore runs
+      // inline, able to demote a live 'preparing' row (only 'preparing'
+      // rows are swept). Demoting a live row yields a spurious 'failed'
+      // plus re-derivation, never a corrupt state: the demotion is a
+      // guarded legal-edge UPDATE after which the outer completion
+      // transition matches no row. The sweep also passes
+      // incrementAttempts=true, counting an attempt even when prepare never
+      // ran (a crash after claiming 'preparing', before invoking prepare);
+      // a future maxAttempts policy must treat that inflation as
+      // not-on-merits.
       for (const entry of handle.prepare(`SELECT id FROM ${DERIVED_RESOURCE_TABLE} WHERE state = 'preparing'`).all()) {
         const id = String((entry                           ).id);
         // transition() notifies onTransition itself.

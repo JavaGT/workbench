@@ -29,8 +29,10 @@ test('subscribe() presets entity envelope only for grammar-valid parts', async (
   const makeChannel = () => {
     const channel = new LiveChannel('ws://127.0.0.1:1', { backoffBase: 1, maxBackoff: 1 });
     channel._socket = { readyState: 1, send() {}, close() {} };
-    channel._state = 'online';
-    channel._generation = 1;
+    // Drive the real lifecycle transitions (compat setters were removed by
+    // lane/lifecycle-setters-removal; subscribe() sends on the live socket).
+    channel._lifecycle.send({ type: 'CONNECT' });
+    channel._lifecycle.send({ type: 'OPENED', generation: channel._generation });
     return channel;
   };
 

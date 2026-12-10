@@ -32,12 +32,21 @@ test('public node:* imports are caught with exact lines, comments and strings ig
   const hits = findNodeSpecifierImports([
     "import fs from 'node:fs';",
     "import 'node:path';",
+    "import crypto from 'crypto';",
+    "import { readFile } from 'fs/promises';",
+    "import pkg from 'some-package';",
     "const notAnImport = 'node:os';",
     "// import 'node:tty';",
     '/* import "node:vm"; */',
   ].join('\n'));
-  assert.deepEqual(hits.map((hit) => [hit.specifier, hit.line]), [['node:fs', 1], ['node:path', 2]]);
+  assert.deepEqual(
+    hits.map((hit) => [hit.specifier, hit.line]),
+    [['node:fs', 1], ['node:path', 2], ['crypto', 3], ['fs/promises', 4]],
+    'bare builtins (crypto, fs/promises) are node-only too, not just node:-prefixed',
+  );
   assert.deepEqual(findNodeSpecifierImports("const url = 'https://node:fs';"), []);
+  assert.deepEqual(findNodeSpecifierImports("import x from './fs';"), []);
+  assert.deepEqual(findNodeSpecifierImports("import x from 'fs-extra';"), []);
 });
 
 test('strategy barrel detects an annotated-text-field import, including type-only', () => {
@@ -57,6 +66,14 @@ test('raw transaction SQL detects BEGIN/COMMIT/ROLLBACK but not savepoints or tr
   assert.deepEqual(findRawTransactionSql('db.exec("CREATE TRIGGER t BEFORE INSERT ON x BEGIN SELECT 1; END;");'), []);
   assert.deepEqual(findRawTransactionSql("// db.exec('BEGIN')\nconst sql = 'COMMIT';"), []);
   assert.equal(findRawTransactionSql("db.exec('BEGIN');").length, 1);
+  // Any receiver counts, not just the literal identifier `db`.
+  assert.deepEqual(
+    findRawTransactionSql("handle.exec('BEGIN IMMEDIATE');\napp.db.exec('COMMIT');\nthis.#raw.exec('ROLLBACK');\ngetDb().exec('BEGIN');\ndb?.exec('COMMIT');")
+      .map((hit) => [hit.sql, hit.line]),
+    [['BEGIN IMMEDIATE', 1], ['COMMIT', 2], ['ROLLBACK', 3], ['BEGIN', 4], ['COMMIT', 5]],
+  );
+  assert.deepEqual(findRawTransactionSql("db.exec('SAVEPOINT s'); db.exec('RELEASE s');"), []);
+  assert.deepEqual(findRawTransactionSql('handle.exec(`BEGIN`);').map((hit) => hit.sql), ['BEGIN']);
 });
 
 test('import graph ignores type-only edges and finds cycles', () => {

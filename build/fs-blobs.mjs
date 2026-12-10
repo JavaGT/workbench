@@ -3,54 +3,33 @@
 // blob-store.mjs fuses three concerns — byte storage, metadata rows (the
 // BlobStore table), and the pending→adopt→finalize lifecycle. Only the BYTE
 // half should swap (deployment reality for a photos app is S3-compatible
-// storage); lifecycle + metadata are framework invariants. This module is the
-// narrow seam: it owns the bytes, nothing else. A future `s3Blobs({...})`
-// implements the same interface.
+// storage); lifecycle + metadata are framework invariants. This module is
+// the narrow seam: it owns the bytes, nothing else.
 //
 // THE BYTE-STORE INTERFACE (what blob-store.mjs delegates to). Each method's
 // guarantee is part of the contract — any conforming implementation must keep
 // it, because the lifecycle around it depends on these semantics:
 //
 //   writePending(id, bytes)
-//     Write `bytes` to the pending slot for `id`. Must be atomic enough that a
-//     crash mid-write leaves NO partial final blob (a torn pending write is
-//     fine — the reaper sweeps it; a torn FINAL write is not). `bytes` is a
-//     Buffer (callers normalize strings). Synchronous here; may be async in
-//     other implementations (the only call site is the /blobs upload HTTP
-//     handler, already async — see app.mjs/serve.mjs).
+//     Write `bytes` to the pending slot. A crash mid-write may leave NO
+//     partial final blob (torn pending is reaper-benign; torn FINAL is not).
 //
 //   finalizePending(id)
-//     Promote the pending slot to the final slot. The durability MUST of this
-//     call is scoped by `capabilities.durability`: on a `durable` backend,
-//     after this returns the bytes MUST survive a process restart (an adopted
-//     blob's final bytes are the product of a committed dispatch). An
-//     `ephemeral` backend (memoryBlobs) conforms STRUCTURALLY — atomic
-//     promotion, idempotence, readable final bytes — and documents that its
-//     bytes live only in the owning process; losing them at a process boundary
-//     is the declared price of `ephemeral`. Idempotent: if there is no pending
-//     slot (already finalized, or never uploaded), it is a no-op — the reaper
-//     and the post-commit finalize consumer both rely on this (they swallow the
-//     missing-pending case rather than treating it as an error).
+//     Promote the pending slot to the final slot. Durability MUST is scoped
+//     by `capabilities.durability` (durable: bytes survive process restart;
+//     ephemeral/memory: structural conformance only). Idempotent only when
+//     already finalized; both slots missing throws BlobSlotNotFoundError
+//     (adopting empty bytes would silently lose a reaped mid-stream upload).
 //
 //   readRange(id, [start, end])
-//     Return the FINAL-slot bytes in `[start, end)` as a Buffer. There is NO
-//     fallback to the pending slot (S6/A4): an unclaimed blob id must never
-//     serve bytes — pending bytes are readable ONLY through the uploader's
-//     claim (src/pending-blob.mjs), via readPending below. `end` clamps to the
-//     byte length; `Infinity` (or an absent/null `end`) is the accepted EOF
-//     sentinel — an open-ended range reads to EOF. `start` stays strictly
-//     validated: negative / non-finite / inverted bounds are rejected cleanly
-//     (→ throw), never passed to the underlying store to misbehave with. A
-//     slot with no bytes throws BlobSlotNotFoundError (the contract's typed
-//     missing-slot signal — message is backend-specific, never matched on).
+//     FINAL-slot bytes only — NO pending fallback (S6/A4): pending bytes are
+//     readable ONLY through the uploader's claim (readPending below). `end`
+//     clamps; Infinity/absent is EOF. `start` strictly validated (→ throw on
+//     negative/non-finite/inverted). Missing slot throws BlobSlotNotFoundError.
 //
 //   readPending(id, [start, end])
-//     Return the PENDING-slot bytes in `[start, end)` as a Buffer. This is the
-//     ONLY path to pending bytes; its only caller is the pending-blob claim
-//     machinery after its durable state transition selected a claimed
-//     generation — a claim is the admission, there is no generic pending read.
-//     Same strict bounds as readRange and the same missing-slot signal
-//     (BlobSlotNotFoundError).
+//     PENDING-slot bytes — the ONLY path to pending bytes (claim admission
+//     in pending-blob machinery). Same bounds + missing-slot signal.
 //
 //   readRangeStream(id, [start, end], { signal })
 //     Stream the FINAL-slot range `[start, end)` as a Node Readable, for large
@@ -145,6 +124,7 @@ import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 
 import { BlobSlotNotFoundError, BlobTooLargeError, abortError, validateBlobRange } from './blob-slot-contract.mjs';
+import { syncDirectory, syncSlotFile as syncSlotFileWith, verifyPendingSlot } from './blob-sync.mjs';
 
 export { BlobSlotNotFoundError, BlobTooLargeError, abortError, validateBlobRange };
 
@@ -228,8 +208,6 @@ const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 
 
-
-                              
 
 
 
@@ -373,10 +351,6 @@ function safeId(id         )       {
 
 
 
-
-
-
-
 export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes, syncFile = fsyncSync }                )                                       {
   if (defaultMaxBytes !== undefined && (!Number.isFinite(defaultMaxBytes) || defaultMaxBytes < 0)) {
     throw new Error('invalid maxBytes');
@@ -401,22 +375,7 @@ export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes, syncFile
     return path.join(root, id);
   }
 
-  function syncSlotFile(slotPath        )       {
-    const fd = openSync(slotPath, 'r');
-    try { syncFile(fd); } finally { closeSync(fd); }
-  }
-
-  function syncDirectory(dir        )       {
-    // Link/unlink metadata durability: without a directory sync the promote
-    // can vanish on OS crash while the DB claims the blob. Platforms that
-    // cannot fsync directories (ENOTSUP/EINVAL) degrade best-effort.
-    let fd        ;
-    try { fd = openSync(dir, 'r'); } catch { return; }
-    try { fsyncSync(fd); } catch (err) {
-      const code = (err                     ).code;
-      if (code !== 'ENOTSUP' && code !== 'EINVAL' && code !== 'EISDIR') throw err;
-    } finally { closeSync(fd); }
-  }
+  const syncSlotFile = (slotPath        )       => syncSlotFileWith(slotPath, syncFile);
 
   function writePending(id        , bytes            )       {
     safeId(id);
@@ -480,20 +439,7 @@ export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes, syncFile
       }
       throw error;
     }
-    // The slot must still BE there with exactly the attested size: the
-    // orphan reaper can unlink a row-less pending file mid-stream (slow
-    // upload past TTL), leaving the writer hashing bytes on a dead inode.
-    // Attesting digests for bytes that never landed is silent data loss.
-    let onDisk        ;
-    try {
-      onDisk = statSync(filePath).size;
-    } catch {
-      throw new Error(`pending blob slot for '${id}' vanished during streaming write`);
-    }
-    if (onDisk !== byteLength) {
-      try { unlinkSync(filePath); } catch {}
-      throw new Error(`pending blob slot for '${id}' is truncated: attested ${byteLength} bytes, found ${onDisk}`);
-    }
+    verifyPendingSlot(filePath, id, byteLength);
     syncSlotFile(filePath);
     return { byteLength, sha256: sha256Hash.digest('hex'), md5: md5Hash.digest('hex') };
   }
@@ -506,10 +452,9 @@ export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes, syncFile
       if (existsSync(pendingPath)) throw new Error(`blob id '${id}' has conflicting pending and final slots`);
       return finalPath;
     }
-    // Neither slot: the upload never landed (or its pending slot was reaped
-    // mid-stream). Succeeding here would adopt a blob with no bytes — the
-    // caller attests digests for content that does not exist. Fail loudly;
-    // the idempotent re-finalize case is the final-exists branch above.
+    // Neither slot: the upload never landed (or was reaped mid-stream) —
+    // fail loudly instead of adopting a blob with no bytes. The idempotent
+    // re-finalize case is the final-exists branch above.
     if (!existsSync(pendingPath)) throw new BlobSlotNotFoundError();
     // link+unlink promotes without rename's overwrite semantics. A final slot
     // can never be replaced by a later upload generation.

@@ -95,28 +95,28 @@ Authoring streams, position tokens, and ephemeral caret presence are **never
 revived** by undo/redo. The compensation's fresh actor/lamport derive from the
 compensation actionId and current family only.
 
-### 3.2 Text CRDT delete (designed, currently a fail-closed barrier)
+### 3.2 Text CRDT delete and replace
 
-Undoing a delete must restore the deleted contribution as a **fresh valid CRDT
-insert** with correct visible placement — it may not resurrect the old op
-identity. Designed algebra (same shape as the insert inverse above):
+Undoing a delete restores the deleted contribution as a **fresh valid CRDT
+insert** at the surviving gap — it never resurrects the old op identity.
+Undoing a replace removes the target's fresh inserted run and restores the
+deleted text in the same atomic region witness.
 
-- delete contributions are captured at commit with their surviving contribution
-  shape (`text`, `anchor`, `scalarCount`, original `opId`) so a later inverse can
-  rebuild a fresh insert at the surviving anchor;
-- inverse = fresh insert of the deleted contribution's text at its surviving
-  anchor; redo = fresh delete of that restored contribution;
-- the same liveness/atomicity/no-op laws apply.
+- native origins capture exact scalar spans, gap anchor, inserted replacement,
+  before/after annotation transitions and the complete post-delete membership
+  digest;
+- inverse text uses fresh identities; redo deletes only the restored contribution
+  and reapplies the original replacement with fresh identities;
+- retained memberships compare against their post-delete digest; deleted and
+  orphaned annotations restore with original identities, and redo reapplies the
+  captured empty policy;
+- the same liveness, atomicity and no-op laws apply: a partially consumed target,
+  changed affected annotation, missing prerequisite, invalid protector graph,
+  declaration drift or unsupported cardinality-one range restore becomes a
+  durable whole-move no-op.
 
-**Current landing:** deletes are not yet undoable through the native
-compensation path. A `text.delete`/`text.replace` origin captures a v3
-`annotated-text.delete-contribution` fact (exact scalar spans, gap anchor, and
-annotation images) but still classifies as a **barrier**: it clears that
-principal's cursor (`past = future = []`) rather than exposing an older
-eligible action across a newer non-eligible one. Wiring the native compensator
-to that fact (fresh re-insert + annotation restoration, same no-op laws) is
-tracked against the compensation handler (`src/entity/crud.mjs`). The v16
-region path already compensates delete/replace contributions.
+Native compensation is emitted as one v16 `region.edit` event. The client recovers
+through a covering snapshot; insert-only compensation retains the v14 fold path.
 
 ### 3.3 Paragraph anchors, structural block changes, block groups
 
@@ -145,11 +145,12 @@ envelope grammar. Intended algebra:
 
 ## 4. Atomicity
 
-A compensation commits **one** v13 operated event (or a durable no-op with zero
-events) atomically with its receipt, private fact, and cursor transition in the
-same transaction. Text, paragraph topology, annotations, block groups, and
-measurements transform together or no-op together; any handler throw rolls back
-projection, log, receipt, private fact, and cursor together.
+A compensation commits **one** operated event — v14 for insert/update paths,
+v16 for native delete/replace and composed region paths — or a durable no-op with
+zero events, atomically with its receipt, private fact, and cursor transition in
+the same transaction. Text, annotation identities/memberships, orphan state and
+protected edges transform together or no-op together; any handler throw rolls
+back projection, log, receipt, private fact, and cursor together.
 
 ## 5. Fail-closed inventory
 
@@ -161,9 +162,10 @@ partial write:
   `forbidden`/`TypeError` before the handler runs.
 - principal/session mismatch on a retried actionId → `409`.
 - forged public compensation dispatch → `forbidden`.
-- non-eligible annotated actions (deletes, annotation apply/remove,
-  retired payloads) → barrier that clears the cursor; the annotated surface
-  stays forbidden. Eligible: text.insert, annotation.paste, annotation.update.
+- non-eligible annotated actions (annotation apply/remove, measurement-producing
+  edits, retired block operations and retired payloads) → barrier that clears
+  the cursor. Eligible: text.insert, text.delete, text.replace,
+  annotation.paste and annotation.update.
 - restricted/redacted recipients and protecting-family transitions → snapshot
   recovery, never a fold.
 - redo after a no-op undo, or undo of a fully-consumed contribution → durable

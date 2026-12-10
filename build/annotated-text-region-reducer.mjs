@@ -237,7 +237,7 @@ export function assertRegionClosureLimits(annotations                           
 
 function declarationOf(declarations                              , family        )                    {
   const declared = declarations.find((entry) => entry.annotationName === family);
-  if (!declared) throw new Error(REGION_POSTIMAGE_DISAGREES);
+  if (!declared) throw regionStaleError(`region.edit annotation family '${family}' is not declared`);
   return declared;
 }
 

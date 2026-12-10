@@ -749,9 +749,8 @@ export function authRoutes({
     res.sendStatus(204);
   });
 
-  // POST /auth/password-reset/request — issue a single-use expiring password
-  // reset token (stored SHA-256 hashed) and deliver it via emailSeam when
-  // configured. Always returns 200 { ok: true } to prevent account enumeration.
+  // POST /auth/password-reset/request — single-use expiring token (SHA-256
+  // hashed), delivered via emailSeam when configured. Always 200 { ok: true }.
   s.post('/password-reset/request', allowAnonymous(), async (req             , res              , next          ) => {
     const identifier = req.body?.email ?? req.body?.username;
     if (typeof identifier !== 'string' || identifier.trim().length === 0) {
@@ -785,12 +784,8 @@ export function authRoutes({
         subject: 'Password reset',
         body: `Use this single-use token to reset your password: ${plainToken}`,
       };
-      // Delivery is detached: awaiting the transport here made the known-
-      // account path measurably slower than the unknown-account path
-      // (response-time enumeration, despite the identical 200 body — the
-      // same class login equalizes with its decoy hash). The jobs-backed
-      // send() is already a durable enqueue; direct transports run
-      // fire-and-forget with failures contained.
+      // Detached delivery: awaiting transport made known-account latency
+      // measurably exceed unknown (timing enumeration despite identical 200).
       const deliver = async () => {
         if (emailSeam) {
           try {
@@ -799,9 +794,7 @@ export function authRoutes({
             } else if (typeof emailSeam.transport === 'function') {
               await emailSeam.transport(emailPayload);
             }
-          } catch {
-            // Best-effort post-commit delivery; do not leak delivery failures.
-          }
+          } catch { /* best-effort; never leak delivery failures */ }
         }
         if (typeof sendPasswordResetEmail === 'function') {
           try {
@@ -811,24 +804,19 @@ export function authRoutes({
               token: plainToken,
               expiresAt,
             });
-          } catch {
-            // Best-effort delivery; do not leak failures.
-          }
+          } catch { /* best-effort; never leak failures */ }
         }
       };
       void deliver().catch(() => {});
     } else {
-      // Same-shaped dummy work for unknown identities: mint + hash a token
-      // that is never stored, so this path costs the same CPU as the known
-      // path minus its (sub-ms) ledger writes.
+      // Dummy mint+hash: unknown identities pay the known path's CPU shape.
       hashSessionToken(randomBytes(32).toString('base64url'));
     }
     res.status(200).json({ ok: true });
   });
 
-  // POST /auth/password-reset/confirm — validate and atomically consume a
-  // single-use reset token, update the user's password asynchronously, clear
-  // login lockout, and revoke all existing sessions for that user.
+  // POST /auth/password-reset/confirm — consume token atomically, update
+  // password, clear lockout, revoke all sessions.
   s.post('/password-reset/confirm', allowAnonymous(), async (req             , res              , next          ) => {
     const token = req.body?.token;
     const newPassword = req.body?.newPassword ?? req.body?.password;
@@ -883,20 +871,16 @@ export function authRoutes({
 
   const rp = rpConfig(config                                                                              );
 
-  // GET /auth/passkey/challenge — issue a new challenge for a WebAuthn ceremony.
-  // allowAnonymous: anyone may request a challenge (the ceremony itself proves
-  // identity). Returns { challenge, rp: { name, id } }.
+  // GET /auth/passkey/challenge — issue a ceremony challenge (anonymous:
+  // the ceremony itself proves identity). Returns { challenge, rp }.
   s.get('/passkey/challenge', allowAnonymous(), (_req             , res              ) => {
     const challenge = generateChallenge();
     passkeyStore.set(challenge);
     res.json({ challenge, rp: { name: rp.name, id: rp.id } });
   });
 
-  // POST /auth/passkey/register — enroll a new passkey credential.
-  // requireUser: the caller must have an existing session (password login first,
-  // then enroll passkey). The credential's userId is the requesting principal's
-  // id — a passkey is always bound to the authenticated user who registered it.
-  // Rejects duplicate credential IDs fail-closed (#245).
+  // POST /auth/passkey/register — enroll a passkey for the session user
+  // (requireUser: password login first). Duplicate credential IDs rejected (#245).
   s.post('/passkey/register', requireUser(), (req             , res              , next          ) => {
     ensureAuthIndexes();
     const credential = (req.body ?? {}).credential                                                               ;

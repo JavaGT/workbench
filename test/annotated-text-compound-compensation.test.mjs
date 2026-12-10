@@ -35,12 +35,10 @@ import { readAnnotatedTextFamilyCheckpoint } from '../build/annotated-text-autho
 import { attachAnnotationRange, loadAnnotationImages } from '../build/annotated-text-storage.mjs';
 import {
   computeAffectedClosure,
-  declarationFingerprintMatches,
   digestAffectedClosure,
-  legacyRegionDeclarationFingerprint,
   regionDeclarationFingerprint,
 } from '../build/annotated-text-region-reducer.mjs';
-import { regionDeclarationsFor } from '../build/entity/annotated-text-region-declarations.mjs';
+import { declarationFingerprintMatches, legacyRegionDeclarationFingerprint, regionDeclarationsFor } from '../build/entity/annotated-text-region-declarations.mjs';
 import { annotatedTextOperation } from '../build/annotated-text-region-operation.mjs';
 import { sha256Utf8 } from '../build/annotated-text-region-limits.mjs';
 

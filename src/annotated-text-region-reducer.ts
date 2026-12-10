@@ -625,21 +625,6 @@ export function regionOrderingForStoredFingerprint(declarations: readonly Region
   return storedFingerprint === legacyRegionDeclarationFingerprint(declarations) ? 'legacy-locale' : null;
 }
 
-/**
- * True when a stored fingerprint is one replay may accept: the current
- * fingerprint, the v1 (legacy-locale) ordering fingerprint, or the
- * pre-unification fingerprint — access-only protecting families carried NO
- * accessPolicySource, and that era ordered by locale (v1). New emissions
- * always use the current fingerprint; legacy forms are acceptance-only.
- */
-export function declarationFingerprintMatches(stored: string | null | undefined, declarations: readonly RegionDeclaration[]): boolean {
-  if (typeof stored !== 'string') return false;
-  return regionOrderingForStoredFingerprint(declarations, stored) !== null
-    || stored === regionDeclarationFingerprint(declarations.map((declaration) => (
-      typeof declaration.protects === 'string' ? declaration : { ...declaration, accessPolicySource: null }
-    )), 'legacy-locale');
-}
-
 function assertWitnessImage(image: RegionAnnotationImage): void {
   if (!/^[a-zA-Z0-9_-]+$/.test(image.id) || image.id.length > 256 || !image.id) {
     throw regionLimitError('region.edit witness annotation id must be 1-256 ASCII letters/digits/-/_');

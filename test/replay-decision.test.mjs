@@ -26,3 +26,14 @@ test('decideReplay: gap when span starts after expected', () => {
   assert.deepEqual(decideReplay(0, 2), { kind: 'gap' });
   assert.deepEqual(decideReplay(5, [7, 9]), { kind: 'gap' });
 });
+
+test('decideReplay: non-finite cursors coerce to 0 instead of freezing replay', () => {
+  // Infinity previously made every finite event a duplicate forever; a
+  // poisoned persisted cursor must recover through next/gap like cursor 0.
+  for (const poisoned of [Infinity, -Infinity, NaN, undefined, null]) {
+    assert.deepEqual(decideReplay(poisoned, 1), { kind: 'next', cursor: 1 });
+    assert.deepEqual(decideReplay(poisoned, [1, 3]), { kind: 'next', cursor: 3 });
+    assert.deepEqual(decideReplay(poisoned, 5), { kind: 'gap' });
+    assert.deepEqual(decideReplay(poisoned, 0), { kind: 'duplicate' });
+  }
+});

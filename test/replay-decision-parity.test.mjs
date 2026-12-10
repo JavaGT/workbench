@@ -123,11 +123,16 @@ test('workbench-client embeds a replay-decision that behaves identically to src'
     assert.equal(embeddedError.name, srcError.name);
   }
 
-  // Parity-only for the Infinity cursor: both implementations must agree, but
-  // the Infinity-cursor verdict (every finite event is a duplicate) is a
-  // poisoned-cursor hazard — NOT blessed as intended behavior here. See the
-  // coercion note in src/replay-decision.ts.
-  assert.deepEqual(embedded.decideReplay(Infinity, 5), decideReplay(Infinity, 5), 'embedded and src agree on an Infinity cursor');
+  // Non-finite cursors coerce to 0 on BOTH sides (blessed behavior, not just
+  // parity): seq 1 applies as next so a poisoned persisted cursor recovers
+  // via the ordinary path, and later seqs read as gap -> resync instead of
+  // being duplicates forever.
+  for (const poisoned of [Infinity, -Infinity, NaN]) {
+    assert.deepEqual(embedded.decideReplay(poisoned, 5), decideReplay(poisoned, 5), `embedded and src agree on a ${poisoned} cursor`);
+    assert.deepEqual(decideReplay(poisoned, 1), { kind: 'next', cursor: 1 }, `${poisoned} cursor recovers at seq 1`);
+    assert.deepEqual(embedded.decideReplay(poisoned, 1), { kind: 'next', cursor: 1 });
+    assert.deepEqual(decideReplay(poisoned, 5), { kind: 'gap' }, `${poisoned} cursor gaps past seq 1`);
+  }
 });
 
 test('createClient is span-aware via decideReplay (shared core)', async () => {

@@ -97,10 +97,81 @@ test('annotated contribution admission accepts v2, legacy blockId, and undo comp
   const compensation = await dispatchFact(t, compensationFact(contribution()), 'compensation');
   assert.equal(compensation.ok, true, JSON.stringify(compensation));
 
-  const overlap = await dispatchFact(t, privateFact(contribution({
-    overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, protectedTargetIds: [], memberships: [] }],
-  })), 'overlap-origin');
+  // Fact-level overlap side effects in the exact shape captureOverlapPreImages
+  // writes (#177) — they ride the fact itself, never the contribution.
+  const overlap = await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0 }],
+    overlapPatches: [{ annotationId: 'a2', family: 'timing', originalFields: { approximate: false }, newFields: { approximate: true } }],
+  }), 'overlap-origin');
   assert.equal(overlap.ok, true, JSON.stringify(overlap));
+});
+
+// #179/#368: captureOverlapPreImages writes protectedTargetIds/protectorIds on
+// every removal so undo can restore protected-target edges. Facts carrying
+// those keys (empty arrays included) must pass admission; wrong-typed values
+// stay rejected (see the malformed cases in the rejection test below).
+test('overlap-removal facts carrying valid protected-edge keys are admitted, including compensation facts', async (t) => {
+  const removal = (edges = {}) => ({
+    annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0, ...edges,
+  });
+
+  const withEdges = await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: ['a2'], protectorIds: ['a0', 'a3'] })],
+  }), 'overlap-edges-origin');
+  assert.equal(withEdges.ok, true, JSON.stringify(withEdges));
+
+  const emptyEdges = await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: [], protectorIds: [] })],
+  }), 'overlap-empty-edges-origin');
+  assert.equal(emptyEdges.ok, true, JSON.stringify(emptyEdges));
+
+  const compensation = await dispatchFact(t, compensationFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: ['a2'], protectorIds: ['a0'] })],
+  }), 'overlap-edges-compensation');
+  assert.equal(compensation.ok, true, JSON.stringify(compensation));
+});
+
+// #366 vs #368: capture orders edge ids with SQL ORDER BY (BINARY = UTF-8
+// byte order), so admission must compare UTF-8 bytes, not JS UTF-16 units.
+// U+FFFD encodes EF BF BD and U+10000 encodes F0 90 80 80, so the BMP id
+// sorts first in SQLite even though JS `<` (0xFFFD vs surrogate 0xD800)
+// orders the astral id first.
+test('overlap-removal edge ids use UTF-8 byte order matching SQL capture', async (t) => {
+  const removal = (edges = {}) => ({
+    annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0, ...edges,
+  });
+  const bmpFirst = ['\uFFFD', '\u{10000}'];
+  const astralFirst = ['\u{10000}', '\uFFFD'];
+
+  const targets = await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: bmpFirst, protectorIds: [] })],
+  }), 'overlap-utf8-targets-origin');
+  assert.equal(targets.ok, true, JSON.stringify(targets));
+
+  const protectors = await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: [], protectorIds: bmpFirst })],
+  }), 'overlap-utf8-protectors-origin');
+  assert.equal(protectors.ok, true, JSON.stringify(protectors));
+
+  assertRejected(await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: astralFirst, protectorIds: [] })],
+  }), 'overlap-utf8-targets-reversed'), 'utf8 targets reversed');
+
+  assertRejected(await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: [], protectorIds: astralFirst })],
+  }), 'overlap-utf8-protectors-reversed'), 'utf8 protectors reversed');
+
+  assertRejected(await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: ['\uFFFD', '\uFFFD'], protectorIds: [] })],
+  }), 'overlap-utf8-targets-duplicate'), 'utf8 targets duplicate');
+
+  assertRejected(await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: [], protectorIds: ['\u{10000}', '\u{10000}'] })],
+  }), 'overlap-utf8-protectors-duplicate'), 'utf8 protectors duplicate');
+
+  assertRejected(await dispatchFact(t, privateFact(contribution(), {
+    overlapRemovals: [removal({ protectedTargetIds: [''], protectorIds: [] })],
+  }), 'overlap-utf8-empty-id'), 'empty edge id');
 });
 
 test('annotated contribution admission rejects malformed contribution and top-level fact shapes without durable writes', async (t) => {
@@ -114,13 +185,27 @@ test('annotated contribution admission rejects malformed contribution and top-le
     ['null contribution', privateFact(null)],
     ['string contribution', privateFact('hi')],
     ['array contribution', privateFact([])],
-    ['malformed overlap removals', privateFact(contribution({ overlapRemovals: [{}] }))],
-    ['overlap removal missing memberships', privateFact(contribution({
-      overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, protectedTargetIds: [] }],
+    ['malformed overlap removals', privateFact(contribution(), { overlapRemovals: [{}] })],
+    ['non-array overlap removals', privateFact(contribution(), { overlapRemovals: 42 })],
+    ['overlap removal missing projectId', privateFact(contribution(), {
+      overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0 }],
+    })],
+    ['overlap removal with extra key', privateFact(contribution(), { overlapRemovals: [{
+      annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0, extra: true,
+    }] })],
+    ['overlap removal protectedTargetIds wrong type', privateFact(contribution(), {
+      overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0, protectedTargetIds: 'a2', protectorIds: [] }],
+    })],
+    ['overlap removal protectorIds non-string element', privateFact(contribution(), {
+      overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0, protectedTargetIds: [], protectorIds: [42] }],
+    })],
+    ['overlap removal protectedTargetIds unsorted', privateFact(contribution(), {
+      overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0, protectedTargetIds: ['b', 'a'], protectorIds: [] }],
+    })],
+    ['malformed overlap patches', privateFact(contribution(), { overlapPatches: [{ annotationId: 'a1' }] })],
+    ['overlap removals inside contribution', privateFact(contribution({
+      overlapRemovals: [{ annotationId: 'a1', family: 'timing', fields: {}, projectId: 'p1', ownerId: 'alice', empty: 'delete', rangeId: 1, ordinal: 0 }],
     }))],
-    ['overlap removal with extra key', privateFact(contribution({ overlapRemovals: [{
-      annotationId: 'a1', family: 'timing', fields: {}, protectedTargetIds: [], memberships: [], extra: true,
-    }] }))],
     ['wrong fact version', privateFact(contribution(), { version: 1 })],
     ['empty documentId', privateFact(contribution(), { documentId: '' })],
     ['extra top-level key', privateFact(contribution(), { unexpected: true })],
@@ -164,6 +249,9 @@ test('compensation admission rejects malformed contribution shapes through its s
   const malformed = compensationFact(contribution({ scalarCount: 0 }), { redo: contribution() });
   const result = await dispatchFact(t, malformed, 'invalid-compensation');
   assertRejected(result, 'invalid-compensation');
+
+  const drifted = await dispatchFact(t, compensationFact(contribution(), { overlapRemovals: 42 }), 'invalid-compensation-overlap');
+  assertRejected(drifted, 'invalid-compensation-overlap');
 });
 
 test('compensation admission accepts noop linkage without contribution or redo', async (t) => {

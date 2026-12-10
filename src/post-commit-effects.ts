@@ -18,14 +18,11 @@ const STATUS_PENDING = 'pending';
 const STATUS_CLAIMED = 'claimed';
 const STATUS_COMPLETED = 'completed';
 
-function json(value: unknown, where: string): string {
-  try { return JSON.stringify(value) as string; } catch { throw new TypeError(`${where} must be JSON-serializable`); }
-}
+function json(value: unknown, where: string): string { try { return JSON.stringify(value) as string; } catch { throw new TypeError(`${where} must be JSON-serializable`); } }
 
 function deepFreeze<T>(value: T): T {
   if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  for (const child of Object.values(value)) deepFreeze(child);
-  return Object.freeze(value);
+  for (const child of Object.values(value)) deepFreeze(child); return Object.freeze(value);
 }
 
 function assertText(value: unknown, where: string): string {
@@ -58,54 +55,30 @@ function normalizeEffects(effects: unknown): NormalizedEffect[] {
   });
 }
 
-function exactKeys(value: object, keys: string[]): boolean {
-  return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-}
+function exactKeys(value: object, keys: string[]): boolean { return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key)); }
 
 function annotatedContribution(value: unknown): boolean {
   // Blockless (issue #33): a contribution is one document-scoped text.insert
   // operation — no blockId. A block-era contribution (with blockId) is still
   // recognized so stored history remains readable until migration.
-  const record = value as ({
-    kind?: unknown;
-    opId?: unknown;
-    anchor?: unknown;
-    text?: unknown;
-    scalarCount?: unknown;
-    blockId?: unknown;
-    overlapRemovals?: unknown;
-    overlapPatches?: unknown;
-    createdAnnotation?: unknown;
-  } & Record<string, unknown>) | null | undefined;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  if (!record) return false;
-  const keys = Object.keys(record as object);
+  const record = value as Record<string, unknown>;
   const required = ['kind', 'opId', 'anchor', 'text', 'scalarCount'];
-  const legacyRequired = ['kind', 'blockId', 'opId', 'anchor', 'text', 'scalarCount'];
-  const base = exactKeys(record as object, required) || exactKeys(record as object, legacyRequired);
-  if (!base) {
-    const allowed = new Set([...required, 'blockId', 'overlapRemovals', 'overlapPatches', 'createdAnnotation']);
-    if (keys.some((key) => !allowed.has(key)) || !required.every((key) => Object.hasOwn(record as object, key))) return false;
-  }
-  if (Object.hasOwn(record as object, 'overlapRemovals') && !annotationEffectImages(record.overlapRemovals, 'annotationId')) return false;
-  if (Object.hasOwn(record as object, 'createdAnnotation') && !annotationEffectImage(record.createdAnnotation, 'id')) return false;
-  if (Object.hasOwn(record as object, 'overlapPatches') && !annotationPatches(record.overlapPatches)) return false;
-  return (exactKeys(record as object, required) || exactKeys(record as object, legacyRequired)
-    || keys.every((key) => [...required, 'blockId', 'overlapRemovals', 'overlapPatches', 'createdAnnotation'].includes(key)))
-    && record?.kind === 'text.insert' && (!Object.hasOwn(record as object, 'blockId') || (typeof record?.blockId === 'string' && record.blockId.length > 0))
-    && Array.isArray(record?.opId) && Array.isArray(record?.anchor) && typeof record?.text === 'string'
-    && Number.isSafeInteger(record?.scalarCount) && (record?.scalarCount as number) > 0;
+  const allowed = [...required, 'blockId', 'createdAnnotation'];
+  if (!required.every((key) => Object.hasOwn(record, key)) || Object.keys(record).some((key) => !allowed.includes(key))) return false;
+  if (Object.hasOwn(record, 'createdAnnotation') && !annotationEffectImage(record.createdAnnotation)) return false;
+  return record.kind === 'text.insert' && (!Object.hasOwn(record, 'blockId') || (typeof record.blockId === 'string' && record.blockId.length > 0))
+    && Array.isArray(record.opId) && Array.isArray(record.anchor) && typeof record.text === 'string'
+    && Number.isSafeInteger(record.scalarCount) && (record.scalarCount as number) > 0;
 }
 
-function plainJsonObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
+function plainJsonObject(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
 
-function annotationEffectImage(value: unknown, idKey: 'id' | 'annotationId'): boolean {
+function annotationEffectImage(value: unknown): boolean {
   if (!plainJsonObject(value)) return false;
-  const allowed = [idKey, 'family', 'fields', 'protectedTargetIds', 'memberships', 'empty'];
+  const allowed = ['id', 'family', 'fields', 'protectedTargetIds', 'memberships', 'empty'];
   if (Object.keys(value).some((key) => !allowed.includes(key))
-    || !Object.hasOwn(value, idKey) || typeof value[idKey] !== 'string' || !value[idKey]
+    || !Object.hasOwn(value, 'id') || typeof value.id !== 'string' || !value.id
     || typeof value.family !== 'string' || !value.family
     || !plainJsonObject(value.fields)
     || !Array.isArray(value.protectedTargetIds)
@@ -131,8 +104,26 @@ function annotationEffectImage(value: unknown, idKey: 'id' | 'annotationId'): bo
   return true;
 }
 
-function annotationEffectImages(value: unknown, idKey: 'id' | 'annotationId'): boolean {
-  return Array.isArray(value) && value.every((entry) => annotationEffectImage(entry, idKey));
+const utf8Encoder = new TextEncoder(); // SQL BINARY order is UTF-8 byte order, unlike JS string <
+function utf8BytesStrictlyBefore(left: Uint8Array, right: Uint8Array): boolean {
+  for (let index = 0; index < Math.min(left.length, right.length); index += 1) if (left[index] !== right[index]) return left[index] < right[index];
+  return left.length < right.length;
+}
+function strictlySortedEdgeIds(value: unknown): boolean {
+  if (!Array.isArray(value) || value.some((id) => typeof id !== 'string' || id.length === 0)) return false;
+  const encoded = (value as string[]).map((id) => utf8Encoder.encode(id));
+  return encoded.every((bytes, index) => index === 0 || utf8BytesStrictlyBefore(encoded[index - 1], bytes));
+}
+
+/** Fact-level overlap removals, in the exact shape captureOverlapPreImages writes; protected-edge keys (#179) are optional so pre-edge facts stay admissible. */
+function annotationOverlapRemovals(value: unknown): boolean {
+  const required = ['annotationId', 'empty', 'family', 'fields', 'ordinal', 'ownerId', 'projectId', 'rangeId'];
+  return Array.isArray(value) && value.every((entry) => plainJsonObject(entry)
+    && required.every((key) => Object.hasOwn(entry, key)) && Object.keys(entry).every((key) => [...required, 'protectedTargetIds', 'protectorIds'].includes(key))
+    && ['protectedTargetIds', 'protectorIds'].every((key) => !Object.hasOwn(entry, key) || strictlySortedEdgeIds(entry[key]))
+    && [entry.annotationId, entry.family, entry.projectId, entry.ownerId].every((v) => typeof v === 'string' && v.length > 0) && (entry.empty === 'delete' || entry.empty === 'orphan')
+    && plainJsonObject(entry.fields) && (entry.rangeId === null || (Number.isSafeInteger(entry.rangeId) && (entry.rangeId as number) >= 0)) && Number.isSafeInteger(entry.ordinal) && (entry.ordinal as number) >= 0
+    && Object.values(entry.fields).every((field) => { try { json(field, 'annotation effect field'); return true; } catch { return false; } }));
 }
 
 function annotationPatches(value: unknown): boolean {
@@ -157,8 +148,16 @@ interface PrivateFactLike {
   kind?: unknown;
   documentId?: unknown;
   contribution?: unknown;
+  overlapRemovals?: unknown;
+  overlapPatches?: unknown;
   linkage?: { outcome?: unknown; direction?: unknown; rootActionId?: unknown; targetActionId?: unknown } | null;
   redo?: unknown;
+}
+
+/** Overlap side effects ride the fact itself, never the contribution (#177). */
+function factLevelOverlapValid(fact: PrivateFactLike): boolean {
+  return (!Object.hasOwn(fact, 'overlapRemovals') || annotationOverlapRemovals(fact.overlapRemovals))
+    && (!Object.hasOwn(fact, 'overlapPatches') || annotationPatches(fact.overlapPatches));
 }
 
 function annotatedPrivateFact(fact: PrivateFactLike): boolean {
@@ -174,7 +173,7 @@ function annotatedPrivateFact(fact: PrivateFactLike): boolean {
       ...(Object.hasOwn(fact, 'overlapRemovals') ? ['overlapRemovals'] : []),
       ...(Object.hasOwn(fact, 'overlapPatches') ? ['overlapPatches'] : []),
       ...(Object.hasOwn(fact, 'annotationTransition') ? ['annotationTransition'] : [])];
-    if (!exactKeys(fact, contributionKeys) || !annotatedContribution(fact.contribution)) return false;
+    if (!exactKeys(fact, contributionKeys) || !annotatedContribution(fact.contribution) || !factLevelOverlapValid(fact)) return false;
     if (Object.hasOwn(fact, 'annotationTransition')) {
       try {
         parseAnnotationTransition((fact as { annotationTransition?: unknown }).annotationTransition);
@@ -198,6 +197,7 @@ function annotatedPrivateFact(fact: PrivateFactLike): boolean {
       ...(Object.hasOwn(fact, 'overlapPatches') ? ['overlapPatches'] : [])]
     : ['version', 'kind', 'documentId', 'linkage'];
   return exactKeys(fact, keys)
+    && factLevelOverlapValid(fact)
     && exactKeys(fact.linkage, ['rootActionId', 'targetActionId', 'direction', 'outcome'])
     && typeof fact.linkage.rootActionId === 'string' && fact.linkage.rootActionId.length > 0
     && typeof fact.linkage.targetActionId === 'string' && fact.linkage.targetActionId.length > 0

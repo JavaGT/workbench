@@ -5,6 +5,7 @@ import type { DbHandle } from './driver.ts';
 import { txn } from './driver.ts';
 import type { LogRow } from './committed-log.ts';
 import { decodeConsumerLogRowData, type LogRowLike } from './committed-log.ts';
+import { getLog } from './log.ts';
 
 const IDENTIFIER = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
 export type OperationalRetryReason =
@@ -28,6 +29,10 @@ function retryReason(code: string | undefined): OperationalRetryReason {
   return code !== undefined && RETRY_REASONS.has(code) ? (code as OperationalRetryReason) : 'retry';
 }
 const cursorName = (name: string) => `operational:${name}`;
+// When reconcile itself throws before any failure row is recorded, no
+// nextAttemptAt exists to arm from; re-arm after this floor instead of
+// stalling until the next commit or boot.
+const RECONCILE_FAILURE_RETRY_MS = 1_000;
 
 function fail(message: string): never { throw new TypeError(`operational consumer: ${message}`); }
 
@@ -203,7 +208,7 @@ export function createOperationalConsumers(consumers: readonly unknown[] = [], {
     retryTimer = null;
   }
 
-  function armRetryScheduler(db: DbHandle) {
+  function armRetryScheduler(db: DbHandle, fallbackDelayMs?: number) {
     clearRetryTimer();
     if (stopped || declared.length === 0) return;
     const names = declared.map(({ name }) => name);
@@ -211,15 +216,26 @@ export function createOperationalConsumers(consumers: readonly unknown[] = [], {
     const next = db.prepare(`SELECT MIN(nextAttemptAt) AS nextAttemptAt
       FROM _OperationalConsumerFailure
       WHERE status = 'retry' AND nextAttemptAt IS NOT NULL AND consumer IN (${placeholders})`).get(...names)?.nextAttemptAt;
-    if (next == null) return;
+    if (next == null && fallbackDelayMs === undefined) return;
     // A due retry still yields to the event loop, avoiding a zero-delay loop.
+    const delay = next == null ? fallbackDelayMs as number : Math.max(1, Number(next) - now());
     retryTimer = setTimeout(() => {
       retryTimer = null;
       if (stopped) return;
       const run = () => reconcile(db);
       const queued = writeQueue ? writeQueue.run(run) : Promise.resolve().then(run);
-      queued.catch(() => {}).finally(() => armRetryScheduler(db));
-    }, Math.max(1, Number(next) - now()));
+      let reconcileFailed = false;
+      queued.catch((err) => {
+        reconcileFailed = true;
+        getLog().warn('system', 'operational consumer reconcile failed', { err });
+      }).finally(() => {
+        try {
+          armRetryScheduler(db, reconcileFailed ? RECONCILE_FAILURE_RETRY_MS : undefined);
+        } catch (err) {
+          getLog().warn('system', 'operational consumer retry arm failed', { err });
+        }
+      });
+    }, delay);
     if (typeof retryTimer.unref === 'function') retryTimer.unref();
   }
 

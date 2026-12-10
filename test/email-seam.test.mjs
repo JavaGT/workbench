@@ -75,6 +75,26 @@ test('emailSeam.send is a no-op warn when jobs not configured', () => {
   seam.send(null, { to: 'a@b.c', subject: 's', body: 'b' });
 });
 
+test('emailSeam.send logs a coordinated enqueue rejection instead of swallowing it', async () => {
+  const seam = emailSeam();
+  const app = {
+    jobs: { enqueue: () => Promise.reject(new Error('coordinator closed')) },
+  };
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(' '));
+  try {
+    seam.send(app, { to: 'a@b.c', subject: 's', body: 'b' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } finally {
+    console.error = originalError;
+  }
+  assert.ok(
+    errors.some((line) => line.includes('[email] enqueue failed') && line.includes('coordinator closed')),
+    `expected enqueue failure logged, got: ${JSON.stringify(errors)}`,
+  );
+});
+
 test('default emailSeam uses noopTransport', async () => {
   const seam = emailSeam();
   assert.equal(seam.transport, noopTransport);

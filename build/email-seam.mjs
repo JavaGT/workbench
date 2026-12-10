@@ -157,15 +157,19 @@ export function emailSeam({ transport = noopTransport }                         
       return;
     }
     // enqueue may be coordinated (returns a Promise when the app wired a write
-    // coordinator) or synchronous — swallow a coordinated rejection the same way
-    // the sync path's throw would be a no-op here (best-effort send).
+    // coordinator) or synchronous. A synchronous throw propagates to the
+    // caller; a coordinated rejection is logged — send() is best-effort and
+    // must not crash the caller, but a silently dropped email job is
+    // indistinguishable from a sent one, so the failure stays visible.
     const queued = app.jobs.enqueue({
       id: `email:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
       kind: 'email',
       payload: { to, subject, body },
     })           ;
     if (queued && typeof (queued                    ).then === 'function') {
-      (queued                    ).catch(() => {});
+      (queued                    ).catch((err) => {
+        console.error('[email] enqueue failed:', err instanceof Error ? err.message : String(err));
+      });
     }
   }
 

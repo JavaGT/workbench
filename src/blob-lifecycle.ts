@@ -185,7 +185,11 @@ export function createBlobLifecycle({ blobs, entities, declaredBlobFields = [] }
         if (typeof event.seq !== 'number') {
           // No log seq to anchor a cursor to (a caller driving the consumer
           // outside the committed pipeline) — finalize best-effort, uncursored.
-          for (const id of toFinalize) { try { blobs.finalize(id); } catch {} }
+          for (const id of toFinalize) {
+            try { blobs.finalize(id); } catch (err) {
+              getLog().warn('system', 'blob finalize consumer failed', { err, id });
+            }
+          }
           continue;
         }
         try {

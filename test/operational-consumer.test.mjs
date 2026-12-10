@@ -8,6 +8,7 @@ import workbench, { principal, defineOperationalEvent, operationalConsumer } fro
 import { entity } from '../build/internal.mjs';
 import { text, grant, read, write, subscribe } from '../build/index.mjs';
 import { operationalConsumerAdmin } from '../build/server.mjs';
+import { createLog, setAmbientLog } from '../build/log.mjs';
 
 function consumer(results, terminal = false) {
   return operationalConsumer({
@@ -147,6 +148,46 @@ test('idle retry is delivered after its durable deadline', async (t) => {
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(delivered.length, 2);
   assert.equal(app.db.prepare('SELECT status FROM _OperationalConsumerFailure').get(), undefined);
+});
+
+test('reconcile failure on the retry timer warns and re-arms instead of swallowing', async (t) => {
+  const delivered = [];
+  let attempts = 0;
+  const scoped = operationalConsumer({
+    ...consumer(delivered),
+    handle: async (delivery) => {
+      delivered.push(delivery);
+      attempts++;
+      return attempts === 1 ? { kind: 'retry', afterMs: 20, detail: 'try again' } : { kind: 'ack' };
+    },
+  });
+  const app = await appWith(t, [scoped]);
+  appendLog(app.db, 'a', 1, { id: 'a1', title: 'retry' });
+  await app.writeQueue.run(() => app.reconcileOperationalConsumers());
+  assert.equal(delivered.length, 1);
+  // Break the failure ledger so the timer-driven reconcile throws before it
+  // can record anything (the previously silent stall-until-next-commit path).
+  app.db.exec('DROP TABLE _OperationalConsumerFailure');
+  const warnings = [];
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  setAmbientLog(createLog({
+    level: 'warn',
+    format: 'json',
+    output: (...args) => warnings.push(args.join(' ')),
+  }));
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    setAmbientLog(null);
+  }
+  assert.ok(
+    warnings.some((line) => line.includes('operational consumer reconcile failed')),
+    `expected reconcile failure warning, got: ${JSON.stringify(warnings)}`,
+  );
+  assert.deepEqual(unhandled, [], 'reconcile rejection must be caught, not unhandled');
 });
 
 test('admin lists durable retry state with the persisted deadline and no failure detail', async (t) => {

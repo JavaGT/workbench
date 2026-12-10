@@ -5,12 +5,21 @@
 // no atomicity claim. A checkpoint lets a long-running step resume from its
 // own durable cursor after interruption.
 
+import { createHash } from 'node:crypto';
 
 import { createMaintenanceSeam } from './maintenance.mjs';
 
 import { SCHEMA_MAINTENANCE_TABLE_DDL, SCHEMA_MAINTENANCE_TABLE_NAME } from './operational-ledger-ddl.mjs';
 
 export const SCHEMA_MAINTENANCE_TABLE = SCHEMA_MAINTENANCE_TABLE_NAME;
+
+
+
+
+
+
+                                            
+
 
 
 
@@ -40,6 +49,23 @@ export const SCHEMA_MAINTENANCE_TABLE = SCHEMA_MAINTENANCE_TABLE_NAME;
 
 
 const DDL = SCHEMA_MAINTENANCE_TABLE_DDL;
+
+function stepChecksum(step                       )         {
+  if (step.checksum !== undefined) {
+    if (typeof step.checksum !== 'string' || step.checksum.trim().length === 0) {
+      throw new Error(`maintenance step '${step.id}' checksum must be a non-empty string`);
+    }
+    return step.checksum;
+  }
+  return createHash('sha256').update(Function.prototype.toString.call(step.run)).digest('hex');
+}
+
+function ensureChecksumColumn(handle          )          {
+  const columns = handle.prepare(`PRAGMA table_info(${SCHEMA_MAINTENANCE_TABLE})`).all()                             ;
+  if (columns.some((c) => c.name === 'checksum')) return true;
+  handle.exec(`ALTER TABLE ${SCHEMA_MAINTENANCE_TABLE} ADD COLUMN checksum TEXT`);
+  return true;
+}
 
 function encodeProgress(progress         )         {
   const encoded = JSON.stringify(progress ?? null);
@@ -89,7 +115,12 @@ export function createSchemaMaintenanceRunner({
     const handle = resolveDb();
     const exists = handle.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(SCHEMA_MAINTENANCE_TABLE);
     if (!exists) return [];
-    return (handle.prepare(`SELECT id, description, state, progress, attempts, lastError FROM ${SCHEMA_MAINTENANCE_TABLE} ORDER BY id`).all()                                  )
+    const hasChecksum = (handle.prepare(`PRAGMA table_info(${SCHEMA_MAINTENANCE_TABLE})`).all()                             )
+      .some((c) => c.name === 'checksum');
+    const columns = hasChecksum
+      ? 'id, description, state, progress, attempts, lastError, checksum'
+      : 'id, description, state, progress, attempts, lastError';
+    return (handle.prepare(`SELECT ${columns} FROM ${SCHEMA_MAINTENANCE_TABLE} ORDER BY id`).all()                                  )
       .map((row) => Object.freeze({
         id: String(row.id),
         description: String(row.description),
@@ -97,6 +128,7 @@ export function createSchemaMaintenanceRunner({
         progress: decodeProgress(row.progress, String(row.id)),
         attempts: Number(row.attempts),
         lastError: row.lastError == null ? null : String(row.lastError),
+        checksum: row.checksum == null ? null : String(row.checksum),
       }));
   }
 
@@ -106,14 +138,27 @@ export function createSchemaMaintenanceRunner({
       await writeCoordinator.run(async () => {
         const handle = resolveDb();
         handle.exec(DDL);
-        const prior = handle.prepare(`SELECT state, progress, attempts FROM ${SCHEMA_MAINTENANCE_TABLE} WHERE id = ?`).get(step.id)                                       ;
+        ensureChecksumColumn(handle);
+        const checksum = stepChecksum(step);
+        const prior = handle.prepare(`SELECT state, progress, attempts, checksum FROM ${SCHEMA_MAINTENANCE_TABLE} WHERE id = ?`).get(step.id)                                       ;
+        if (prior) {
+          if (prior.checksum == null) {
+            // Legacy row completed before checksums existed: adopt the
+            // current body fingerprint once (nothing to verify against).
+            handle.prepare(`UPDATE ${SCHEMA_MAINTENANCE_TABLE} SET checksum = ? WHERE id = ?`).run(checksum, step.id);
+          } else if (String(prior.checksum) !== checksum) {
+            throw new Error(
+              `maintenance step '${step.id}' was recorded with a different body checksum — its source changed under the same id since it was ${String(prior.state)}; refusing to skip or rerun it silently (pin a new checksum only when the change is understood)`,
+            );
+          }
+        }
         if (prior?.state === 'completed') return;
         const progress = prior ? decodeProgress(prior.progress, step.id) : null;
         const attempts = Number(prior?.attempts ?? 0) + 1;
-        handle.prepare(`INSERT INTO ${SCHEMA_MAINTENANCE_TABLE} (id, description, state, progress, attempts, lastError)
-          VALUES (?, ?, 'running', ?, ?, NULL)
-          ON CONFLICT(id) DO UPDATE SET description = excluded.description, state = 'running', attempts = excluded.attempts, lastError = NULL`)
-          .run(step.id, step.description, encodeProgress(progress), attempts);
+        handle.prepare(`INSERT INTO ${SCHEMA_MAINTENANCE_TABLE} (id, description, state, progress, attempts, lastError, checksum)
+          VALUES (?, ?, 'running', ?, ?, NULL, ?)
+          ON CONFLICT(id) DO UPDATE SET description = excluded.description, state = 'running', attempts = excluded.attempts, lastError = NULL, checksum = excluded.checksum`)
+          .run(step.id, step.description, encodeProgress(progress), attempts, checksum);
         const context                           = Object.freeze({
           db: handle,
           progress,

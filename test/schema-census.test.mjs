@@ -776,3 +776,22 @@ test('census result is frozen and its errors are frozen', () => {
   assert.ok(result.objectCount > 0, 'framework objects are claimed by default');
   assert.equal(result.census.size, result.objectCount);
 });
+
+test('retired framework table name is reserved in the census (entity and schema reclaim refused)', () => {
+  const Retired = entity('_V16CapabilityClaim', { title: text() });
+  const entityResult = buildOwnershipCensus({ entities: [Retired] });
+  assert.ok(
+    entityResult.errors.some((e) => e.code === 'reserved-namespace' && /_V16CapabilityClaim/.test(e.message)),
+    `entity reclaim must be refused: ${JSON.stringify(entityResult.errors)}`,
+  );
+
+  const schema = defineSqliteSchema({
+    name: 'reclaim',
+    tables: [{ name: '_V16CapabilityClaim', columns: [{ name: 'id', type: 'text', primaryKey: true }] }],
+  });
+  const schemaResult = buildOwnershipCensus({ schemaDeclarations: [schema] });
+  assert.ok(
+    schemaResult.errors.some((e) => e.code === 'reserved-namespace' && /_V16CapabilityClaim/.test(e.message)),
+    `schema reclaim must be refused: ${JSON.stringify(schemaResult.errors)}`,
+  );
+});

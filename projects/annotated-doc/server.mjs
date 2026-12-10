@@ -5,6 +5,13 @@
 // ranges reference. No comment thread/entity, split/merge chrome, auth, or
 // Scope domain nouns.
 //
+// SECURITY BOUNDARY: none. This is a localhost demo — `viewAs` is a UI
+// switch between two fixed demo principals, NOT authentication (any caller
+// omitting `viewAs` is the owner). The owner-only checks below are
+// demo-coherence guards between the two views, never access control. Do not
+// expose this server beyond a trusted localhost demo without replacing
+// principalOfFromRequest with real credential-based principals.
+//
 //   node projects/annotated-doc/server.mjs
 //   open http://127.0.0.1:3460
 //
@@ -147,7 +154,11 @@ const readerPrincipal = Object.freeze({ type: 'user', id: 'reader', attributes: 
  *
  * The view-as is per-request (each browser tab carries its own `viewAs` in its
  * live-delivery query string / action document), NOT a shared cookie — two tabs
- * in one browser can be owner and reader independently. */
+ * in one browser can be owner and reader independently.
+ *
+ * NOT authentication: any value other than exactly 'reader' (including
+ * absent/garbage) resolves to the owner. See the SECURITY BOUNDARY note at
+ * the top of this file before trusting any check built on this resolver. */
 function principalOfFromRequest(req, { viewAs } = {}) {
   const url = new URL(req.url, 'http://localhost');
   const queryViewAs = url.searchParams.get('viewAs');

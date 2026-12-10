@@ -575,7 +575,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
           const revision = readRevision(db as never, sub.scope);
           if (!sub.collectionInitialized || revision !== sub.cursor) {
             try {
-              await sub.collection.notify();
+              await sub.collection.notify(revision);
             } catch (err) {
               log?.error?.('live', 'collection delivery failed', { scope: sub.scope, err: String(err) });
               removeSub(subId);
@@ -871,11 +871,16 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
         authorization,
         // S3/A7: the wire envelope for a collection refresh is the shared
         // `state`/`state-invalidate` grammar — never the storage-tier
-        // `collection` shape. The change's revision is read at delivery time
-        // so the envelope's seq names the revision the rows were projected at.
-        deliver: (change) => sub.deliver([collectionDeliveryEnvelope(change, {
+        // `collection` shape. `catchUp` reads the revision once and threads
+        // it through `notify` (#166): re-reading it here, at delivery time,
+        // could name a revision committed after the rows were projected —
+        // the envelope would claim seq R+1 for R's rows, the cursor would
+        // advance past the follow-up delta, and a Replay-decision client
+        // would drop that delta as a duplicate and stay stale. The fallback
+        // read only serves callers that deliver without a threaded revision.
+        deliver: (change, revision) => sub.deliver([collectionDeliveryEnvelope(change, {
           entityName: entityRec.name,
-          revision: readRevision(db as never, sub.scope),
+          revision: revision ?? readRevision(db as never, sub.scope),
         })]),
       });
       sub.collectionInitialized = false;

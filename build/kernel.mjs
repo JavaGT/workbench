@@ -23,6 +23,7 @@ import { createPendingBlobLifecycle, runDeclaredActionWithBlobClaims } from './p
 import { createQueryInvalidationConsumer } from './query-scoped-read.mjs';
 import { CRUD_CURSOR_POLICY } from './entity/crud.mjs';
 import { EventKind } from './event-handle.mjs';
+import { parseGeneratedCrudActionType } from './generated-crud-action.mjs';
 import { bindAuthorizedRows, isAuthorizedRows } from './action-authorization.mjs';
 import { replayPrivateFactProjections } from './post-commit-effects.mjs';
 import { txn } from './driver.mjs';
@@ -577,8 +578,7 @@ export function buildKernel(app     ) {
     .filter((descriptor) => LIVE_LANE_CONSUMER_NAMES.has(descriptor.name))
     .map((descriptor) => descriptor.consumer);
 
-  // Generated CRUD is authorized by row admission. Registered actions own an
-  // explicit authorization function which runs at both durable auth gates.
+  // Generated CRUD is authorized by row admission. Registered actions own an explicit authorization function at both durable auth gates.
   return createServer({
     handlers,
     authorize: async (context) => {
@@ -586,8 +586,8 @@ export function buildKernel(app     ) {
       if (annotatedVerdict !== null) return annotatedVerdict;
       const declaration = registeredActions.get(context.type);
       if (!declaration) {
-        const [entityName, verb] = String(context.type).split('.');
-        const entity = (verb === 'update' || verb === 'create' || verb === 'remove') ? app.entities?.get(entityName) : null;
+        const { entityName, verb } = parseGeneratedCrudActionType(context.type) ?? {};
+        const entity = entityName ? app.entities?.get(entityName) : null;
         if (!entity
           || (verb === 'update' && !entity.conditionalHistory)
           || (verb === 'create' && !entity.conditionalCreateHistory)

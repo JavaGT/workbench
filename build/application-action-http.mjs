@@ -7,6 +7,7 @@ import { failure, isWorkbenchFailure,                       } from './outcome.mj
 import { sendFailure,               } from './http-failure.mjs';
 import { annotatedTextHistorySession, resolveAnnotatedTextOwningScope } from './annotated-text-field.mjs';
 import { scopeOf } from './scope-handle.mjs';
+import { parseGeneratedCrudActionType } from './generated-crud-action.mjs';
 import { rawRow } from './entity/query.mjs';
 
 
@@ -19,7 +20,6 @@ const HISTORY_PATH = '/workbench/history';
 const MAX_STRING_LENGTH = 512;
 const historyHttpDispatchers = new WeakMap                                                                              ();
 const batchHttpDispatchers = new WeakMap                                                            ();
-const APPLICATION_HTTP_CRUD_VERBS = new Set        (['create', 'update', 'remove']);
 
 // The loose application surface this transport reads: the entity registry, the
 // db for owner-scope resolution, and the kernel dispatch path. The app module
@@ -277,14 +277,6 @@ function annotatedTextActionIdentity(app                , request               
   return null;
 }
 
-function parseGeneratedCrudType(type        )                                              {
-  const dot = type.lastIndexOf('.');
-  if (dot <= 0 || dot === type.length - 1) return null;
-  const verb = type.slice(dot + 1);
-  if (!APPLICATION_HTTP_CRUD_VERBS.has(verb)) return null;
-  return { entityName: type.slice(0, dot), verb };
-}
-
 function resolveInheritedOwnerScope(app                , entity           , verb        , payload         )                {
   const inherit = entity.inherit;
   if (!inherit) return null;
@@ -335,7 +327,7 @@ function admitsAnnotatedTextAction(app                , request                 
 }
 
 function admitsGeneratedCrudAction(app                , request                  )          {
-  const parsed = parseGeneratedCrudType(request.type ?? '');
+  const parsed = parseGeneratedCrudActionType(request.type);
   if (!parsed) return false;
   const entity = app.entities?.get(parsed.entityName);
   if (!entity) return false;
@@ -361,7 +353,7 @@ export function admitsApplicationHttpAction(app                , request        
 }
 
 async function routeGateDenies(app                , request                  , principal           )                   {
-  const parsed = parseGeneratedCrudType(request.type ?? '');
+  const parsed = parseGeneratedCrudActionType(request.type);
   if (!parsed) return false;
   const entity = app.entities?.get(parsed.entityName);
   if (!entity?.applicationHttpActions?.includes(parsed.verb)) return false;

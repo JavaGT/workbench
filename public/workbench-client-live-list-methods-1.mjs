@@ -1,33 +1,165 @@
 // workbench-client-live-list-methods-1.mjs — browser SDK slice. The public surface is re-exported by
 // ./workbench-client.mjs; this module is loaded by the browser over HTTP.
-import { HANDLED_CRUD_VERBS, HANDLED_FIELD_OPS, MAX_RESYNC_ATTEMPTS, backoffDelay, decideReplay, isPlainJsonObject, normalizeSeqSpan } from './workbench-client-core.mjs';
+import { HANDLED_CRUD_VERBS, HANDLED_FIELD_OPS, isPlainJsonObject } from './workbench-client-core.mjs';
+import { createLiveDeliverySession, LIVE_DELIVERY_INTERNALS } from './workbench-client-delivery.mjs';
 import { LiveList } from './workbench-client-live-list.mjs';
 
 const LiveListMethods = {
-_onCheckpoint(currentSeq) {
-    if (this._closed || !this._ready || currentSeq <= this._cursor) return;
-    // Checkpoint seq is server-seen past our cursor: remember it as the
-    // gap floor so an empty replay escalates instead of idling.
-    this._noteGapFloor(currentSeq);
-    this._resync().catch(() => {});
+  async _startSession() {
+    let subscriptionAck = null;
+    let retryScheduledResolve = null;
+    const retryScheduled = new Promise((resolve) => { retryScheduledResolve = resolve; });
+    this._retryScheduledResolve = retryScheduledResolve;
+
+    const session = createLiveDeliverySession({
+      bootstrap: (input) => this._bootstrap(input),
+      subscribe: async ({ generation }) => {
+        this._generation = generation;
+        const ack = await this._channel.subscribe(this._entity, this._id, {
+          fields: this._fields,
+          pace: this._pace,
+          onCheckpoint: ({ currentSeq }) => this._onCheckpoint(currentSeq),
+          onResync: (control) => this._onLiveResync(control),
+        }, (envelope) => this._onLiveEnvelope(envelope));
+        subscriptionAck = ack;
+        return {
+          close: () => {
+            this._unsubscribePromise = Promise.resolve(this._channel.unsubscribe(this._entity, this._id)).catch(() => {});
+          },
+        };
+      },
+      validateSnapshot: (snapshot, result) => this._validateSnapshot(snapshot, result),
+      fold: (_base, envelope) => this._foldEnvelope(envelope),
+      sendAction: async () => { throw new Error('LiveList does not dispatch actions'); },
+      onRecoveryStart: () => {
+        if (this._bufferOverflow) this._setStatus('buffer-overflow');
+        else this._setStatus(this._snapshotInstalled ? 'resyncing' : 'bootstrapping');
+      },
+    });
+    this._session = session;
+    this._internals = session[LIVE_DELIVERY_INTERNALS];
+    this._internals.configureRecovery({
+      maxBufferedEvents: this._maxBufferedEvents,
+      resyncBackoffBase: this._resyncBackoffBase,
+      maxResyncBackoff: this._maxResyncBackoff,
+      recoveryAttemptLimit: this._recoveryAttemptLimit,
+      retryCatchupOnFoldError: true,
+      boundedGapRecovery: true,
+      recoverableStale: true,
+      onBufferOverflow: (overflow) => this._setBufferOverflow(overflow),
+      onRecoveryStale: (stale) => { this._stale = stale; this._syncStatus(); },
+      onRecoveryRetry: () => this._retryScheduledResolve?.(),
+    });
+
+    await session.ready;
+    this._assertActive();
+    await Promise.race([this._internals.whenSettled(), retryScheduled]);
+    this._assertActive();
+
+    if (subscriptionAck?.currentSeq > session.cursor) {
+      // Server-seen ack seq ahead of the cursor: record the session floor
+      // so an empty/short replay escalates instead of settling idle.
+      this._internals.noteServerSeen(subscriptionAck.currentSeq);
+      const reconnectRetry = new Promise((resolve) => { this._retryScheduledResolve = resolve; });
+      const reconnect = session.reconnect();
+      void reconnect.then(() => this._finishDelivery()).catch(() => this._syncStatus());
+      await Promise.race([reconnect, reconnectRetry]);
+      this._assertActive();
+      await this._finishDelivery();
+    }
+    this._retryScheduledResolve = null;
+    await this._textReducerReady;
+    this._assertActive();
   },
-_onLiveResync(control) {
-    if (this._closed
+  async _bootstrap({ after, mode, signal }) {
+    try {
+      if (mode !== 'catchup') return await this._loadSnapshot(signal);
+      const response = await this._fetchImpl(
+        this._eventsSinceUrl(this._entity, this._id, after),
+        { signal },
+      );
+      const body = await this._decode(response);
+      if (body?.resync === 'deleted') {
+        if (!Number.isSafeInteger(body.seq) || body.seq < after) throw new Error('deleted resync has invalid cursor');
+        return { kind: 'snapshot', snapshot: null, cursor: body.seq, removed: true };
+      }
+      if (body?.resync === 'stale') {
+        this._setStatus('stale');
+        return await this._loadSnapshot(signal);
+      }
+      if (!Array.isArray(body?.events)) throw new Error('events-since response is missing events');
+      const rows = body.events.filter((row) => row.seq > after);
+      if (!this._isValidHistoricalBatch(rows, after)) return { kind: 'retry' };
+      return {
+        kind: 'catchup',
+        envelopes: rows.map((row) => this._normalizeReplay(row)),
+        cursor: rows.length === 0 ? after : rows.at(-1).seq,
+      };
+    } catch (err) {
+      if (!this._snapshotInstalled) throw err;
+      return { kind: 'retry' };
+    }
+  },
+  async _loadSnapshot(signal) {
+    const response = await this._fetchImpl(
+      this._snapshotUrl(this._entity, this._id),
+      { signal },
+    );
+    const { snapshot, seq, reducers } = await this._decode(response);
+    if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('snapshot has invalid cursor');
+    return { kind: 'snapshot', snapshot, cursor: seq, reducers };
+  },
+  _validateSnapshot(snapshot, result) {
+    if (result.removed) {
+      this._installRemoval(result.cursor);
+    } else {
+      this._installSnapshot(snapshot, this._snapshotInstalled ? 'resync' : 'snapshot', result.cursor);
+      this._ordered = {};
+      this._textStates = {};
+      this._dirtyTextFields.clear();
+      this._removed = false;
+      this._setBufferOverflow(false);
+      this._installTextReducers(result.reducers);
+      this._snapshotInstalled = true;
+    }
+    this._needsRender = true;
+    return snapshot;
+  },
+  _installRemoval(seq) {
+    this._state = null;
+    this._removed = true;
+    this._ordered = {};
+    this._textStates = {};
+    this._dirtyTextFields.clear();
+    this._textReducerReady = Promise.resolve();
+    this._setBufferOverflow(false);
+    this._emitChange('remove', { id: this._id, seq });
+    this._setStatus('removed');
+  },
+  _setBufferOverflow(overflow) {
+    this._bufferOverflow = overflow;
+    this._setStatus(overflow ? 'buffer-overflow' : this._syncStatus());
+  },
+  _onCheckpoint(currentSeq) {
+    if (this._closed || !this._ready || currentSeq <= this.cursor) return;
+    this._internals.noteServerSeen(currentSeq);
+    void this._session.reconnect().then(() => this._finishDelivery()).catch(() => this._syncStatus());
+  },
+  _onLiveResync(control) {
+    if (this._closed || !this._internals
       || (control?.reason !== 'annotated-text-snapshot-required'
         && control?.reason !== 'recipient-snapshot-required')
       || control.entity !== this._entity
       || String(control.id) !== String(this._id)
       || !Number.isSafeInteger(control.seq)
       || control.seq < 0) return;
-    this._snapshotRequiredSeq = Math.max(this._snapshotRequiredSeq, control.seq);
-    this._forceSnapshotRequested = true;
-    // A control can arrive while an ordinary replay is in flight. From that
-    // point every queued live envelope contributes to the snapshot high-water.
-    this._snapshotRecovery = true;
-    this._resync(true).catch(() => {});
+    void this._deliver([{
+      type: 'resync', entity: control.entity, id: control.id,
+      seq: control.seq, reason: control.reason,
+    }]).catch(() => {});
   },
-_onLiveEnvelope(envelope) {
-    if (this._closed) return;
+  _onLiveEnvelope(envelope) {
+    if (this._closed || !this._internals) return;
     if (this._isAnnotatedOperation(envelope?.event)) {
       this._onLiveResync({
         entity: this._entity,
@@ -37,35 +169,55 @@ _onLiveEnvelope(envelope) {
       });
       return;
     }
-    if (!this._ready || this._resyncing) {
-      this._bufferEnvelope(envelope);
-      return;
+    const normalized = this._normalizeLive(envelope);
+    let delivery;
+    try {
+      delivery = this._isEntityRemoval(normalized.event)
+        ? this._internals.deliverTerminal(normalized, this._generation)
+        : this._internals.deliverNow([normalized], this._generation);
+    } catch (err) {
+      delivery = Promise.reject(err);
     }
-    this._ingest(this._normalizeLive(envelope));
+    void Promise.resolve(delivery).then(() => this._finishDelivery()).catch(() => this._syncStatus());
   },
-_bufferEnvelope(envelope) {
-    if (this._snapshotRecovery && !this._isEntityRemoval(envelope?.event)) {
-      const seq = Array.isArray(envelope?.seqSpan) ? envelope.seqSpan[1] : envelope?.seq;
-      if (Number.isSafeInteger(seq) && seq >= 0) {
-        this._snapshotRequiredSeq = Math.max(this._snapshotRequiredSeq, seq);
-      }
-    }
-    if (this._queue.length >= this._maxBufferedEvents) {
-      this._queue = [];
-      this._bufferOverflow = true;
-      // Never silently drop: the overflow is observable and forces a resnapshot.
-      this._setStatus('buffer-overflow');
-      return;
-    }
-    if (!this._bufferOverflow) this._queue.push(envelope);
+  _deliver(envelopes) {
+    if (this._closed) return Promise.resolve();
+    return Promise.resolve(this._internals.deliverNow(envelopes, this._generation))
+      .then(() => this._finishDelivery())
+      .catch((err) => { this._syncStatus(); throw err; });
   },
-_normalizeLive(envelope) {
+  async _finishDelivery() {
+    if (this._closed) return;
+    await this._textReducerReady;
+    if (this._closed) return;
+    if (this._needsRender || this._dirtyTextFields.size > 0) {
+      this._flushDirtyTextFields();
+      this._render();
+      this._needsRender = false;
+    }
+    this._syncStatus();
+  },
+  _syncStatus() {
+    if (this._closed) return this._status;
+    let status = 'idle';
+    if (this._removed) status = 'removed';
+    else if (this._bufferOverflow) status = 'buffer-overflow';
+    else if (this._stale) status = 'stale';
+    else if (this._session?.status === 'bootstrapping') status = 'bootstrapping';
+    else if (this._session?.status === 'recovering' || this._session?.status === 'catching-up') status = 'resyncing';
+    else if (this._session?.status === 'unavailable' || this._session?.status === 'revoked') status = 'stale';
+    this._setStatus(status);
+    return status;
+  },
+  _normalizeLive(envelope) {
     const event = envelope?.event;
     return {
+      type: 'event',
+      entity: envelope.entity,
+      id: envelope.id,
+      scope: envelope.scope,
       seq: envelope.seq,
       seqSpan: envelope.seqSpan,
-      // Carry the frame's identity onto the event so canFold can reject a
-      // malformed or foreign-entity frame before any cursor advance.
       event: event && typeof event === 'object' && !Array.isArray(event)
         ? {
           ...event,
@@ -76,297 +228,65 @@ _normalizeLive(envelope) {
         : event,
       delta: envelope.delta,
       reducers: envelope.reducers,
+      liveListReplay: false,
+      terminal: this._isEntityRemoval(event),
     };
   },
-_isAnnotatedOperation(event) {
+  _normalizeReplay(row) {
+    return {
+      type: 'event',
+      entity: this._entity,
+      id: this._id,
+      seq: row.seq,
+      seqSpan: [row.seq, row.seq],
+      event: { type: row.type, data: row.data, actionId: row.actionId },
+      reducers: row.reducers,
+      liveListReplay: true,
+    };
+  },
+  _isAnnotatedOperation(event) {
     if (typeof event?.type !== 'string') return false;
     const prefix = `${this._entity}.`;
     if (!event.type.startsWith(prefix) || !event.type.endsWith('.operated')) return false;
     const field = event.type.slice(prefix.length, -'.operated'.length);
     return this._state?.[field]?.kind === 'workbench.annotatedText.recipient';
   },
-_isEntityRemoval(event) {
+  _isEntityRemoval(event) {
     return event?.type === `${this._entity}.removed`;
   },
-_consumeTerminalRemoval() {
-    const removal = this._queue.find((envelope) => this._isEntityRemoval(envelope?.event));
-    if (!removal) return false;
-    let span;
+  _foldEnvelope(envelope) {
+    if (!this.canFold(envelope.event)) throw new Error('event cannot be folded');
+    this._installTextReducers(envelope.reducers);
+    this._applyingSeq = Array.isArray(envelope.seqSpan) ? envelope.seqSpan[1] : envelope.seq;
     try {
-      span = normalizeSeqSpan(removal.seqSpan ?? removal.seq);
-    } catch {
-      return false;
-    }
-    if (span[1] < this._cursor) return false;
-    this._state = null;
-    this._cursor = span[1];
-    this._removed = true;
-    this._ordered = {};
-    this._textStates = {};
-    this._dirtyTextFields.clear();
-    this._textReducerReady = Promise.resolve();
-    this._bufferOverflow = false;
-    this._snapshotRequiredSeq = 0;
-    this._queue = [];
-    this._emitChange('remove', { id: this._id });
-    this._setStatus('removed');
-    return true;
-  },
-_ingest(normalized) {
-    if (this._closed) return;
-    const { seqSpan, event, delta, reducers } = normalized;
-    const decision = decideReplay(this._cursor, seqSpan);
-
-    if (decision.kind === 'duplicate') {
-      return;
-    }
-    if (decision.kind === 'gap') {
-      // Gap — missing events. Queue this envelope then trigger a resync;
-      // after the resync fills the gap, the queue drain will re-process it
-      // through _ingest when the cursor is caught up.
-      this._bufferEnvelope({ seq: normalized.seq, seqSpan, event, delta, reducers });
-      try { this._noteGapFloor(normalizeSeqSpan(seqSpan ?? normalized.seq)[1]); } catch { /* scalar */ }
-      this._resync().catch(() => {});
-      return;
-    }
-    if (!this.canFold(event)) {
-      // Fail closed: an unhandled or malformed event has no reducer projection. Advancing
-      // the cursor here would record a fold that never happened. Keep the
-      // envelope buffered and force an authoritative snapshot instead.
-      this._bufferEnvelope({ seq: normalized.seq, seqSpan, event, delta, reducers });
-      try { this._noteGapFloor(normalizeSeqSpan(seqSpan ?? normalized.seq)[1]); } catch { /* scalar */ }
-      this._forceSnapshotRequested = true;
-      this._resync(true).catch(() => {});
-      return;
-    }
-    // next — apply and advance cursor to span hi (shared Replay decision)
-    this._installTextReducers(reducers);
-    this._applyingSeq = decision.cursor;
-    try {
-      this._applyEvent(event, delta);
+      this._applyEvent(envelope.event, envelope.delta);
+      if (envelope.liveListReplay) {
+        this._needsRender = true;
+      } else {
+        this._flushDirtyTextFields();
+        this._render();
+        this._needsRender = false;
+      }
+    } catch (err) {
+      try { this._flushDirtyTextFields(); } catch { /* recovery replaces the untrusted state */ }
+      this._render();
+      this._needsRender = false;
+      throw err;
     } finally {
       this._applyingSeq = null;
     }
-    this._cursor = decision.cursor;
-    this._flushDirtyTextFields();
-    this._render();
+    return this._state;
   },
-async _resync(forceSnapshot = false) {
-    if (this._resyncing) return; // prevent re-entrancy
-    this._resyncing = true;
-    this._setStatus('resyncing');
-    const startCursor = this._cursor;
-    const snapshotRequested = forceSnapshot || this._forceSnapshotRequested;
-    this._forceSnapshotRequested = false;
-    this._snapshotRecovery = snapshotRequested;
-    const epoch = this._epoch;
-    let failed = false;
-
-    try {
-      let body = null;
-      if (!snapshotRequested) {
-        const res = await this._fetchImpl(
-          this._eventsSinceUrl(this._entity, this._id, this._cursor),
-          { signal: this._abortController.signal },
-        );
-        body = await this._decode(res);
-        this._assertActive(epoch);
-      }
-
-      if (body?.resync === 'deleted') {
-        if (!Number.isFinite(body.seq) || body.seq < this._cursor) throw new Error('deleted resync has invalid cursor');
-        this._state = null;
-        this._cursor = body.seq;
-        this._removed = true;
-        this._emitChange('remove', { id: this._id });
-        this._setStatus('removed');
-        this._ordered = {};
-        this._textStates = {};
-        this._dirtyTextFields.clear();
-        this._textReducerReady = Promise.resolve();
-        this._bufferOverflow = false;
-        this._queue = [];
-      } else if (snapshotRequested || this._bufferOverflow || body?.resync === 'stale') {
-        // Forced re-bootstrap: fresh snapshot replaces state entirely.
-        if (body?.resync === 'stale') this._setStatus('stale');
-        const snapRes = await this._fetchImpl(
-          this._snapshotUrl(this._entity, this._id),
-          { signal: this._abortController.signal },
-        );
-        const { snapshot, seq, reducers } = await this._decode(snapRes);
-        this._assertActive(epoch);
-        this._installSnapshot(snapshot, 'resync', seq);
-        await this._installTextReducers(reducers);
-        this._cursor = seq;
-        this._removed = false;
-        this._ordered = {};
-        this._dirtyTextFields.clear();
-        this._bufferOverflow = false;
-        if (this._cursor < this._snapshotRequiredSeq) {
-          failed = true;
-        } else if (this._consumeTerminalRemoval()) {
-          // A removal may arrive after the snapshot's sequence. It has no
-          // snapshot representation, so preserve its terminal live meaning.
-        } else {
-          this._snapshotRequiredSeq = 0;
-          this._queue = [];
-        }
-      } else if (body?.events) {
-        // Fold events-since rows in order. Events-since is authoritative
-        // ordered fill — apply seq>cursor rows directly without span checks.
-        // All-or-nothing (Wave 3.7 Contracts 2+3): validate the WHOLE batch —
-        // contiguous from cursor+1 with no internal hole, every type known —
-        // before applying any of it. A historical batch is server/network
-        // data reaching the client outside the live span/dup-gap machinery;
-        // a single bad row must not leave state and cursor split between
-        // "partially applied" and "not applied" for the rest of the batch.
-        const rows = body.events.filter((row) => row.seq > this._cursor);
-        if (!this._isValidHistoricalBatch(rows)) {
-          failed = true;
-        } else {
-          for (const row of rows) {
-            const normalized = {
-              seq: row.seq,
-              seqSpan: [row.seq, row.seq],
-              event: { type: row.type, data: row.data, actionId: row.actionId },
-              delta: undefined,
-              reducers: row.reducers,
-            };
-            await this._installTextReducers(normalized.reducers);
-            this._applyingSeq = row.seq;
-            try {
-              this._applyEvent(normalized.event, normalized.delta);
-            } finally {
-              this._applyingSeq = null;
-            }
-            // Advance through the shared Replay decision, not a hand-assigned
-            // seq. The whole-batch pre-check guarantees this is `next`; a
-            // different verdict is a contract violation and fails the batch.
-            const decision = decideReplay(this._cursor, normalized.seqSpan);
-            if (decision.kind !== 'next') throw new Error('replay batch cursor verdict is not next');
-            this._cursor = decision.cursor;
-          }
-        }
-      }
-    } catch {
-      // The fold loop advances the cursor past every row it applied, so a
-      // mid-batch failure leaves earlier ops folded-but-unmaterialized while
-      // the retry resumes AFTER them. Materialize what succeeded BEFORE the
-      // cleanup discards the marks — exactly what per-op materialization did
-      // at this point before batching (#126).
-      try { this._flushDirtyTextFields(); } catch { /* retry recovers */ }
-      failed = !this._consumeTerminalRemoval();
-    }
-
-    this._resyncing = false;
-    this._snapshotRecovery = false;
-    if (this._closed || epoch !== this._epoch) return;
-    if (failed) {
-      // Successful folds were already materialized in the catch above; drop
-      // any leftovers that could not be flushed safely so a later render
-      // cannot apply them out of context.
-      this._dirtyTextFields.clear();
-      this._forceSnapshotRequested = this._forceSnapshotRequested || snapshotRequested;
-      this._scheduleResync();
-      return;
-    }
-
-    if (this._hasUnresolvedGap()) {
-      // An events-since answer with no rows (or a snapshot that still sits
-      // below the gap) is NOT progress. Escalate to ONE forced snapshot, then
-      // fail closed with capped backoff instead of re-issuing resync from the
-      // queue drain forever.
-      const progressed = this._cursor > startCursor;
-      if (progressed && !snapshotRequested && this._snapshotEscalated) this._snapshotEscalated = false;
-      if (!this._snapshotEscalated) {
-        this._snapshotEscalated = true;
-        await this._resync(true);
-        return;
-      }
-      this._setStatus('stale');
-      this._scheduleResync();
-      return;
-    }
-
-    this._snapshotEscalated = false;
-    if (this._forceSnapshotRequested) {
-      await this._resync(true);
-      return;
-    }
-    this._resyncAttempt = 0;
-
-    // Drain any envelopes that arrived during the resync. Unfoldable types
-    // stay buffered: they are fail-closed blockers, never silent cursor jumps.
-    const queue = this._queue;
-    this._queue = [];
-    for (const envelope of queue) {
-      const normalized = this._normalizeLive(envelope);
-      if (!this.canFold(normalized.event)) {
-        let hi = normalized.seq;
-        try { hi = normalizeSeqSpan(normalized.seqSpan ?? normalized.seq)[1]; } catch { /* keep scalar */ }
-        if (this._cursor >= hi) continue; // the authoritative snapshot superseded it
-        this._queue.push(envelope);
-        this._noteGapFloor(hi);
-        continue;
-      }
-      this._ingest(normalized);
-    }
-    await this._textReducerReady;
-
-    this._flushDirtyTextFields();
-    this._render();
-    this._setStatus(this._removed ? 'removed' : 'idle');
-  },
-_noteGapFloor(seq) {
-    if (!Number.isFinite(seq)) return;
-    this._gapFloor = this._gapFloor == null ? seq : Math.min(this._gapFloor, seq);
-  },
-_hasUnresolvedGap() {
-    let floor = null;
-    for (const envelope of this._queue) {
-      let span;
-      try { span = normalizeSeqSpan(envelope.seqSpan ?? envelope.seq); } catch { continue; }
-      const decision = decideReplay(this._cursor, span);
-      if (decision.kind === 'gap' || !this.canFold(envelope?.event)) {
-        floor = floor == null ? span[1] : Math.min(floor, span[1]);
-      }
-    }
-    // A forced snapshot clears the queue; the remembered floor still tells us
-    // whether that snapshot actually covered the gap we escalated for. A
-    // non-empty queue with no blocker means the gap was filled by replay, so
-    // the floor is obsolete and must not force a needless snapshot.
-    if (floor === null && this._queue.length === 0) floor = this._gapFloor;
-    if (floor === null || this._cursor >= floor) {
-      this._gapFloor = null;
-      return false;
-    }
-    this._gapFloor = floor;
-    return true;
-  },
-_scheduleResync() {
-    if (this._closed || this._resyncRetryTimer) return;
-    if (this._resyncAttempt >= MAX_RESYNC_ATTEMPTS) {
-      this._setStatus('stale');
-      return;
-    }
-    const delay = backoffDelay(this._resyncAttempt, this._resyncBackoffBase, this._maxResyncBackoff);
-    this._resyncAttempt++;
-    this._resyncRetryTimer = setTimeout(() => {
-      this._resyncRetryTimer = null;
-      if (!this._closed) this._resync(this._bufferOverflow).catch(() => {});
-    }, delay);
-    if (typeof this._resyncRetryTimer.unref === 'function') this._resyncRetryTimer.unref();
-  },
-_isValidHistoricalBatch(rows) {
-    let expected = this._cursor + 1;
+  _isValidHistoricalBatch(rows, after) {
+    let expected = after + 1;
     for (const row of rows) {
-      if (row.seq !== expected) return false;
+      if (row?.seq !== expected) return false;
       if (!this.canFold({ type: row.type, data: row.data })) return false;
       expected += 1;
     }
     return true;
   },
-canFold(eventOrType) {
+  canFold(eventOrType) {
     const type = typeof eventOrType === 'string' ? eventOrType : eventOrType?.type;
     if (typeof type !== 'string') return false;
     const parts = type.split('.');
@@ -383,23 +303,19 @@ canFold(eventOrType) {
     if (crud && parts[1] === 'removed') return true;
     return isPlainJsonObject(event.data);
   },
-_isKnownEventType(type) { return this.canFold(type); },
-_applyEvent(event, delta) {
+  _isKnownEventType(type) { return this.canFold(type); },
+  _applyEvent(event, delta) {
     if (!this.canFold(event)) return;
     const parts = event.type.split('.');
-
-    if (parts.length === 2) {
-      this._applyCrud(parts[1], event, delta);
-    } else if (parts.length === 3) {
-      this._applyFieldOp(parts[1], parts[2], event);
-    }
+    if (parts.length === 2) this._applyCrud(parts[1], event, delta);
+    else if (parts.length === 3) this._applyFieldOp(parts[1], parts[2], event);
   },
-_installSnapshot(snapshot, kind = 'snapshot', seq = this._cursor) {
+  _installSnapshot(snapshot, kind = 'snapshot', seq = this.cursor) {
     this._state = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)
       ? { ...snapshot }
       : snapshot;
     this._emitChange(kind, { seq });
-  }
+  },
 };
 for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(LiveListMethods))) {
   descriptor.enumerable = false;

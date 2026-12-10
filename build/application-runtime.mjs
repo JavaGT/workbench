@@ -124,6 +124,7 @@ export const DEFAULT_LOW_DISK_HEADROOM_BYTES = 256 * 1024 * 1024;
 
 
 
+                                                                                       
 
 
 
@@ -331,15 +332,15 @@ async function bootApplication(app            )                      {
   app.kernel = buildKernel(app)                            ;
   const dispatch = wireMutationSurface(app);
 
-  // S6/A5 #4: materialize the app's S1/A6 recycle seam now that the compiled
-  // blob census exists (the recycle manager resolves backup blob names over
-  // it). A failed assembly is a degradation — sweeps still remove live bytes,
-  // just without binning — never a boot failure, but it is logged so ops
-  // notice the bin is not engaged.
+  // S6/A5 #4 + #116: materialize the app's S1/A6 recycle seam now that the
+  // compiled blob census exists (the recycle manager resolves backup blob
+  // names over it). When `blobRecycle` is configured the seam is mandatory:
+  // assembly failure fails boot closed; unconfigured apps stay warn-only.
   if (!app.blobRecycleSeam && typeof app.assembleBlobRecycleSeam === 'function') {
     try {
       app.assembleBlobRecycleSeam();
     } catch (err) {
+      if (app._blobRecycle) throw new Error(`blob recycle seam assembly failed: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
       log.warn('system', 'blob recycle seam assembly failed — replaced/deleted generations will not route through the recycling bin', { err });
     }
   }
@@ -360,8 +361,7 @@ async function bootApplication(app            )                      {
   // Cursor-backed recovery is durability work, not maintenance: a failed sweep
   // means a committed mutation may never reach its projection/ledger/effect.
   // Collect every failure, run the remaining sweeps so the report is complete,
-  // then refuse to serve. Only genuinely best-effort work (blob recycle seam
-  // assembly above, pending-blob lifecycle below) stays warn-and-continue.
+  // then refuse to serve. Only genuinely best-effort work (pending-blob lifecycle below) stays warn-and-continue.
   const bootReconcileFailures                                        = [];
   // Fail-closed applies to conforming durable handles — ones with the driver's
   // `exec` surface and therefore framework tables to reconcile. An injected

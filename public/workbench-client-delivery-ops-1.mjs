@@ -53,13 +53,14 @@ S.canTransmit = function canTransmit(operation)  {
       && S.operations.get(operation.actionId) === operation;
   };
 S.waitForRecoveryRetry = function waitForRecoveryRetry(attempt)  {
-    const delay = backoffDelay(attempt, 50, 1000);
+    const delay = backoffDelay(attempt, S.resyncBackoffBase, S.maxResyncBackoff);
     return new Promise((resolve) => {
       const waiter = { timeout: null, resolve };
       waiter.timeout = setTimeout(() => {
         S.recoveryRetryWaiters.delete(waiter);
         resolve(true);
       }, delay);
+      waiter.timeout.unref?.();
       S.recoveryRetryWaiters.add(waiter);
     });
   };
@@ -206,7 +207,8 @@ S.kickSnapshotRecovery = function kickSnapshotRecovery(inline = false)  {
     if (S.snapshotRecoveryCycle && S.snapshotRecoveryCycle.attempts >= S.MAX_SNAPSHOT_BOOTSTRAPS_PER_CYCLE) {
       S.snapshotRecoveryRequested = false;
       const error = new Error('snapshot recovery attempt budget exhausted');
-      S.becomeUnavailable(error);
+      if (S.recoverableStale) S.markStale();
+      else S.becomeUnavailable(error);
       return;
     }
     S.snapshotRecoveryRunning = true;
@@ -278,7 +280,10 @@ S.kickSnapshotRecovery = function kickSnapshotRecovery(inline = false)  {
         }
         for (const waiter of waiters) waiter.resolve();
       } catch (error) {
-        if (!S.closed && S.status !== 'revoked') S.becomeUnavailable(error);
+        if (!S.closed && S.status !== 'revoked') {
+          if (S.recoverableStale) S.markStale();
+          else S.becomeUnavailable(error);
+        }
         for (const waiter of waiters) waiter.reject(error);
         throw error;
       } finally {
@@ -333,7 +338,10 @@ S.kickCatchupRecovery = function kickCatchupRecovery(inline = false)  {
         await S.recover('catchup');
         for (const waiter of waiters) waiter.resolve();
       } catch (error) {
-        if (!S.closed && S.status !== 'revoked') S.becomeUnavailable(error);
+        if (!S.closed && S.status !== 'revoked') {
+          if (S.recoverableStale) S.markStale();
+          else S.becomeUnavailable(error);
+        }
         for (const waiter of waiters) waiter.reject(error);
         throw error;
       } finally {

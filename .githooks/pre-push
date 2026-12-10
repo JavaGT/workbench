@@ -1,21 +1,23 @@
 #!/bin/sh
-# Pre-push guard (issue #129): fail the push when the committed build/ tree is
-# stale relative to src/. `pnpm test` regenerates build/ before every run, so
-# the freshness test can only see working-tree drift; this guard closes the
-# gap where stale build/ gets committed and shipped to consumers.
+# Pre-push guard (issue #129): fail the push when committed build/ or generated
+# public/ output is stale relative to src/. The freshness check runs before
+# emit so the canonical test/push workflow cannot silently repair a stale commit.
 #
 # Install once per clone: `pnpm setup:hooks` (sets git config core.hooksPath).
-# Bypass with `git push --no-verify` only when you know build/ is current.
+# Bypass with `git push --no-verify` only when generated output is current.
 
 set -e
 
-echo "pre-push: regenerating build/ via emit:ts..."
-pnpm emit:ts
+echo "pre-push: checking generated build/ and public/ freshness..."
+node --disable-warning=ExperimentalWarning scripts/emit-ts.mjs --check
+
+echo "pre-push: regenerating emitted output..."
+node --disable-warning=ExperimentalWarning scripts/emit-ts.mjs
 
 dirty="$(git status --porcelain -- build/)"
 if [ -n "$dirty" ]; then
 	echo "" >&2
-	echo "pre-push: REFUSED — committed build/ is stale or incomplete." >&2
+	echo "pre-push: REFUSED — committed build/ output is stale or incomplete." >&2
 	echo "" >&2
 	echo "emissions not present in the index/HEAD:" >&2
 	echo "$dirty" | sed 's/^/  /' >&2
@@ -24,4 +26,4 @@ if [ -n "$dirty" ]; then
 	exit 1
 fi
 
-echo "pre-push: build/ is fresh."
+echo "pre-push: generated output is fresh."

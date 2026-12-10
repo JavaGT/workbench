@@ -27,7 +27,6 @@ import { forbidden } from './outcome.mjs';
 
 
 
-
 // ---- Shared in-txn event application core ----
 //
 // This is the core that BOTH the outer dispatch and the effect runtime use.

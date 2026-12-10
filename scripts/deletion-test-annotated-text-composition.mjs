@@ -319,7 +319,11 @@ function copyTree(copyRoot) {
   // #145 S6: copy the authored src + the single-authority checker so the
   // retire/boundary CI rules run against the mutated copy too.
   cpSync(join(root, 'src'), join(copyRoot, 'src'), { recursive: true });
-  cpSync(join(root, 'types'), join(copyRoot, 'types'), { recursive: true });
+  // The generated types/ tree exists only on the declaration-generation
+  // stack; main carries hand-maintained root .d.ts files (copied below).
+  if (existsSync(join(root, 'types'))) {
+    cpSync(join(root, 'types'), join(copyRoot, 'types'), { recursive: true });
+  }
   mkdirSync(join(copyRoot, 'scripts'), { recursive: true });
   cpSync(join(root, 'scripts/check-annotated-text-single-authority.mjs'), join(copyRoot, 'scripts/check-annotated-text-single-authority.mjs'));
   if (existsSync(join(root, 'index.d.ts'))) {

@@ -25,7 +25,6 @@ export interface PipelineEvent {
   seq?: number;
   actionId?: string;
   committedAt?: string;
-  v16Capability?: { nonce: string };
 }
 
 // ---- Shared in-txn event application core ----

@@ -137,6 +137,7 @@ import {
   readdirSync,
   createReadStream,
   createWriteStream,
+  fsyncSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -225,9 +226,11 @@ export interface ByteStore {
    * conforms structurally — atomic promotion, idempotence, readable final
    * bytes — and documents that its bytes live only in the owning process;
    * losing them at a process boundary is the declared price of `ephemeral`.
-   * Idempotent: a missing pending slot (already finalized, or never uploaded)
-   * is a no-op — the reaper and the post-commit finalize consumer both rely on
-   * that.
+   * Idempotent only for the already-finalized case (final slot exists,
+   * pending gone). Both slots missing throws `BlobSlotNotFoundError`:
+   * succeeding there would adopt bytes that never landed (e.g. a pending
+   * slot reaped mid-stream) — the post-commit consumer and boot sweep
+   * surface that as a failed finalize instead of a silent empty blob.
    */
   finalizePending(id: string): string;
 
@@ -366,9 +369,15 @@ export interface FsBlobsOptions {
    * Optional default maximum upload size in bytes for streaming uploads.
    */
   maxBytes?: number;
+  /**
+   * File-sync seam (default `fsyncSync`). Pending bytes are synced before
+   * digests are attested so the `durability: 'durable'` claim survives an
+   * OS crash, not just a process restart. Injectable for tests.
+   */
+  syncFile?: (fd: number) => void;
 }
 
-export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes }: FsBlobsOptions): ByteStore & ByteStoreTestDebugHandle {
+export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes, syncFile = fsyncSync }: FsBlobsOptions): ByteStore & ByteStoreTestDebugHandle {
   if (defaultMaxBytes !== undefined && (!Number.isFinite(defaultMaxBytes) || defaultMaxBytes < 0)) {
     throw new Error('invalid maxBytes');
   }
@@ -392,12 +401,30 @@ export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes }: FsBlob
     return path.join(root, id);
   }
 
+  function syncSlotFile(slotPath: string): void {
+    const fd = openSync(slotPath, 'r');
+    try { syncFile(fd); } finally { closeSync(fd); }
+  }
+
+  function syncDirectory(dir: string): void {
+    // Link/unlink metadata durability: without a directory sync the promote
+    // can vanish on OS crash while the DB claims the blob. Platforms that
+    // cannot fsync directories (ENOTSUP/EINVAL) degrade best-effort.
+    let fd: number;
+    try { fd = openSync(dir, 'r'); } catch { return; }
+    try { fsyncSync(fd); } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code !== 'ENOTSUP' && code !== 'EINVAL' && code !== 'EISDIR') throw err;
+    } finally { closeSync(fd); }
+  }
+
   function writePending(id: string, bytes: Uint8Array): void {
     safeId(id);
     if (existsSync(pathFor(id, { pending: true })) || existsSync(pathFor(id))) {
       throw new Error(`blob id '${id}' already exists`);
     }
     writeFileSync(pathFor(id, { pending: true }), bytes, { flag: 'wx' });
+    syncSlotFile(pathFor(id, { pending: true }));
   }
 
   // The streaming pending-slot write (#738 W2). One shared pipeline: the
@@ -453,6 +480,21 @@ export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes }: FsBlob
       }
       throw error;
     }
+    // The slot must still BE there with exactly the attested size: the
+    // orphan reaper can unlink a row-less pending file mid-stream (slow
+    // upload past TTL), leaving the writer hashing bytes on a dead inode.
+    // Attesting digests for bytes that never landed is silent data loss.
+    let onDisk: number;
+    try {
+      onDisk = statSync(filePath).size;
+    } catch {
+      throw new Error(`pending blob slot for '${id}' vanished during streaming write`);
+    }
+    if (onDisk !== byteLength) {
+      try { unlinkSync(filePath); } catch {}
+      throw new Error(`pending blob slot for '${id}' is truncated: attested ${byteLength} bytes, found ${onDisk}`);
+    }
+    syncSlotFile(filePath);
     return { byteLength, sha256: sha256Hash.digest('hex'), md5: md5Hash.digest('hex') };
   }
 
@@ -464,11 +506,18 @@ export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes }: FsBlob
       if (existsSync(pendingPath)) throw new Error(`blob id '${id}' has conflicting pending and final slots`);
       return finalPath;
     }
-    if (!existsSync(pendingPath)) return finalPath;
+    // Neither slot: the upload never landed (or its pending slot was reaped
+    // mid-stream). Succeeding here would adopt a blob with no bytes — the
+    // caller attests digests for content that does not exist. Fail loudly;
+    // the idempotent re-finalize case is the final-exists branch above.
+    if (!existsSync(pendingPath)) throw new BlobSlotNotFoundError();
     // link+unlink promotes without rename's overwrite semantics. A final slot
     // can never be replaced by a later upload generation.
     linkSync(pendingPath, finalPath);
     unlinkSync(pendingPath);
+    syncSlotFile(finalPath);
+    syncDirectory(root);
+    if (stagingRoot) syncDirectory(stagingRoot);
     return finalPath;
   }
 

@@ -232,7 +232,7 @@ test('byte-store deletion and finalization remain idempotent (S6/A5 #6)', async 
   assert.doesNotThrow(() => store.discard(id), 'a second discard is a no-op');
   assert.equal(store.stat(id), undefined);
 
-  assert.doesNotThrow(() => store.finalize(id), 'finalize of a never-uploaded id is a no-op');
+  assert.throws(() => store.finalize(id), 'finalize with neither slot present fails loudly instead of adopting empty bytes');
   assert.doesNotThrow(() => store.discardPending('never-staged-id'), 'discardPending of a missing row is a no-op');
   rmSync(root, { recursive: true, force: true });
 });

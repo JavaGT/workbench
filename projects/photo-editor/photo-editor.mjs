@@ -105,9 +105,18 @@ export const Canvas = entity('Canvas', {
     // The projected field is a self-serve resource route; the framework
     // owns caching, invalidation, and content-type.
     r.get('/:canvasId/export.png', async (req, res) => {
-      const canvas = await Canvas.getOrFail(req.params.canvasId);
+      // Imperative routes get no auto-load/authorizeRow — load through the
+      // principal-scoped read (grant scope + .can + projection) or the
+      // export of ANY canvas is downloadable by any authenticated user.
+      const canvas = await Canvas.findByIdFor(req.params.canvasId, req.principal);
+      if (!canvas) {
+        res.status(404).json({ error: 'canvas not found' });
+        return;
+      }
       const png = Buffer.from(canvas.export?.data ?? '', 'base64');
-      res.type('image/png').send(png);
+      // Framework response facade has no Express-style res.type().send().
+      res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length });
+      res.end(png);
     });
 
     r.mount('/:canvasId/layers', layerRoutes());

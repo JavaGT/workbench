@@ -154,8 +154,18 @@ _subscriptionEnvelope(key, sub) {
       return subscribeEnvelope(key.slice(0, nullSep), key.slice(nullSep + 1), sub);
     }
     const colon = key.indexOf(':');
+    // Mirror the Scope-handle grammar (src/scope-handle.ts): the entity/id
+    // subscribe form is only valid with a non-empty id and a grammar-valid
+    // entity (no '.'; ':' impossible before the first colon). Anything else
+    // ('Doc:', 'a.b:1') stays in raw scope form for the server to judge,
+    // instead of minting an entity/id envelope the grammar would reject.
+    // (The generated-grammar embed should absorb this predicate.)
     if (colon > 0) {
-      return subscribeEnvelope(key.slice(0, colon), key.slice(colon + 1), sub);
+      const entityPart = key.slice(0, colon);
+      const idPart = key.slice(colon + 1);
+      if (idPart.length > 0 && !entityPart.includes('.')) {
+        return subscribeEnvelope(entityPart, idPart, sub);
+      }
     }
     const envelope = { type: 'subscribe', scope: key };
     const interest = {};

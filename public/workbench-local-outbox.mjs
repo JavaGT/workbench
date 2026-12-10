@@ -6,14 +6,10 @@ import { OutboxEntry, OUTBOX_DEFAULTS } from './workbench-local-outbox-entry.mjs
 // --- createOutbox ---
 
 /**
- * The durable client-mutation queue over the existing local log.
- *
- * Any tab may enqueue; only the leader sends (flusher) and only the leader
- * completes entries from log deltas. Every transition is written to the
- * shared rows and broadcast, so all tabs observe queued entries and settle
- * their placeholders from the same evidence. Terminal outcomes resolve
- * through the entry's runtime channels: the dispatching call's settlement,
- * and the terminal continuation that confirms or rolls back the placeholder.
+ * The durable client-mutation queue over the existing local log. Any tab may
+ * enqueue; only the leader sends/completes. Every transition is written to
+ * shared rows and broadcast, so all tabs settle placeholders from the same
+ * evidence; terminal outcomes resolve through the entry's runtime channels.
  */
 export function createOutbox({ log, broadcast, options = {} }) {
   const cfg = { ...OUTBOX_DEFAULTS, ...options };
@@ -296,9 +292,8 @@ export function createOutbox({ log, broadcast, options = {} }) {
     }
   }
 
-  // Ported from main 4e49bfa0 (extracted-module home): a timer firing just
-  // before retryUntil must re-arm instead of stranding the queue behind
-  // kick()'s backoff gate with nothing scheduled.
+  // Ported from main 4e49bfa0: re-arm instead of stranding the queue when a
+  // timer fires just before retryUntil (kick()'s backoff gate would reject it).
   function scheduleRetryWakeup(delayMs) {
     retryTimer = setTimeout(() => {
       retryTimer = null;

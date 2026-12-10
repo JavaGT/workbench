@@ -389,8 +389,7 @@ export function createBlobStore({ root, stagingRoot, db, bytes, lowDiskHeadroomB
 
   // finalize promotes the pending slot to the final slot via the byte store,
   // post-commit. Idempotent for the already-finalized case (final slot
-  // present) so the post-commit finalize consumer and its boot-time recovery
-  // sweep can both call it without racing each other; both-slots-missing
+  // present) so consumer + boot sweep can both call it; both-slots-missing
   // throws BlobSlotNotFoundError instead of adopting a blob with no bytes.
   function finalize(id: string): string {
     safeId(id);

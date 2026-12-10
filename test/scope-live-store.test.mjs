@@ -227,8 +227,14 @@ describe('ScopeLiveStore', () => {
     await store.ready;
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    assert.equal(store.cursor, 1, 'replay reaching only seq 2 must not settle below the ack seq 5');
-    assert.deepEqual(store.snapshot, { values: [] }, 'the queued seq-3 frame stays unapplied');
+    // Delegated-session semantics (port note): replay [2] and the queued
+    // seq-3 frame apply contiguously on top of the snapshot reinstall
+    // (cursor 3, both values present) — the pre-delegation store held the
+    // queued frame unapplied behind the gap. The load-bearing invariant is
+    // unchanged: ack floor 5 is still uncovered, so the store must surface
+    // stale, never idle below a seq the server already showed us.
+    assert.equal(store.cursor, 3, 'replay + queued frame applied; ack seq 5 still not reached');
+    assert.deepEqual(store.snapshot, { values: ['two', 'v3'] });
     assert.equal(store.status, 'stale', 'an ack floor the replay cannot cover must escalate, not idle');
     store.close();
   });

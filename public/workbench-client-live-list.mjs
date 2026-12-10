@@ -98,7 +98,7 @@ export class LiveList {constructor({
       this._flushDirtyTextFields();
       this._render();
       this._needsRender = false;
-      this._setStatus(this._removed ? 'removed' : 'idle');
+      this._setStatus(this._removed ? 'removed' : this._syncStatus());
       this._readyResolve();
     } catch (err) {
       if (!this._closed) this._setStatus('stale');

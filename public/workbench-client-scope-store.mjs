@@ -39,6 +39,7 @@ export function createScopeLiveStore({
     : `${baseUrl}/events-since?scope=${encodeURIComponent(scope)}&cursor=${cursor}`;
   const facadeFailures = new Map();
   let subscriptionAck = null;
+  let recoveryStale = false;
   let closed = false;
 
   async function decodeJson(response) {
@@ -115,7 +116,12 @@ export function createScopeLiveStore({
     subscribe: async ({ generation }) => {
       subscriptionAck = await resolvedChannel.subscribeScope(scope, {
         onCheckpoint({ currentSeq }) {
-          if (!closed && currentSeq > session.cursor) void session.reconnect().catch(() => {});
+          if (!closed && currentSeq > session.cursor) {
+            // Server-seen seq ahead of our cursor: record the floor so an
+            // empty/short replay escalates instead of settling idle.
+            internals.noteServerSeen(currentSeq);
+            void session.reconnect().catch(() => {});
+          }
         },
       }, (envelope) => {
         if (envelope?.type === 'event') void internals.deliverNow([normalizeLive(envelope)], generation).catch(() => {});
@@ -133,8 +139,24 @@ export function createScopeLiveStore({
     createActionId,
   });
   const internals = session[LIVE_DELIVERY_INTERNALS];
+  // Bounded gap recovery with recoverable stale (main semantics): a gap the
+  // session cannot close marks stale + schedules bounded retry instead of
+  // becoming permanently unavailable; the facade surfaces it in status().
+  internals.configureRecovery({
+    boundedGapRecovery: true,
+    // One snapshot escalation per unresolved gap, then stale (a later frame
+    // or checkpoint re-enters recovery fresh) — the pre-delegation store's
+    // snapshotEscalated + scheduleResync shape. Infinity here would loop
+    // catchup forever without ever surfacing stale.
+    recoveryAttemptLimit: 1,
+    recoverableStale: true,
+    onRecoveryStale: (stale) => { recoveryStale = stale; },
+  });
   const readyPromise = session.ready.then(async () => {
-    if (!closed && subscriptionAck?.currentSeq > session.cursor) await session.reconnect();
+    if (!closed && subscriptionAck?.currentSeq > session.cursor) {
+      internals.noteServerSeen(subscriptionAck.currentSeq);
+      await session.reconnect();
+    }
   });
   readyPromise.catch(() => {});
 
@@ -150,6 +172,7 @@ export function createScopeLiveStore({
 
   function status() {
     if (closed) return 'closed';
+    if (recoveryStale) return 'stale';
     if (session.status === 'bootstrapping' || session.status === 'live') return 'idle';
     if (session.status === 'recovering' || session.status === 'catching-up') return 'resyncing';
     return 'stale';

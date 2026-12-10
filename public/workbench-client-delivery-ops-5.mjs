@@ -26,6 +26,12 @@ export function install4(S) {
   S.MAX_SNAPSHOT_BOOTSTRAPS_PER_CYCLE = 4;
   S.LIVE_RETRY_REASONS = new Set(['cursor-moved', 'fence-mismatch', 'lease-budget-exhausted', 'snapshot-contention']);
   S.snapshotRecoveryFloor = null;
+  // Server-seen seq floor (subscribe ack / checkpoint currentSeq): the
+  // earliest seq the server has shown us that our cursor has not reached.
+  // Persisted until the cursor covers it — an empty replay must escalate to
+  // snapshot recovery instead of settling live below a shown seq. Min, not
+  // max: the floor is the first owed seq (mirrors scope-store noteGapFloor).
+  S.serverSeenFloor = null;
   S.snapshotRecoveryRequested = false;
   S.snapshotRecoveryRunning = false;
   S.snapshotRecoveryWaiters = [];
@@ -63,6 +69,9 @@ export function install4(S) {
   };
   S.clearStale = function clearStale() {
     if (!S.stale) return;
+    // A server-seen floor still above the cursor is still owed: successful
+    // applies en route do not clear stale until the floor is covered.
+    if (!S.serverSeenFloorCovered()) return;
     S.stale = false;
     try { S.onRecoveryStale?.(false); } catch { /* isolate consumers */ }
   };
@@ -74,6 +83,14 @@ export function install4(S) {
     S.stale = true;
     S.status = 'live';
     try { S.onRecoveryStale?.(true); } catch { /* isolate consumers */ }
+  };
+  S.noteServerSeenFloor = function noteServerSeenFloor(seq) {
+    if (!Number.isSafeInteger(seq) || seq < 0) return;
+    S.serverSeenFloor = S.serverSeenFloor == null ? seq : Math.min(S.serverSeenFloor, seq);
+    if (S.cursorAnchor(S.cursor) >= S.serverSeenFloor) S.serverSeenFloor = null;
+  };
+  S.serverSeenFloorCovered = function serverSeenFloorCovered() {
+    return S.serverSeenFloor == null || S.cursorAnchor(S.cursor) >= S.serverSeenFloor;
   };
   S.deliveryFloor = function deliveryFloor(envelopes) {
     let floor = null;

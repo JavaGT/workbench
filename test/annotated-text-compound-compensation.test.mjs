@@ -18,8 +18,8 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 
 import workbench, {
-  annotatedText, annotation, durableHistory, entity, everyone, executeDDL, executeFrameworkDDL,
-  grant, read, ref, scope, write,
+  annotatedText, annotation, protectingAnnotation, durableHistory, entity, everyone, executeDDL, executeFrameworkDDL,
+  getAnnotatedTextCompiledMetadata, grant, read, ref, scope, write,
 } from '../build/internal.mjs';
 import { defineSqliteSchema } from '../build/server.mjs';
 import {
@@ -36,7 +36,9 @@ import { attachAnnotationRange, loadAnnotationImages } from '../build/annotated-
 import {
   computeAffectedClosure,
   digestAffectedClosure,
+  regionDeclarationFingerprint,
 } from '../build/annotated-text-region-reducer.mjs';
+import { regionDeclarationsFor } from '../build/entity/annotated-text-region-declarations.mjs';
 import { annotatedTextOperation } from '../build/annotated-text-region-operation.mjs';
 import { sha256Utf8 } from '../build/annotated-text-region-limits.mjs';
 
@@ -52,16 +54,16 @@ const compSchema = defineSqliteSchema({
   ],
 });
 
-function declaredEntity() {
+function declaredEntity({ protecting = false } = {}) {
+  const annotations = [annotation('note', { fields: {} })];
+  if (protecting) annotations.push(protectingAnnotation('secret', { access: () => grant(read) }));
   return entity('CompDoc', {
     project: ref('Project'),
     owner: ref('User', { role: 'owner' }),
     body: annotatedText({
       project: 'project',
       owner: 'owner',
-      annotations: [
-        annotation('note', { fields: {} }),
-      ],
+      annotations,
     }).can(() => grant(read, write)),
     grant: [scope(() => everyone()).can(() => grant(read, write))],
   });
@@ -170,8 +172,8 @@ function currentDescriptor(db, { from, to, replacement, transitions = [] }) {
   };
 }
 
-function buildApp(db) {
-  const Document = declaredEntity();
+function buildApp(db, options) {
+  const Document = declaredEntity(options);
   const region = annotatedTextOperation(Document, { fieldName: 'body' });
   return workbench({
     db,
@@ -194,6 +196,53 @@ function buildApp(db) {
           const descriptor = currentDescriptor(db, {
             from: 0, to: 5, replacement: 'hallo',
             transitions: [{ kind: 'range.set', annotationId: 'note-1', ranges: [{ start: 0, end: 5 }] }],
+          });
+          return {
+            events: [{ type: 'correction.recorded', scope: 'Project:p1', data: { id: payload.actionRef } }],
+            annotatedText: [region.region(descriptor)],
+            applicationTransition: { before: null, after: { correctionId: payload.actionRef } },
+          };
+        }
+        if (payload.variant === 'origin-identity') {
+          // A legal region edit whose replacement equals its covered text: the
+          // planner emits text.kind 'none' (no insert scalars to locate).
+          const descriptor = currentDescriptor(db, { from: 0, to: 5, replacement: 'hello', transitions: [] });
+          return {
+            events: [{ type: 'correction.recorded', scope: 'Project:p1', data: { id: payload.actionRef } }],
+            annotatedText: [region.region(descriptor)],
+            applicationTransition: { before: null, after: { correctionId: payload.actionRef } },
+          };
+        }
+        if (payload.variant === 'origin-identity-create') {
+          // Identity text with a create-only transition: the inverse is a
+          // remove and needs no captured delete contribution.
+          const descriptor = currentDescriptor(db, {
+            from: 0, to: 5, replacement: 'hello',
+            transitions: [{ kind: 'create', annotation: { id: 'note-2', family: 'note', fields: {}, protectedTargetIds: [] }, ranges: [{ start: 0, end: 5 }] }],
+          });
+          return {
+            events: [{ type: 'correction.recorded', scope: 'Project:p1', data: { id: payload.actionRef } }],
+            annotatedText: [region.region(descriptor)],
+            applicationTransition: { before: null, after: { correctionId: payload.actionRef } },
+          };
+        }
+        if (payload.variant === 'origin-identity-create-wide') {
+          // The before-closure also contains a wide pre-existing annotation;
+          // only the created id is reversed, so its range must not gate the move.
+          const descriptor = currentDescriptor(db, {
+            from: 0, to: 5, replacement: 'hello',
+            transitions: [{ kind: 'create', annotation: { id: 'note-2', family: 'note', fields: {}, protectedTargetIds: [] }, ranges: [{ start: 0, end: 5 }] }],
+          });
+          return {
+            events: [{ type: 'correction.recorded', scope: 'Project:p1', data: { id: payload.actionRef } }],
+            annotatedText: [region.region(descriptor)],
+            applicationTransition: { before: null, after: { correctionId: payload.actionRef } },
+          };
+        }
+        if (payload.variant === 'collab-remove-note2') {
+          const descriptor = currentDescriptor(db, {
+            from: 0, to: 5, replacement: 'hello',
+            transitions: [{ kind: 'remove', annotationId: 'note-2' }],
           });
           return {
             events: [{ type: 'correction.recorded', scope: 'Project:p1', data: { id: payload.actionRef } }],
@@ -245,12 +294,12 @@ function buildApp(db) {
   });
 }
 
-function setupDoc({ withNote, withNote2 } = { withNote: true, withNote2: false }) {
+function setupDoc({ withNote, withNote2, wideNote } = { withNote: true, withNote2: false, wideNote: false }) {
   const db = new DatabaseSync(':memory:');
   installSchema(db);
   const family = importTextToFamily('doc-1', ACTOR, 'hello world');
   const annotations = [];
-  if (withNote) annotations.push({ id: 'note-1', family: 'note', fields: {}, memberships: [membershipOf(family, 0, 5)] });
+  if (withNote) annotations.push({ id: 'note-1', family: 'note', fields: {}, memberships: [membershipOf(family, 0, wideNote ? 11 : 5)] });
   if (withNote2) annotations.push({ id: 'note-2', family: 'note', fields: {}, memberships: [membershipOf(family, 0, 5)] });
   seedDocument(db, { text: 'hello world', annotations });
   return db;
@@ -338,6 +387,67 @@ test('undo removes created annotations and recreates removed ones; redo reverses
   db.close();
 });
 
+test('a compound text no-op undo/redo stays a no-op instead of throwing or duplicating text', async () => {
+  const db = setupDoc({ withNote: true });
+  const app = buildApp(db);
+  await app.start();
+
+  await dispatch(app, ALICE, 'tab-a', 'origin', 'origin-identity');
+  assert.equal(liveText(db), 'hello world');
+
+  await move(app, 'undo', ALICE, 'tab-a', 'alice-undo');
+  assert.equal(liveText(db), 'hello world', 'undo of an identity region edit keeps the text');
+  const undoFact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-undo'").get().fact);
+  assert.equal(undoFact.linkage.outcome, 'applied');
+
+  await move(app, 'redo', ALICE, 'tab-a', 'alice-redo');
+  assert.equal(liveText(db), 'hello world', 'redo of the recorded text no-op does not duplicate text');
+  assert.deepEqual(liveMemberships(db, 'note-1'), [[0, 5]]);
+  db.close();
+});
+
+test('a compound text no-op that only creates an annotation is reversible', async () => {
+  const db = setupDoc({ withNote: false });
+  const app = buildApp(db);
+  await app.start();
+
+  await dispatch(app, ALICE, 'tab-a', 'origin', 'origin-identity-create');
+  assert.equal(liveText(db), 'hello world');
+  assert.deepEqual(liveMemberships(db, 'note-2'), [[0, 5]]);
+
+  await move(app, 'undo', ALICE, 'tab-a', 'alice-undo');
+  assert.equal(liveText(db), 'hello world', 'the identity text stays unchanged');
+  assert.equal(liveMemberships(db, 'note-2'), null, 'undo removes the created annotation');
+  const undoFact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-undo'").get().fact);
+  assert.equal(undoFact.linkage.outcome, 'applied', 'undo is not a whole-compound noop');
+
+  await move(app, 'redo', ALICE, 'tab-a', 'alice-redo');
+  assert.equal(liveText(db), 'hello world');
+  assert.deepEqual(liveMemberships(db, 'note-2'), [[0, 5]]);
+  db.close();
+});
+
+test('a wide unrelated witness does not noop a create-only identity undo', async () => {
+  const db = setupDoc({ withNote: true, wideNote: true });
+  const app = buildApp(db);
+  await app.start();
+
+  await dispatch(app, ALICE, 'tab-a', 'origin', 'origin-identity-create-wide');
+  assert.ok(liveMemberships(db, 'note-1'), 'the wide pre-existing annotation survives the identity edit');
+  assert.deepEqual(liveMemberships(db, 'note-2'), [[0, 5]]);
+
+  await move(app, 'undo', ALICE, 'tab-a', 'alice-undo');
+  const undoFact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-undo'").get().fact);
+  assert.equal(undoFact.linkage.outcome, 'applied', 'a wide preimage must not turn the move into a noop');
+  assert.equal(liveMemberships(db, 'note-2'), null);
+  assert.ok(liveMemberships(db, 'note-1'), 'the unrelated witness is untouched');
+
+  await move(app, 'redo', ALICE, 'tab-a', 'alice-redo');
+  assert.deepEqual(liveMemberships(db, 'note-2'), [[0, 5]]);
+  assert.ok(liveMemberships(db, 'note-1'));
+  db.close();
+});
+
 test('MAJOR 3: an undo stays APPLIED (not noop) when a deleted collaborator scalar precedes the target region', async () => {
   // Regression for the tombstone-offset bug: liveInsertWindow now walks the same
   // scalar sequence the text materialization uses, so a LIVE target preceded by
@@ -362,5 +472,65 @@ test('MAJOR 3: an undo stays APPLIED (not noop) when a deleted collaborator scal
   const undoFact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-undo'").get().fact);
   assert.equal(undoFact.linkage.outcome, 'applied', 'the move was APPLIED, not a whole-compound noop');
   assert.deepEqual(liveMemberships(db, 'note-1'), [[0, 5]], 'same-ID memberships restored');
+  db.close();
+});
+test('durable declaration fingerprint matches replay identity for an access-only protecting family', async () => {
+  const db = setupDoc({ withNote: false });
+  const app = buildApp(db, { protecting: true });
+  await app.start();
+  await dispatch(app, ALICE, 'tab-a', 'guard-edit', 'collab-insert');
+
+  const durable = JSON.parse(db.prepare("SELECT eventData FROM _Log WHERE actionId = 'guard-edit' AND eventType = 'CompDoc.body.operated'").get().eventData);
+  const descriptor = app.entities.get('CompDoc').fields.body;
+  const replayed = regionDeclarationFingerprint(regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor));
+  assert.equal(durable.operation.declarationFingerprint, replayed, 'the emitted event and replay resolve one declaration identity');
+  assert.match(regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor)
+    .find((entry) => entry.annotationName === 'secret').accessPolicySource, /grant\(read\)/);
+  db.close();
+});
+
+test('a lost witness anchor becomes a durable noop instead of an internal throw', async () => {
+  const db = setupDoc({ withNote: false });
+  const app = buildApp(db);
+  await app.start();
+
+  await dispatch(app, ALICE, 'tab-a', 'origin', 'origin-identity-create');
+  await move(app, 'undo', ALICE, 'tab-a', 'alice-undo');
+  const row = db.prepare("SELECT eventData FROM _Log WHERE actionId = 'alice-undo' AND eventType = 'CompDoc.body.operated'").get();
+  // Patch the canonical JSON text in place: a parse/stringify round trip does
+  // not preserve the strict v16 canonical key order.
+  const marker = row.eventData.indexOf('"witnessBefore":[');
+  const fragment = '"basisFrontier":[["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",1]]';
+  const within = row.eventData.slice(marker);
+  const at = within.indexOf(fragment);
+  const tampered = row.eventData.slice(0, marker)
+    + within.slice(0, at)
+    + '"basisFrontier":[["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",99]]'
+    + within.slice(at + fragment.length);
+  db.prepare("UPDATE _Log SET eventData = :eventData WHERE actionId = :actionId AND eventType = 'CompDoc.body.operated'")
+    .run({ eventData: tampered, actionId: 'alice-undo' });
+
+  const redone = await move(app, 'redo', ALICE, 'tab-a', 'alice-redo');
+  assert.equal(redone.ok, true, JSON.stringify(redone));
+  assert.deepEqual(redone.events, []);
+  const fact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-redo'").get().fact);
+  assert.equal(fact.linkage.outcome, 'noop', 'a lost anchor is a whole-move noop, not an internal throw');
+  db.close();
+});
+
+test('undo of a removed annotation is a durable noop, not an invalid-input throw', async () => {
+  const db = setupDoc({ withNote: false });
+  const app = buildApp(db);
+  await app.start();
+
+  await dispatch(app, ALICE, 'tab-a', 'origin', 'origin-identity-create');
+  await dispatch(app, BOB, 'tab-b', 'bob-remove', 'collab-remove-note2');
+  assert.equal(liveMemberships(db, 'note-2'), null);
+
+  const undone = await move(app, 'undo', ALICE, 'tab-a', 'alice-undo');
+  assert.equal(undone.ok, true, JSON.stringify(undone));
+  assert.deepEqual(undone.events, []);
+  const fact = JSON.parse(db.prepare("SELECT fact FROM _PrivateActionFact WHERE actionId = 'alice-undo'").get().fact);
+  assert.equal(fact.linkage.outcome, 'noop');
   db.close();
 });

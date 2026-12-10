@@ -4,13 +4,14 @@
 // builds one complete bounded witness via the shared postimage reducer and
 // proves it with assertCompleteRegionWitness BEFORE any commit. No DB writes.
 
+import { coveredAnnotationIds } from './entity/annotated-text-covered-ids.mjs';
+import { ValidationError } from './field-strategy.mjs';
 import { canonicalTextOp } from './annotated-text.mjs';
 
 import {
   applyTextOperation,
   insertAnchorForOffset,
   materializeText,
-  projectEndpointToOffset,
   textOperationForOffsetEdit,
 
 } from './annotated-text-continuous.mjs';
@@ -150,6 +151,19 @@ export function planRegionEdit({
   const images                          = annotations.map((image) => (
     regionImageFromStored(image, declarationByName.get(image.family))
   ));
+  // Authoring bugs are invalid input, not durable-history staleness. Validate
+  // transition families here so an undeclared family never reaches the
+  // reducer's postimage disagreement (or masquerades as a retryable conflict).
+  // Only the author-supplied family name can be validated here. A non-create
+  // transition may legitimately name an annotation a collaborator has since
+  // removed; the reducer already turns that absence into a recoverable
+  // postimage disagreement (a durable noop on the compensation path).
+  for (const transition of descriptor.transitions) {
+    if (transition.kind !== 'create') continue;
+    if (!declarationByName.has(transition.annotation.family)) {
+      throw new ValidationError(`region.edit transition family '${transition.annotation.family}' is not declared`);
+    }
+  }
   const closure = computeAffectedClosure({
     annotations: images,
     family,
@@ -160,7 +174,7 @@ export function planRegionEdit({
   if (digestAffectedClosure(closure) !== descriptor.affectedClosureDigest) {
     throw regionStaleError('region.edit affected closure digest is stale');
   }
-  const liveCoveredIds = collectCoveredIds(closure, family, descriptor.from, descriptor.to);
+  const liveCoveredIds = coveredAnnotationIds(closure, family, descriptor.from, descriptor.to);
   if (JSON.stringify(liveCoveredIds) !== JSON.stringify(descriptor.expectedCoveredAnnotationIds)) {
     throw regionStaleError('region.edit expected covered annotation ids are stale');
   }
@@ -204,6 +218,7 @@ export function planRegionEdit({
       toUtf16: descriptor.to,
       annotations: annotations                           ,
       declarations: declarations                                ,
+      postDeleteMemberships: new Map(postimage.annotations.map((image) => [image.id, image.memberships])),
     });
   }
 
@@ -221,24 +236,4 @@ export function planRegionEdit({
     contribution,
     declarationFingerprint,
   });
-}
-
-function collectCoveredIds(
-  closure                                  ,
-  family                      ,
-  from        ,
-  to        ,
-)           {
-  const ids           = [];
-  for (const image of closure) {
-    for (const membership of image.memberships) {
-      const start = projectEndpointToOffset(family, membership.start);
-      const end = projectEndpointToOffset(family, membership.end);
-      if (Math.min(end, to) - Math.max(start, from) > 0) {
-        ids.push(image.id);
-        break;
-      }
-    }
-  }
-  return ids.sort();
 }

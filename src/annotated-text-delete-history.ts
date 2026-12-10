@@ -11,10 +11,10 @@
 // expectations.
 //
 // This module owns parsing, capture, and applicability planning. It performs
-// no DB writes and changes no eligibility: every delete remains a cursor
-// barrier until Phase D. Storage producers/consumers for the images live in
-// `annotated-text-storage.ts` (one-way dependency: this module never imports
-// it at runtime).
+// no DB writes. Native history consumes the captured post-delete membership
+// witness and orphan disposition; storage producers/consumers for the images
+// live in `annotated-text-storage.ts` (one-way dependency: this module never
+// imports it at runtime).
 
 import { createHash } from 'node:crypto';
 
@@ -67,7 +67,7 @@ export type RelativeRange = Readonly<{
   endScalar: number;
 }>;
 
-export type AnnotationDisposition = 'deleted' | 'retained';
+export type AnnotationDisposition = 'deleted' | 'retained' | 'orphaned';
 
 export type AnnotationPrerequisite = Readonly<{ entity: string; id: string }>;
 
@@ -334,13 +334,14 @@ function relativeRangeForWindow(family: ContinuousTextFamily, text: string, from
  *
  * Pure: reads the family and the provided images only; emits no operations.
  */
-export function captureDeleteContribution({ documentId, family, fromUtf16, toUtf16, annotations = [], declarations = [], limits }: {
+export function captureDeleteContribution({ documentId, family, fromUtf16, toUtf16, annotations = [], declarations = [], postDeleteMemberships, limits }: {
   documentId: string;
   family: ContinuousTextFamily;
   fromUtf16: number;
   toUtf16: number;
   annotations?: readonly StoredAnnotationImage[];
   declarations?: Iterable<AnnotationDeclarationShape>;
+  postDeleteMemberships?: ReadonlyMap<string, readonly StoredMembershipEntry[]>;
   limits?: DeleteFactLimits;
 }): DeleteFact {
   if (typeof documentId !== 'string' || documentId.length === 0) fail('documentId must be a non-empty string');
@@ -371,20 +372,19 @@ export function captureDeleteContribution({ documentId, family, fromUtf16, toUtf
       survivingWidth += (end - start) - overlap;
     }
     if (affected.length === 0) continue;
-    // An annotation emptied under `empty: 'orphan'` keeps its row plus
-    // orphan_state; the delete fact owns only `deleted`/`retained`
-    // dispositions, so orphan-policy collapse is not restorable here.
     const metadata = annotation as StoredAnnotationImage & { empty?: unknown };
     const emptied = survivingWidth === 0;
-    if (emptied && metadata.empty === 'orphan') continue;
+    const orphaned = emptied && metadata.empty === 'orphan';
+    const postMemberships = postDeleteMemberships?.get(annotation.id) ?? (orphaned ? [] : undefined);
+    if (!emptied && !postMemberships) fail(`annotation '${annotation.id}' is missing its post-delete membership witness`);
     images.push(deepFreeze({
       id: annotation.id,
       family: annotation.family,
       fields: deepFreeze(canonicalFieldRecord(annotation.fields)),
       protectedTargetIds: Object.freeze([...annotation.protectedTargetIds].sort()),
       ranges: Object.freeze(affected),
-      expectedPostDelete: emptied ? null : membershipDigest(annotation.memberships),
-      disposition: emptied ? 'deleted' : 'retained',
+      expectedPostDelete: emptied && !orphaned ? null : membershipDigest(postMemberships ?? []),
+      disposition: orphaned ? 'orphaned' : emptied ? 'deleted' : 'retained',
       prerequisites: Object.freeze([...annotation.prerequisites].sort((left, right) => {
         const leftKey = `${left.entity}\u0000${left.id}`;
         const rightKey = `${right.entity}\u0000${right.id}`;
@@ -508,9 +508,9 @@ function parseAnnotationImage(value: unknown, scalarCountLimit: number, where: s
   }
   const parsedRanges = parseRelativeRanges(ranges, scalarCountLimit, `${where}.ranges`);
   if (expectedPostDelete !== null && (typeof expectedPostDelete !== 'string' || expectedPostDelete.length === 0)) fail(`${where}.expectedPostDelete must be null or a digest string`);
-  if (disposition !== 'deleted' && disposition !== 'retained') fail(`${where}.disposition must be 'deleted' or 'retained'`);
+  if (disposition !== 'deleted' && disposition !== 'retained' && disposition !== 'orphaned') fail(`${where}.disposition must be 'deleted', 'retained' or 'orphaned'`);
   if (disposition === 'deleted' && expectedPostDelete !== null) fail(`${where}: a deleted annotation must expect an absent post-delete state (expectedPostDelete null)`);
-  if (disposition === 'retained' && typeof expectedPostDelete !== 'string') fail(`${where}: a retained annotation must carry its post-delete membership digest`);
+  if ((disposition === 'retained' || disposition === 'orphaned') && typeof expectedPostDelete !== 'string') fail(`${where}: a retained/orphaned annotation must carry its post-delete membership digest`);
   return deepFreeze({
     id,
     family,

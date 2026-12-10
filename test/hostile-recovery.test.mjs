@@ -1,7 +1,6 @@
-// Hostile recovery tests — Wave 3.7.
-// Tests are normal (passing) when the system already satisfies a contract,
-// test.todo when a known production gap exists (the assertion body genuinely
-// runs and fails, not a skipped placeholder).
+// Hostile recovery tests — Wave 3.7. Every contract in this file is a
+// passing regression test for a formerly-open hostile-recovery gap
+// (formerly: gaps were marked test.todo; all are closed and asserted).
 
 import { text, ref, scope, grant, read, write, subscribe } from '../build/index.mjs';
 import { test } from 'node:test';
@@ -65,7 +64,8 @@ function snapshotUrl(e, id) { return `/api/${e}/${id}/snapshot`; }
 function eventsSinceUrl(e, id, cursor) { return `/api/${e}/${id}/events?cursor=${cursor}`; }
 
 // ===========================================================================
-// Contract 4 — normal test FIRST to avoid event-loop interaction with todos
+// Contract 4 — plain custom-scope snapshot FIRST (the atomicity detail
+// test below parks an async scopeSnapshot and must not interleave)
 // ===========================================================================
 
 test('Contract 4 — custom-scope snapshot returns the projection with a cursor', async (t) => {
@@ -103,7 +103,7 @@ test('Contract 4 — custom-scope snapshot returns the projection with a cursor'
 });
 
 // ===========================================================================
-// Contract 4 (detail) — todo, runs last
+// Contract 4 (detail) — cursor atomicity, runs last
 // ===========================================================================
 
 test('Contract 4 (detail) — custom-scope snapshot atomicity: cursor read before async scopeSnapshot', async (t) => {
@@ -179,11 +179,11 @@ test('Contract 1 — owner events-since after deletion succeeds', async (t) => {
   const log = db.prepare('SELECT * FROM _Log WHERE scope = ?').all(`Note:${id}`);
   assert.equal(log.length, 2, 'two events remain in _Log');
 
-  // Gap: currently 404 because authorizeRow calls readScopeRow on the
-  // deleted row and returns {status: 404}.
+  // Contract: the owner still receives the committed history of a deleted
+  // row (events-since authorizes against the log scope, not the row).
   const r = await fetch(`${base}/events-since/Note/${id}?cursor=0`);
   assert.equal(r.status, 200,
-    'owner should get 200 for events-since after deletion (currently returns 404)');
+    'owner should get 200 for events-since after deletion');
 
   const body = await json(r);
   assert.equal(body.events.length, 2);

@@ -104,6 +104,32 @@ test('ledger: mutating an already-applied migration checksum refuses startup', (
   }
 });
 
+test('ledger: a database newer than the declared migrations refuses startup (downgrade gate)', () => {
+  const db = freshDb();
+  try {
+    const declared = [
+      { namespace: 'alpha', name: 'a1', version: 1, up: (d) => d.exec('CREATE TABLE IF NOT EXISTS A (id TEXT PRIMARY KEY)') },
+      { namespace: 'alpha', name: 'a2', version: 2, up: (d) => d.exec('ALTER TABLE A ADD COLUMN x INTEGER') },
+      { namespace: 'alpha', name: 'a3', version: 3, up: (d) => d.exec('ALTER TABLE A ADD COLUMN y INTEGER') },
+    ];
+    runMigrations(db, declared);
+    // Simulate a newer build's applied row in the same namespace.
+    const future = { namespace: 'alpha', name: 'a99', version: 99, up: () => {} };
+    db.prepare(`INSERT INTO ${MIGRATION_LEDGER_TABLE} (namespace, version, name, checksum, appliedAt, suppliedBy) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(future.namespace, future.version, future.name, checksumOf(future), '2026-01-01T00:00:00.000Z', null);
+    assert.throws(() => runMigrations(db, declared), /newer than this package/);
+    assert.throws(() => runMigrations(db, declared), /alpha@99/);
+    // A row in a namespace this code does not declare is not ours to judge.
+    db.prepare(`DELETE FROM ${MIGRATION_LEDGER_TABLE} WHERE namespace = 'alpha' AND version = 99`).run();
+    const foreign = { namespace: 'gamma', name: 'g99', version: 99, up: () => {} };
+    db.prepare(`INSERT INTO ${MIGRATION_LEDGER_TABLE} (namespace, version, name, checksum, appliedAt, suppliedBy) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(foreign.namespace, foreign.version, foreign.name, checksumOf(foreign), '2026-01-01T00:00:00.000Z', null);
+    runMigrations(db, declared); // must not throw
+  } finally {
+    db.close();
+  }
+});
+
 test('ledger: a pinned checksum field is used verbatim', () => {
   const db = freshDb();
   try {

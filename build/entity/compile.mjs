@@ -32,6 +32,7 @@ import { materializeStoredRow } from './materialize-row.mjs';
 import { action, event } from '../pipeline.mjs';
 import * as eventHandle from '../event-handle.mjs';
 import { created, updated, removed } from '../event-handle.mjs';
+import { GENERATED_CRUD_VERBS } from '../generated-crud-action.mjs';
 import { generateDDL } from '../ddl.mjs';
 import { resolveRouteGate } from '../route-gate.mjs';
 import { effectEntries, validateEffectDeclaration } from '../effect-compiler.mjs';
@@ -62,7 +63,6 @@ const RESERVED_DECLARATION_SLOTS = new Set([
   'schedule', 'simulation', 'gate', 'on', 'membership', 'field', 'history', 'indexes', 'unique',
   'applicationHttpActions', 'live', 'tier',
 ]);
-const APPLICATION_HTTP_CRUD_VERBS = Object.freeze(['create', 'update', 'remove']);
 
 function looksLikeFieldDescriptor(value     ) {
   return value !== null && typeof value === 'object' && typeof value.kind === 'string';
@@ -150,10 +150,10 @@ export function entity                                                          
     }
     const seen = new Set();
     for (const verb of declaredApplicationHttpActions) {
-      if (!APPLICATION_HTTP_CRUD_VERBS.includes(verb)) {
+      if (!GENERATED_CRUD_VERBS.includes(verb)) {
         throw new Error(
           `entity('${name}') applicationHttpActions has unknown verb '${verb}'. ` +
-            `Allowed verbs are ${APPLICATION_HTTP_CRUD_VERBS.join(', ')}.`,
+            `Allowed verbs are ${GENERATED_CRUD_VERBS.join(', ')}.`,
         );
       }
       if (seen.has(verb)) {
@@ -161,7 +161,7 @@ export function entity                                                          
       }
       seen.add(verb);
     }
-    applicationHttpActions = Object.freeze(APPLICATION_HTTP_CRUD_VERBS.filter((verb) => seen.has(verb)));
+    applicationHttpActions = Object.freeze(GENERATED_CRUD_VERBS.filter((verb) => seen.has(verb)));
   }
 
   // The entity name becomes a table name interpolated into SQL — validate first.

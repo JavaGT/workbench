@@ -206,12 +206,12 @@ subscriptions remain the row-patch experiment. Neither is this contract.
 
 `src/query-family.ts` — **registered query families** over a host entity plus a
 typed value catalog and element rows (Scope-style dynamic properties). Clients
-name a registered family and pass a validated field id + operator + value.
-There is no free-form client query program and no raw SQL. Execution reuses
-compiled host grants, the revision fence, keyset pagination, and invalidation
-signals. Dynamic sort-by-property-value and multi-field dynamic AND/OR in one
-request are deferred; phase 2 sorts declared host fields and applies one
-dynamic predicate.
+name a registered family and pass validated host and dynamic predicates, or a
+bounded AND/OR/NOT tree that mixes both. There is no free-form client query
+program and no raw SQL. Execution reuses compiled host/catalog/element grants,
+the revision fence, keyset or bounded offset pagination, counts, and
+invalidation signals. A request may sort by one declared host field or one
+dynamic property value, with the same deterministic `id ASC` tie-break.
 
 `src/query-row-filter.ts` — the JavaScript projection of a compiled contract's
 filter (§6). It reads the compiled tree; it does not parse or validate one.
@@ -277,12 +277,36 @@ proves code×speaker matrices, distinct-turn coverage, grouped co-occurrence,
 media range aggregates plus authorized overlap reads, secondary sort,
 cross-principal isolation, fail-closed validation and snapshot consistency.
 
+## Real-query capability matrix
+
+Surveyed 2026-11-29 (B5) against real Scope query forms; Workbench coverage
+re-verified against current main. **Covered** = the typed contract expresses
+the semantics. **Partial** = grammar covers a subset; modeling/wiring or
+another ticket must finish it. **Gap** = no typed contract exists yet; the
+named dependency must land before the legacy form can collapse. Nothing below
+authorizes a service-account or direct-SQL exception.
+
+| # | Real form | Workbench coverage | Status / next owner |
+| --- | --- | --- | --- |
+| 1 | Saved table views (columns, sorts, filters, pins persisted) | Query subset maps to `QueryContract`; view storage/pins are presentation metadata. Secondary sort is not a row-page feature. | **Partial.** View storage stays app-side; parity owns the rest. |
+| 2 | Ordinary DataTable lists (search→contains, facets→eq/OR groups, one sort, totals) | Scalar filters, boolean trees, one host-field sort, keyset/offset paging, counts, revision, compiled-grant auth (`src/query-scoped-read.ts`). `unassigned` maps to `isEmpty`, never a sentinel equality. | **Partial.** Grouped/secondary-sort needs go to the aggregate contract; app parity untouched here. |
+| 3 | Dynamic property families (every property a column/facet/sort) | Mixed host/dynamic AND/OR/NOT, multiple dynamic predicates, one dynamic-property sort, counts, element-level grants (`src/query-family.ts`). Family pages return host rows, not dynamic property columns. | **Partial.** Typed catalog/element entities + projection are app modeling work. |
+| 4 | Insights quote/span boolean + facet queries | Boolean grammar covered; Quote/Span rows, membership, derived fields and per-code rail counts are not declared scalar fields here. | **Partial.** Model rows app-side; grouped facet counts via aggregate contract. |
+| 5 | Project analytics DTO (frequencies, co-occurrence, matrices, coverage) | Row pages give counts only. The grouped/aggregate contract (dimensions, typed measures, totals, revision) covers the primitive shape. | **Partial.** Aggregate primitives cover the shape; the analytics DTO/corpus port remains app work. |
+| 6 | Index-status grouped reads (counts by modality/status) | Bounded entity lists are ordinary queries; grouped counts are the aggregate contract. Readiness semantics are app/product state. | **Partial.** Grouped counts covered; typed search/index seams own the rest. |
+| 7 | Passage FTS with structured filters | Separate FTS/vector/hybrid search contracts exist (`src/fts5-plugin.ts`, `src/vector-plugin.ts`, `src/search-plugin.ts`), but structured field predicates inside candidate selection, shared revision/counts/invalidation are not unified with query pages. | **Partial.** Choose one index path; define field-predicate consumption. |
+| 8 | Hybrid/semantic/visual search with grouped hits | Search plugins do not provide this query/result vocabulary (hybrid ranking, grouped output, truncation disclosure). | **Gap.** Preserve legacy path until parity is proven. |
+| 9 | Derived-vector bridge (raw vector in project scope, revocation, fencing) | Vector ranking + candidate predicates + pagination covered as search; domain filters, grouped output and a shared query revision identity are not. | **Partial.** Keep search distinct until the unified contract is proven. |
+
+Executable proofs: `test/unified-query-contract.test.mjs` (row pages, families,
+aggregate matrices, fail-closed boundaries) and
+`test/w5-query-search-vector.test.mjs` (search scope vs structured filters).
+
 ## Deferred (not owner-blocking)
 
-- Sorting a page by a dynamic property value (join order + keyset on the
-  element column).
-- Several dynamic predicates in one family request (AND/OR across properties).
 - Empty-scope subscribe (zero visible rows at register time).
+- Typed structured predicates inside FTS/vector candidate selection; the
+  current search plugins expose narrower query-specific filter shapes.
 
 ## Consequences
 

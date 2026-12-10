@@ -47,6 +47,13 @@ test('malformed scope keys fail closed; tryParse returns null', () => {
   assert.throws(() => parseScopeKey(null), /scope key must be a string/);
   assert.equal(tryParseScopeKey('NoColon'), null);
   assert.equal(tryParseScopeKey('Entity:id')?.key, 'Entity:id');
+  // Corpus shared with ad-hoc parse sites (fold envelope, client subscribe):
+  // empty id and dotted entity must be null here so callers fall through to
+  // their document/scope fallback instead of minting '' ids or 'a.b' entities.
+  assert.equal(tryParseScopeKey('Doc:'), null);
+  assert.equal(tryParseScopeKey('a.b:x'), null);
+  assert.equal(tryParseScopeKey(':x'), null);
+  assert.equal(tryParseScopeKey('Doc:1:2')?.id, '1:2', 'id may itself contain colons');
 });
 
 test('scopeOf rejects empty or dotted entity names', () => {

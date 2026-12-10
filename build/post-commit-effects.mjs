@@ -6,6 +6,7 @@
 import { writeQueueForDatabase } from './pipeline-write-queue.mjs';
 import { recordFactDependencies } from './private-action-fact-dependency.mjs';
 import { isDeleteFact } from './annotated-text-delete-history.mjs';
+import { isNativeCompensationFact, isNativeTextHistoryFact } from './entity/annotated-text-native-history.mjs';
 import { parseAnnotationTransition } from './annotation-transition.mjs';
 import { decodeLogRowData } from './committed-log.mjs';
 import {
@@ -61,6 +62,9 @@ function annotatedContribution(value         )          {
   // Blockless (issue #33): a contribution is one document-scoped text.insert
   // operation — no blockId. A block-era contribution (with blockId) is still
   // recognized so stored history remains readable until migration.
+  // (Merge note vs the b8 stack: the stack rejected blockId and admitted
+  // overlap keys at contribution level; main superseded that with fact-level
+  // overlap (#177, factLevelOverlapValid below), so HEAD policy wins here.)
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value                           ;
   const required = ['kind', 'opId', 'anchor', 'text', 'scalarCount'];
@@ -167,6 +171,8 @@ function annotatedPrivateFact(fact                 )          {
   // this gate can never drift from the algebra module. Checked BEFORE the v2
   // gate because v3 facts carry their own version contract.
   if (fact.kind === 'annotated-text.delete-contribution') return isDeleteFact(fact           );
+  if (fact.kind === 'annotated-text.native-text-history') return isNativeTextHistoryFact(fact);
+  if (fact.kind === 'annotated-text.native-compensation') return isNativeCompensationFact(fact);
   if (fact.version !== 2 || typeof fact.documentId !== 'string' || fact.documentId.length === 0) return false;
   if (fact.kind === 'annotated-text.contribution') {
     const contributionKeys = ['version', 'kind', 'documentId', 'contribution',

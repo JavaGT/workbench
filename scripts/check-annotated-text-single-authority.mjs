@@ -42,6 +42,10 @@ function retiredAnnotatedHistory(path) {
   throw new Error(`retired annotatedHistory classifier surface remains: ${path}`);
 }
 
+function retiredV16Capability(symbol) {
+  throw new Error(`retired v16 admission capability symbol remains: ${symbol}`);
+}
+
 const sources = [...walk(srcRoot), ...walk(publicRoot)];
 const straySourceModules = sources.filter((path) => rel(path).startsWith('src/') && path.endsWith('.mjs'));
 if (straySourceModules.length > 0) fail('authored TypeScript source', straySourceModules.map(rel));
@@ -150,6 +154,30 @@ const V16_COMPENSATION_PLANNER = 'src/annotated-text-region-compensation.ts';
 // committed-log is the one _Log write authority and calls the serializer to
 // canonicalize/verify v16 eventData at its single insert point (W1b adapter).
 const V16_LOG_ADAPTER = 'src/committed-log.ts';
+// The nonce/claim bridge is retired. Its symbols may not return in authored
+// source, emitted runtime, or declarations; the retired table literal is
+// allowed only in the reserved-name authority and its generated artifacts.
+const retiredV16CapabilitySymbols = [
+  'v16AdmissionNonce',
+  'v16CapabilityBytesDigest',
+  'v16CapabilityClaimTableDDL',
+  'v16Capability',
+  'readV16Brand',
+  'brandV16Event',
+  'V16_BRAND',
+  'preserveV16Capability',
+];
+for (const [path, source] of byRel) {
+  for (const symbol of retiredV16CapabilitySymbols) {
+    if (new RegExp(`\\b${symbol}\\b`).test(source)) retiredV16Capability(symbol);
+  }
+  if (!source.includes('_V16CapabilityClaim')) continue;
+  if (path !== 'src/framework-table-names.ts'
+    && path !== 'build/framework-table-names.mjs'
+    && path !== 'types/src/framework-table-names.d.ts') {
+    throw new Error(`retired v16 capability claim table escaped its reserved-name authority: ${path}`);
+  }
+}
 // post-commit-effects is a sanctioned READER: its private-fact replay path
 // decodes committed v16 rows through the strict stored parser (Finding 1,
 // round 2). It may not re-export or re-implement any v16 authority.

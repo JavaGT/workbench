@@ -28,7 +28,7 @@ import { runMigrations } from './migrations.mjs';
 import { executeFrameworkDDL, generateDDL, generateSideTableDDL, generatedIndexNames } from './ddl.mjs';
 import { runWorkbenchMigrations } from './workbench-migrations.mjs';
 import { validateSchemaOwnedEntityTable } from './schema-entity-validation.mjs';
-import { frameworkTableNames, declaredTableNames } from './schema-table-census.mjs';
+import { frameworkReservedNames, declaredTableNames } from './schema-table-census.mjs';
 import { buildOwnershipCensus } from './schema-census.mjs';
 import { validateExactSchema } from './schema-exact-validation.mjs';
 import { createSchemaReport } from './schema-report.mjs';
@@ -366,8 +366,8 @@ export async function prepareAppSchema({
   }
   for (const table of schema?.tables ?? []) {
     const name = table.name.toLowerCase();
-    if (frameworkTableNames.some((frameworkName) => frameworkName.toLowerCase() === name)) {
-      throw new Error(`schema table "${table.name}" conflicts with a framework table`);
+    if (frameworkReservedNames.has(name)) {
+      throw new Error(`schema table "${table.name}" conflicts with a framework table (framework-reserved name)`);
     }
     if (generatedTables.has(name) && !entityMainTables.has(name)) {
       throw new Error(`schema table "${table.name}" conflicts with a generated entity side table`);

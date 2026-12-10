@@ -69,7 +69,6 @@ export type RegionCompensationResult =
       plan: RegionPlan;
       event: { version: 16; id: string; before: unknown; after: unknown; operation: Record<string, unknown>; facts: unknown };
       eventDataText: string;
-      capability: { nonce: string };
       contribution: DeleteFact | null;
     }>
   | Readonly<{ outcome: 'noop'; code: RegionCompensationNoopCode; reason: string }>;
@@ -412,7 +411,6 @@ export function planRegionCompensation({
       plan,
       event: built.event,
       eventDataText: built.eventDataText,
-      capability: built.capability,
       contribution: plan.contribution,
     });
   } catch (error) {

@@ -240,6 +240,35 @@ filter (§6). It reads the compiled tree; it does not parse or validate one.
    *definitions* (the compile-time registry) are a small set and are not this
    cap.
 
+## Grouped/aggregate contract
+
+`compileQueryAggregate` and `executeQueryAggregate` extend the same authorized
+query contract rather than adding a second read machine:
+
+- Filters reuse the existing flat/AND/OR/NOT grammar and compiled `scopeFilter`.
+- `groupBy` accepts at most four declared scalar dimensions; an empty list
+  produces one totals row.
+- Measures are closed and typed: `count`, `countDistinct`, `sum`, `avg`, `min`
+  and `max`. Numeric measures reject non-numeric fields; aliases must be safe,
+  case-insensitively unique and distinct from dimensions. Emitted identifiers
+  and aliases are quoted, so reserved SQL words remain valid typed names.
+- At most four sort keys may reference a dimension or measure alias. Remaining
+  dimensions are appended ascending as a deterministic tie-break.
+- Results are bounded to 500 rows and offset 100,000, optionally include the
+  total group count, and carry the same `_CommittedRevision.actions` token as
+  row pages. Rows, totals and revision are read in one SQLite snapshot.
+- No raw SQL, free-form query program, service account or direct-SQL exception
+  is introduced.
+
+The aggregate surface is a root library (server-side) contract;
+Browser/HTTP client exposure remains later work and does not weaken the
+server-side grant-checked capability.
+
+The executable analytics corpus in `test/unified-query-contract.test.mjs`
+proves code×speaker matrices, distinct-turn coverage, grouped co-occurrence,
+media range aggregates plus authorized overlap reads, secondary sort,
+cross-principal isolation, fail-closed validation and snapshot consistency.
+
 ## Deferred (not owner-blocking)
 
 - Sorting a page by a dynamic property value (join order + keyset on the

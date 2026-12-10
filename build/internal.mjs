@@ -97,6 +97,22 @@ export {
 
 
 } from './query-family.mjs';
+export {
+  compileQueryAggregate,
+  executeQueryAggregate,
+  QUERY_AGGREGATE_OPERATIONS,
+  QUERY_AGGREGATE_MAX_DIMENSIONS,
+  QUERY_AGGREGATE_MAX_MEASURES,
+  QUERY_AGGREGATE_MAX_SORTS,
+  QUERY_AGGREGATE_MAX_LIMIT,
+  QUERY_AGGREGATE_MAX_OFFSET,
+
+
+
+
+
+
+} from './entity/query-aggregate.mjs';
 export { createPrincipalSnapshotTransaction } from './principal-snapshot-transaction.mjs';
 export { WORKBENCH_MIGRATIONS, ensureWorkbenchMigrationTable, appliedWorkbenchVersion, runWorkbenchMigrations } from './workbench-migrations.mjs';
 export {

@@ -247,6 +247,16 @@ export async function tryBuildAnnotatedTextFoldEnvelopes(ctx: FoldCtx, { db, doc
     return recovery(ctx, entityName, id, 'annotated-text-snapshot-required');
   }
 
+  // An edit that CREATES an annotation (annotation.paste) likewise does not
+  // fold: its postimage lives only in the operated facts, and the fold
+  // envelope above carries no creation, so folding the paste's text insert
+  // would silently drop the fresh annotation from every recipient. Fall
+  // back to snapshot recovery so the recipient's annotation view stays
+  // correct until the fold grammar can carry creations.
+  if ((facts as any).annotation != null) {
+    return recovery(ctx, entityName, id, 'annotated-text-snapshot-required');
+  }
+
   const row = rawRow(db, document.entity.name, document.documentId);
   if (!row) return recovery(ctx, entityName, id, 'annotated-text-snapshot-required');
 

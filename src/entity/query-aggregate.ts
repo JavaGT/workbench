@@ -159,19 +159,22 @@ function parseSort(value: unknown, keys: ReadonlySet<string>): readonly QueryAgg
   if (value === undefined) return Object.freeze([]);
   const entries = arrayValue(value, 'sort');
   if (entries.length > QUERY_AGGREGATE_MAX_SORTS) fail(`sort may contain at most ${QUERY_AGGREGATE_MAX_SORTS} entries.`);
-  const normalizedKeys = new Set([...keys].map((key) => key.toLowerCase()));
+  // Canonicalize to the declared casing so identity is stable across
+  // case-variant spellings and execute-time tie-breaks compare exactly.
+  const declaredByLower = new Map([...keys].map((key) => [key.toLowerCase(), key]));
   const seen = new Set<string>();
   const sort = entries.map((entry) => {
     const item = objectValue(entry, 'sort entry');
     assertKeys(item, SORT_KEYS, 'sort entry');
     const key = identifier(item.key, 'sort key');
     const keyName = key.toLowerCase();
-    if (!normalizedKeys.has(keyName)) fail(`sort references unknown group field or measure alias '${key}'.`);
+    const declared = declaredByLower.get(keyName);
+    if (declared === undefined) fail(`sort references unknown group field or measure alias '${key}'.`);
     if (seen.has(keyName)) fail(`duplicate sort key '${key}'.`);
     seen.add(keyName);
-    const direction = item.direction ?? 'asc';
+    const direction = item.direction === undefined ? 'asc' : item.direction;
     if (direction !== 'asc' && direction !== 'desc') fail('sort direction must be asc or desc.');
-    return Object.freeze({ key, direction });
+    return Object.freeze({ key: declared, direction });
   });
   return Object.freeze(sort);
 }
@@ -217,11 +220,11 @@ export function compileQueryAggregate(input: unknown, entity: QueryEntity): Comp
   if (!Number.isSafeInteger(limit) || Number(limit) < 1 || Number(limit) > QUERY_AGGREGATE_MAX_LIMIT) {
     fail(`limit must be an integer from 1 through ${QUERY_AGGREGATE_MAX_LIMIT}.`);
   }
-  const offset = contract.offset ?? 0;
+  const offset = contract.offset === undefined ? 0 : contract.offset;
   if (!Number.isSafeInteger(offset) || Number(offset) < 0 || Number(offset) > QUERY_AGGREGATE_MAX_OFFSET) {
     fail(`offset must be an integer from 0 through ${QUERY_AGGREGATE_MAX_OFFSET}.`);
   }
-  const includeTotal = contract.includeTotal ?? false;
+  const includeTotal = contract.includeTotal === undefined ? false : contract.includeTotal;
   if (typeof includeTotal !== 'boolean') fail('includeTotal must be a boolean.');
   const sort = parseSort(contract.sort, new Set([...groupBy, ...aliases]));
   const dependencies = new Set(base.dependencyFields.filter((field) => field !== 'id'));
@@ -293,19 +296,38 @@ function measureSql(measure: QueryAggregateMeasure): string {
 
 function resultRow(value: unknown, keys: readonly string[]): Record<string, unknown> {
   const raw = objectValue(value, 'aggregate row');
-  const row: Record<string, unknown> = {};
-  for (const key of keys) row[key] = raw[key];
-  return Object.freeze(row);
+  // fromEntries defines own properties instead of assigning: plain
+  // assignment of a '__proto__' alias would hit the prototype setter,
+  // silently drop the measure, and read back Object.prototype.
+  return Object.freeze(Object.fromEntries(keys.map((key) => [key, raw[key]])));
 }
 
 export function executeQueryAggregate(
   db: QuerySnapshotDb,
   entity: QueryEntity,
   principal: unknown,
-  compiled: CompiledQueryAggregate,
+  compiledInput: CompiledQueryAggregate,
 ): QueryAggregateResult {
   assertQueryableEntity(entity);
-  if (compiled.entity !== entity.name) fail('compiled aggregate does not match the entity.');
+  if (!compiledInput || typeof compiledInput !== 'object') fail('compiled aggregate must be an object.');
+  // Execute-time revalidation, mirroring the row path (selectAuthorizedPage):
+  // CompiledQueryAggregate is a plain structural type, so a hand-fabricated
+  // or deserialized value must not be trusted for SQL generation or bounds
+  // (a negative LIMIT is unbounded in SQLite). Recompile through the one
+  // compiler and require the identity to match; only the recompiled,
+  // allowlisted shape reaches SQL below.
+  const compiled = compileQueryAggregate({
+    entity: compiledInput.entity,
+    filters: compiledInput.filters,
+    ...(compiledInput.where !== null && compiledInput.where !== undefined ? { where: compiledInput.where } : {}),
+    groupBy: compiledInput.groupBy,
+    measures: compiledInput.measures,
+    sort: compiledInput.sort,
+    limit: compiledInput.limit,
+    offset: compiledInput.offset,
+    includeTotal: compiledInput.includeTotal,
+  }, entity);
+  if (compiled.identity !== compiledInput.identity) fail('compiled aggregate identity does not match its contract.');
   return withReadSnapshot(db, () => {
     const revision = readCommittedRevision(db);
     const params: Record<string, unknown> = {};

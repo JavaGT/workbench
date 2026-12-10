@@ -1037,3 +1037,75 @@ test('authenticate mints a session cookie with correct attributes', async (t) =>
   const token = sidFromSetCookie(setCookie);
   assert.ok(token, 'cookie carries a session token');
 });
+
+test('authenticate: unknown credential and bad signature return the identical generic 401', async (t) => {
+  const { origin } = await boot(t);
+
+  // Register a real credential for the bad-signature arm.
+  const loginRes = await fetch(`${origin}/auth/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'bob', password: 'passkey-test' }),
+  });
+  assert.equal(loginRes.status, 201);
+  const cookie = `sid=${sidFromSetCookie(loginRes.headers.get('set-cookie'))}`;
+  const regChallengeRes = await fetch(`${origin}/auth/passkey/challenge`);
+  const { challenge: regChallenge } = await regChallengeRes.json();
+  const { keypair } = generateTestKeypair();
+  const rp = rpConfig({});
+  const credentialId = generateChallenge(32);
+  const regClientData = buildClientDataJSON({ challenge: regChallenge, origin: rp.origin, type: 'webauthn.create' });
+  const regAuthData = buildAuthenticatorData({
+    rpIdHash: buildRpIdHash(rp.id),
+    flags: 0x45,
+    signCount: 0,
+    credentialId,
+    publicKey: cosePublicKeyFromKeyPair(keypair),
+  });
+  const regRes = await fetch(`${origin}/auth/passkey/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify({
+      credential: {
+        id: credentialId,
+        rawId: credentialId,
+        response: { clientDataJSON: regClientData, attestationObject: buildAttestationObject({ fmt: 'none', authData: regAuthData }) },
+        type: 'public-key',
+      },
+    }),
+  });
+  assert.equal(regRes.status, 201, `register failed: ${await regRes.text()}`);
+
+  const attempt = async (id, corrupt) => {
+    const chRes = await fetch(`${origin}/auth/passkey/challenge`);
+    const { challenge } = await chRes.json();
+    const clientDataJSON = buildClientDataJSON({ challenge, origin: rp.origin, type: 'webauthn.get' });
+    const authData = buildAuthenticatorData({ rpIdHash: buildRpIdHash(rp.id), flags: 0x05, signCount: 1 });
+    const signature = Buffer.from(signAssertion(keypair.privateKey, authData, clientDataJSON), 'base64url');
+    if (corrupt) signature[signature.length - 1] ^= 0xff;
+    const res = await fetch(`${origin}/auth/passkey/authenticate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        credential: {
+          id,
+          rawId: id,
+          response: {
+            clientDataJSON,
+            authenticatorData: authData.toString('base64url'),
+            signature: signature.toString('base64url'),
+          },
+          type: 'public-key',
+        },
+      }),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+
+  const unknown = await attempt('no-such-credential-id', false);
+  const badSig = await attempt(credentialId, true);
+  assert.equal(unknown.status, 401, JSON.stringify(unknown.body));
+  assert.equal(badSig.status, 401, JSON.stringify(badSig.body));
+  assert.deepEqual(unknown.body, badSig.body, 'answers must be indistinguishable');
+  assert.match(JSON.stringify(unknown.body), /bad credentials/);
+});

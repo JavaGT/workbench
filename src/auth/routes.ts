@@ -24,7 +24,7 @@
 // split: workbench owns challenge issue/verify + credential storage; the app owns
 // the UI (button, prompt, error display).
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { router } from '../app.ts';
 import { allowAnonymous, requireUser } from '../route-gate.ts';
 import { createInvitationApi, rowAdminAuthority } from './invitation.ts';
@@ -214,6 +214,23 @@ type AuthNext = (err?: unknown) => void;
 // never falls through to legacy better-auth scrypt.
 const LOGIN_DECOY_HASH =
   'scrypt:57fe0f27ec0e50aae5f5a04d905cb5d5:9e2aeee12a38d92ff7d9c544c79e335c447e6c26390af3468ade7abc44390da2adc3fe72e0674c280b0d0f445284698372a45fe088fa18ac2b52e86abeb56947';
+
+// Passkey timing decoy, the same pattern as LOGIN_DECOY_HASH: an unknown
+// credential id still pays one full signature verification against this
+// never-registered P-256 key, so the authenticate route's cost and answer
+// do not reveal whether the credential exists (or why a real one failed).
+let passkeyDecoy: { credentialId: string; publicKey: string; signCount: number } | null = null;
+function decoyStoredCredential(): { credentialId: string; publicKey: string; signCount: number } {
+  if (!passkeyDecoy) {
+    const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    passkeyDecoy = {
+      credentialId: 'decoy',
+      publicKey: publicKey.export({ type: 'spki', format: 'der' }).toString('base64url'),
+      signCount: 0,
+    };
+  }
+  return passkeyDecoy;
+}
 
 const DEFAULT_MIN_PASSWORD_LENGTH = 8;
 const DEFAULT_PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -979,7 +996,15 @@ export function authRoutes({
     }
     const storedCredential = Credential.findOne(Credential.credentialId.is(credId));
     if (!storedCredential) {
-      return next({ status: 400, message: 'unknown credential' });
+      // Uniform failure + timing parity: dummy-verify against the decoy key
+      // (result discarded) so unknown-credential and bad-signature paths
+      // cost the same work and return byte-identical answers.
+      try {
+        verifyAuthentication(String(clientData.challenge), credential, decoyStoredCredential(), rp, {
+          requireUserVerification,
+        });
+      } catch { /* expected: the decoy never verifies */ }
+      return next({ status: 401, message: 'bad credentials' });
     }
 
     const user = User.getOrFail(storedCredential.userId);
@@ -993,10 +1018,11 @@ export function authRoutes({
       result = verifyAuthentication(String(clientData.challenge), credential, storedCredential, rp, {
         requireUserVerification,
       });
-    } catch (err) {
+    } catch {
       recordLoginFailure(user, verdict.resetAttempts);
-      const e = err as { message?: string };
-      return next({ status: 401, message: `authentication failed: ${e.message}` });
+      // Uniform failure: verifier internals (counter/UV/RP reasons) are not
+      // disclosed — they are an oracle for probing real credentials.
+      return next({ status: 401, message: 'bad credentials' });
     }
 
     // Successful authentication: reset lockout counter and update signCount.

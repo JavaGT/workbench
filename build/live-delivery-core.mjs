@@ -876,12 +876,13 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
         // could name a revision committed after the rows were projected —
         // the envelope would claim seq R+1 for R's rows, the cursor would
         // advance past the follow-up delta, and a Replay-decision client
-        // would drop that delta as a duplicate and stay stale. The fallback
-        // read only serves callers that deliver without a threaded revision.
-        deliver: (change, revision) => sub.deliver([collectionDeliveryEnvelope(change, {
-          entityName: entityRec.name,
-          revision: revision ?? readRevision(db         , sub.scope),
-        })]),
+        // would drop that delta as a duplicate and stay stale. A delivery
+        // without the threaded revision fails loudly rather than silently
+        // re-reading a possibly newer revision here.
+        deliver: (change, revision) => {
+          if (revision === undefined) throw new Error('collection delivery requires the revision read once by catchUp (#166)');
+          return sub.deliver([collectionDeliveryEnvelope(change, { entityName: entityRec.name, revision })]);
+        },
       });
       sub.collectionInitialized = false;
     }

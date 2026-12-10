@@ -7,7 +7,27 @@
 // emission path and both history planners must use this one builder.
 
 import { canonicalAnnotationDeclaration } from '../annotated-text-delete-history-shared.ts';
-import type { RegionDeclaration } from '../annotated-text-region-reducer.ts';
+import { regionDeclarationFingerprint, type RegionDeclaration } from '../annotated-text-region-reducer.ts';
+
+/**
+ * Pre-unification fingerprint: access-only protecting families (an `access`
+ * function but no `protects` target) carried NO accessPolicySource — the
+ * source was gated on `protects` being a string. Events emitted before this
+ * unified builder stored that legacy fingerprint; replay must still accept
+ * it or every such stored event becomes unprojectable after upgrade. New
+ * emissions always use regionDeclarationFingerprint.
+ */
+export function legacyRegionDeclarationFingerprint(declarations: readonly RegionDeclaration[]): string {
+  return regionDeclarationFingerprint(declarations.map((declaration) => (
+    typeof declaration.protects === 'string' ? declaration : { ...declaration, accessPolicySource: null }
+  )));
+}
+
+export function declarationFingerprintMatches(stored: string | null | undefined, declarations: readonly RegionDeclaration[]): boolean {
+  if (typeof stored !== 'string') return false;
+  return stored === regionDeclarationFingerprint(declarations)
+    || stored === legacyRegionDeclarationFingerprint(declarations);
+}
 
 function authoredDeclarations(compiledMeta: any, descriptor: any): any[] {
   if (!Array.isArray(descriptor?.annotations)) {

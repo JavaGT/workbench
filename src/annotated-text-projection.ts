@@ -21,7 +21,6 @@ import { annotationRangeRows, attachAnnotationRange, canonicalEndpointJSON, load
 import { normalizeOperatedEvent, type CanonicalOperatedEvent, type CanonicalRegionEdit } from './annotated-text-operated-event.ts';
 import {
   computeAffectedClosure,
-  declarationFingerprintMatches,
   digestAffectedClosure,
   reduceRegionPostimage,
   regionDeclarationFingerprint,
@@ -35,7 +34,7 @@ import { invalidateAnnotatedTextSnapshotCache } from './annotated-text-snapshot.
 import { frozenJsonSnapshot } from './frozen-json.ts';
 import type { DbHandle } from './driver.ts';
 import { rawRow } from './entity/query.ts';
-import { regionDeclarationsFor } from './entity/annotated-text-region-declarations.ts';
+import { declarationFingerprintMatches, regionDeclarationsFor } from './entity/annotated-text-region-declarations.ts';
 
 type Row = Record<string, unknown>;
 type Db = DbHandle;
@@ -961,8 +960,7 @@ function projectBlocklessAnnotationRemove({ name, handle, db, data }: { name: st
 }
 
 function regionDeclarations(descriptor: AnnotatedTextFieldDescriptor): RegionDeclaration[] {
-  // Replay resolves the same compiled declaration identity as emission; the
-  // authored descriptor alone omits protecting access-policy sources.
+  // Replay resolves the same compiled declaration identity as emission.
   return regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor);
 }
 
@@ -1013,10 +1011,7 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
     || JSON.stringify(closure.map((image) => image.id)) !== JSON.stringify(canonical.affectedIds)) {
     throw new Error(REGION_POSTIMAGE_DISAGREES);
   }
-  // Legacy acceptance: pre-unification events for access-only protecting
-  // families stored a fingerprint computed without accessPolicySource
-  // (see legacyRegionDeclarationFingerprint). Accepting it keeps stored
-  // history projectable after upgrade; new emissions use the current one.
+  // Legacy acceptance: pre-unification access-only fingerprints stay projectable.
   if (!declarationFingerprintMatches(canonical.declarationFingerprint, declarations)
     || JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {
     throw new Error('region witness disagrees with operated event');

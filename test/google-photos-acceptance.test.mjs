@@ -429,17 +429,20 @@ test('project Photo /timeline returns only the caller-visible photos (no cross-o
     db.close();
   });
   const origin = `http://127.0.0.1:${app.httpServer.address().port}`;
-  const create = (caption, gpsLatitude) => fetch(`${origin}/photos`, {
+  const create = (caption, gpsLatitude, capturedAt = '2026-01-15T00:00:00.000Z') => fetch(`${origin}/photos`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       caption,
       description: 'test photo',
-      capturedAt: '2026-01-15T00:00:00.000Z',
+      capturedAt,
       gpsLatitude,
     }),
   });
   assert.equal((await create('alice sunset', 51.5)).status, 201);
+  // Epoch-ms representation (server-dispatched Date storage): the timeline
+  // must match BOTH representations, not just ISO-text rows.
+  assert.equal((await create('alice ms photo', 52.5, Date.parse('2026-01-18T00:00:00.000Z'))).status, 201);
   who = bob;
   assert.equal((await create('bob portrait', 40.7)).status, 201);
 
@@ -451,8 +454,12 @@ test('project Photo /timeline returns only the caller-visible photos (no cross-o
 
   who = alice;
   const alices = await timeline();
-  assert.deepEqual(alices.map((p) => p.caption), ['alice sunset'], 'owner sees her own photo in range');
-  assert.equal(alices[0].gpsLatitude, 51.5, 'owner sees her own GPS');
+  assert.deepEqual(
+    alices.map((p) => p.caption),
+    ['alice ms photo', 'alice sunset'],
+    'owner sees both ISO-stored and epoch-ms-stored photos, newest first',
+  );
+  assert.equal(alices[1].gpsLatitude, 51.5, 'owner sees her own GPS');
 
   who = bob;
   const bobs = await timeline();
@@ -463,4 +470,7 @@ test('project Photo /timeline returns only the caller-visible photos (no cross-o
 
   const bad = await fetch(`${origin}/photos/timeline`);
   assert.equal(bad.status, 400, 'from/to are required');
+
+  const garbage = await fetch(`${origin}/photos/timeline?from=garbage&to=2026-02-01T00:00:00.000Z`);
+  assert.equal(garbage.status, 400, 'unparseable from is a 400, not a 500');
 });

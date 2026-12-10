@@ -1,34 +1,21 @@
 // migration-ledger.mjs — namespaced host migration ledger (S2/A4, workbench#90).
 //
-// Replaces the two legacy global integer ledgers (_Migration / _WorkbenchMigration)
-// with ONE namespaced ledger table keyed by (namespace, version). Identity is the
-// (namespace, version) pair: two namespaces may use the same version number
-// without conflict. The `workbench` namespace is package-owned and reserved —
-// an application may not register migrations there (consideration #12).
+// Replaces the two legacy global integer ledgers (_Migration /
+// _WorkbenchMigration) with ONE namespaced ledger keyed by (namespace,
+// version): namespaces may reuse version numbers; `workbench` is reserved
+// package-owned (#12). Per migration the ledger records name, checksum
+// (immutable source fingerprint — a mismatch refuses startup, #14),
+// appliedAt, and suppliedBy. Versions are monotonic positive integers per
+// namespace and contiguous when >1 is declared (gap refused, #15);
+// cross-namespace `dependencies` drive execution order from the graph,
+// never registration order (cycle = error, #17); no app+schema merge (#8).
 //
-// Per migration the ledger records `name`, `checksum` (an immutable fingerprint
-// of the migration's canonical source), `appliedAt`, and `suppliedBy` (the
-// package/app version that supplied it). An already-applied migration whose
-// checksum differs refuses startup (consideration #14). Versions are
-// monotonically ordered positive integers per namespace and, when a namespace
-// declares more than one, contiguous (consideration #15: a gap requires a
-// documented reason; no reason mechanism exists, so a gap is refused). Explicit
-// cross-namespace dependencies (`dependencies: ["workbench@5"]`) drive the
-// execution order from the dependency graph, never registration order; a cycle
-// is an error (consideration #17). No app+schema integer merge exists anywhere
-// (consideration #8) — each namespace owns its versions.
-//
-// Atomicity: each migration's DDL and its ledger-record insert land in ONE
-// transaction, so a mid-flight crash or failure rolls BOTH back — no
-// half-recorded version. The package lane (runWorkbenchMigrations) instead runs
-// its whole lane in a single BEGIN EXCLUSIVE transaction (Sol ruling
-// 5175490719) so a failure rolls back every migration of the lane together.
-//
-// Fresh-reset compatibility (consideration #21): no migration of existing
-// _Migration/_WorkbenchMigration rows — a fresh DB starts empty — but checksum
-// enforcement is active from the first boot (consideration #14). There is no
-// app-version marker dependency (consideration #22): this ledger + the schema
-// declarations are the lifecycle record.
+// Atomicity: each migration's DDL + ledger insert land in ONE transaction
+// (mid-flight failure rolls both back); the package lane instead runs its
+// whole lane in one BEGIN EXCLUSIVE transaction (Sol ruling 5175490719).
+// Fresh-reset compat (#21): no migration of legacy rows (fresh DB starts
+// empty; checksum enforcement active from first boot, #14). No app-version
+// marker dependency (#22): ledger + schema declarations are the record.
 
 import { createHash } from 'node:crypto';
 import { begin, commit, rollback, exclusiveTxn, type DbHandle } from './driver.ts';
@@ -484,25 +471,17 @@ export function runLedgerMigrations(
     }
   }
 
-  // Downgrade gate: an applied version ABOVE every declaration this build
-  // knows in its namespace means the database was migrated by a newer build
-  // (rollback / wrong pin). Booting anyway runs older code against a newer
-  // schema and fails far from the cause — refuse, naming the future version.
-  // (Applied rows at/below the declared max are the normal incremental-
-  // declaration pattern and remain legal; the contiguity checks above have
-  // already run, so a pending-gap boot keeps its existing refusal.)
-  const declaredMaxByNamespace = new Map<string, number>();
+  // Downgrade gate: applied version above every known declaration =
+  // database migrated by a newer build — refuse, naming it.
+  const declaredMax = new Map<string, number>();
   for (const m of migrations) {
     const ns = foldedMigrationNamespace(m.namespace);
-    declaredMaxByNamespace.set(ns, Math.max(declaredMaxByNamespace.get(ns) ?? 0, m.version));
+    declaredMax.set(ns, Math.max(declaredMax.get(ns) ?? 0, m.version));
   }
   for (const row of appliedRows) {
-    const ns = foldedMigrationNamespace(row.namespace);
-    const declaredMax = declaredMaxByNamespace.get(ns);
-    if (declaredMax === undefined || row.version <= declaredMax) continue;
-    throw new Error(
-      `migration "${row.namespace}@${row.version}" (${row.name}) is applied in the ledger but newer than every declaration in namespace "${row.namespace}" (declared max ${declaredMax}) — the database is newer than this package; refusing to boot an older build on a newer schema`,
-    );
+    const max = declaredMax.get(foldedMigrationNamespace(row.namespace));
+    if (max === undefined || row.version <= max) continue;
+    throw new Error(`migration "${row.namespace}@${row.version}" (${row.name}) is applied but newer than every declaration in namespace "${row.namespace}" (declared max ${max}) — the database is newer than this package; refusing to boot an older build on a newer schema`);
   }
 
   const ordered = resolveExecutionOrder(migrations, appliedByKey);

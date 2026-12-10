@@ -620,26 +620,6 @@ export function regionDeclarationFingerprint(declarations                       
   return lengthPrefixedUtf8Digest(fields);
 }
 
-/**
- * Pre-unification fingerprint: access-only protecting families (an `access`
- * function but no `protects` target) carried NO accessPolicySource — the
- * source was gated on `protects` being a string. Events emitted before the
- * unified declaration builder stored that legacy fingerprint; replay must
- * still accept it or every such stored event becomes unprojectable after
- * upgrade. New emissions always use regionDeclarationFingerprint.
- */
-export function legacyRegionDeclarationFingerprint(declarations                              )         {
-  return regionDeclarationFingerprint(declarations.map((declaration) => (
-    typeof declaration.protects === 'string' ? declaration : { ...declaration, accessPolicySource: null }
-  )));
-}
-
-export function declarationFingerprintMatches(stored                           , declarations                              )          {
-  if (typeof stored !== 'string') return false;
-  return stored === regionDeclarationFingerprint(declarations)
-    || stored === legacyRegionDeclarationFingerprint(declarations);
-}
-
 function assertWitnessImage(image                       )       {
   if (!/^[a-zA-Z0-9_-]+$/.test(image.id) || image.id.length > 256 || !image.id) {
     throw regionLimitError('region.edit witness annotation id must be 1-256 ASCII letters/digits/-/_');

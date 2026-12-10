@@ -24,7 +24,10 @@ export interface CollectionChange {
 
 export interface CollectionSubscription {
   refresh(): Promise<CollectionChange | null>;
-  notify(): Promise<void>;
+  // `revision` is the caller's already-read committed revision for this
+  // refresh (#166): it is threaded to `deliver` so the wire envelope names
+  // the revision the rows were read against, never a later re-read.
+  notify(revision?: number): Promise<void>;
   close(): void;
   readonly pendingDeliveries: number;
 }
@@ -36,7 +39,7 @@ export interface CollectionSubscriptionOptions {
   rule: SubscriptionRule | CompiledSubscriptionRule;
   mayVerb: MayVerb;
   authorization?: AuthorizationAdapter | null;
-  deliver(change: CollectionChange): unknown | Promise<unknown>;
+  deliver(change: CollectionChange, revision?: number): unknown | Promise<unknown>;
   maxPendingDeliveries?: number;
 }
 
@@ -107,14 +110,14 @@ export function createCollectionSubscription({ db, entity, principal, rule, mayV
     return result;
   }
 
-  function notify(): Promise<void> {
+  function notify(revision?: number): Promise<void> {
     if (closed) return Promise.resolve();
     if (pending >= maxPendingDeliveries) return Promise.reject(new CollectionSubscriptionBackpressureError('Collection subscription pending-delivery limit exceeded.'));
     pending += 1;
     const run = async () => {
       try {
         const change = await refreshNow();
-        if (change) await deliver(change);
+        if (change) await deliver(change, revision);
       } finally {
         pending -= 1;
       }

@@ -177,6 +177,24 @@ test('a re-subscribe after the collection emptied while disconnected receives th
   }
 });
 
+test('notify threads the caller-read revision to deliver unchanged (#166)', async () => {
+  const { db, entity, rule, authorization } = setup();
+  try {
+    const delivered = [];
+    const subscription = createCollectionSubscription({ db, entity, principal: { type: 'user', id: 'u1' }, rule, authorization, mayVerb: async () => true, deliver: (change, revision) => delivered.push({ change, revision }) });
+    await subscription.notify(7);
+    assert.equal(delivered.length, 1, 'the baseline is delivered');
+    assert.equal(delivered[0].revision, 7, 'deliver receives the revision read once by the caller');
+    assert.equal(collectionDeliveryEnvelope(delivered[0].change, { entityName: 'Note', revision: delivered[0].revision }).seq, 7);
+
+    db.exec("INSERT INTO Note VALUES ('z', 'Z', 9, 1)");
+    await subscription.notify();
+    assert.equal(delivered.at(-1).revision, undefined, 'a plain notify without a threaded revision stays revision-less for the caller to stamp');
+  } finally {
+    db.close();
+  }
+});
+
 test('collection connection and pending-delivery limits fail instead of dropping updates', async () => {
   const { db, entity, rule, authorization } = setup();
   try {

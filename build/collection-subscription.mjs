@@ -40,6 +40,9 @@ export class CollectionSubscriptionBackpressureError extends Error {
 
 
 
+
+
+
 function isCompiled(rule                                             )                                   {
   return 'sql' in rule && 'params' in rule;
 }
@@ -107,14 +110,14 @@ export function createCollectionSubscription({ db, entity, principal, rule, mayV
     return result;
   }
 
-  function notify()                {
+  function notify(revision         )                {
     if (closed) return Promise.resolve();
     if (pending >= maxPendingDeliveries) return Promise.reject(new CollectionSubscriptionBackpressureError('Collection subscription pending-delivery limit exceeded.'));
     pending += 1;
     const run = async () => {
       try {
         const change = await refreshNow();
-        if (change) await deliver(change);
+        if (change) await deliver(change, revision);
       } finally {
         pending -= 1;
       }

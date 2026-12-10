@@ -575,7 +575,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
           const revision = readRevision(db         , sub.scope);
           if (!sub.collectionInitialized || revision !== sub.cursor) {
             try {
-              await sub.collection.notify();
+              await sub.collection.notify(revision);
             } catch (err) {
               log?.error?.('live', 'collection delivery failed', { scope: sub.scope, err: String(err) });
               removeSub(subId);
@@ -871,12 +871,18 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
         authorization,
         // S3/A7: the wire envelope for a collection refresh is the shared
         // `state`/`state-invalidate` grammar — never the storage-tier
-        // `collection` shape. The change's revision is read at delivery time
-        // so the envelope's seq names the revision the rows were projected at.
-        deliver: (change) => sub.deliver([collectionDeliveryEnvelope(change, {
-          entityName: entityRec.name,
-          revision: readRevision(db         , sub.scope),
-        })]),
+        // `collection` shape. `catchUp` reads the revision once and threads
+        // it through `notify` (#166): re-reading it here, at delivery time,
+        // could name a revision committed after the rows were projected —
+        // the envelope would claim seq R+1 for R's rows, the cursor would
+        // advance past the follow-up delta, and a Replay-decision client
+        // would drop that delta as a duplicate and stay stale. A delivery
+        // without the threaded revision fails loudly rather than silently
+        // re-reading a possibly newer revision here.
+        deliver: (change, revision) => {
+          if (revision === undefined) throw new Error('collection delivery requires the revision read once by catchUp (#166)');
+          return sub.deliver([collectionDeliveryEnvelope(change, { entityName: entityRec.name, revision })]);
+        },
       });
       sub.collectionInitialized = false;
     }

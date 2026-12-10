@@ -211,7 +211,7 @@ export class ClientClosedError extends Error {
 // handled instead of from a hand-maintained guess about type shapes.
 export const HANDLED_CRUD_VERBS = new Set(['created', 'updated', 'removed']);
 export const HANDLED_FIELD_OPS = new Set([
-  'applied', 'inserted', 'moved', 'reordered', 'appended', 'added', 'changed', 'removed',
+  'applied', 'inserted', 'moved', 'reordered', 'appended', 'added', 'roleChanged', 'removed',
 ]);
 // Bounded resync escalation: at most one forced snapshot per unresolved gap,
 // then capped backoff instead of an unbounded microtask/fetch loop.

@@ -252,3 +252,8 @@ test('assertNoFrameworkTableSql allows app tables and ignores comments/strings',
 test('assertNoFrameworkTableSql requires a string', () => {
   assert.throws(() => assertNoFrameworkTableSql(null), /sql must be a string/);
 });
+
+test('assertNoFrameworkTableSql also rejects retired framework table names', () => {
+  assert.throws(() => assertNoFrameworkTableSql('SELECT * FROM _V16CapabilityClaim'));
+  assert.throws(() => assertNoFrameworkTableSql('DELETE FROM _v16capabilityclaim'));
+});

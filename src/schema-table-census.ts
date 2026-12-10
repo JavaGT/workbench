@@ -14,6 +14,7 @@ import {
   frameworkDeclarationEntries,
   frameworkReservedNamesWithoutAuthCompile,
   FRAMEWORK_CURSOR_TABLE_NAMES,
+  RETIRED_FRAMEWORK_TABLE_NAMES,
   stripSqlComments,
   type DdlEntry,
   type ObjectKind,
@@ -192,9 +193,12 @@ export const frameworkReservedNames: ReadonlySet<string> = Object.freeze(
   ]),
 );
 
-const FRAMEWORK_TABLE_NAME_SET = new Set(
-  frameworkTableNames.map((name) => name.toLowerCase()),
-);
+// Live framework tables plus retired names: app SQL must not reference a
+// retired table either (it is dropped at boot; touching it is stale code).
+const FRAMEWORK_TABLE_NAME_SET = new Set([
+  ...frameworkTableNames.map((name) => name.toLowerCase()),
+  ...RETIRED_FRAMEWORK_TABLE_NAMES.map((name) => name.toLowerCase()),
+]);
 
 /**
  * App-lint helper: reject SQL that references a framework-owned table by name.

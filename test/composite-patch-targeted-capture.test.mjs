@@ -610,6 +610,99 @@ test('PARITY oracle: surviving row reparented between keyed instances patches BO
   await app.shutdown();
 });
 
+test('PARITY oracle: surviving row reparented from codeB to codeA patches BOTH paths (finding 1, reverse, #172)', async (t) => {
+  const { app, delivery } = await setup(t);
+  await dispatchOk(app, { actionId: 'p0', type: 'project.write', scope: 'Project:p1', payload: { exists: false, row: { id: 'p1', name: 'Research' } }, principal: alice });
+  await dispatchOk(app, { actionId: 'c0a', type: 'code.write', scope: 'Project:p1', payload: { exists: false, projectId: 'p1', row: { id: 'codeA', projectId: 'p1', label: 'Identity', colour: '#334155', position: '1' } }, principal: alice });
+  await dispatchOk(app, { actionId: 'c0b', type: 'code.write', scope: 'Project:p1', payload: { exists: false, projectId: 'p1', row: { id: 'codeB', projectId: 'p1', label: 'Money', colour: null, position: '2' } }, principal: alice });
+  await dispatchOk(app, { actionId: 'e0', type: 'entry.write', scope: 'Project:p1', payload: { exists: false, projectId: 'p1', row: { id: 'e1', codeId: 'codeB', projectId: 'p1', term: 'gloss' } }, principal: alice });
+
+  const boot = await delivery.bootstrap({ principal: alice, scope: 'Project:p1', capabilities: ['snapshot-patch/v1'] });
+  assert.equal(boot.kind, 'snapshot');
+  assert.ok(boot.snapshot.codes.codeB.entries.e1, 'e1 visible under codeB at bootstrap');
+  assert.equal(boot.snapshot.codes.codeA.entries.e1, undefined);
+
+  // Reparent the SURVIVING entry e1 from codeB to codeA in one commit:
+  // the reverse direction of the finding-1 pin above (#172).
+  await dispatchOk(app, { actionId: 'r1', type: 'entry.write', scope: 'Project:p1', payload: { exists: true, projectId: 'p1', row: { id: 'e1', codeId: 'codeA', projectId: 'p1', term: 'gloss' } }, principal: alice });
+
+  let cursor = boot.cursor;
+  let token = boot.projectionToken;
+  const envelopes = [];
+  const fallbacks = [];
+  for (;;) {
+    const outcome = await delivery.catchup({ principal: alice, scope: 'Project:p1', after: cursor, capabilities: ['snapshot-patch/v1'], projectionToken: token });
+    if (outcome.kind !== 'catchup') { fallbacks.push(outcome.kind); break; }
+    if (outcome.envelopes.length === 0) break;
+    envelopes.push(...outcome.envelopes);
+    token = outcome.envelopes.at(-1)?.projectionToken ?? token;
+    cursor = outcome.cursor;
+  }
+  assert.deepEqual(fallbacks, [], `no snapshot fallbacks on reverse reparent (${JSON.stringify(fallbacks)})`);
+
+  const ops = envelopes.flatMap((envelope) => envelope.operations);
+  const putAtNew = ops.find((operation) => operation.op === 'put-keyed' && operation.id === 'e1'
+    && operation.path.join('.') === 'codes.codeA.entries');
+  assert.ok(putAtNew, `new-path write emitted (ops: ${JSON.stringify(ops.map((operation) => [operation.op, operation.path]))})`);
+  const removedAtOld = ops.find((operation) => operation.op === 'remove-keyed' && operation.id === 'e1'
+    && operation.path.join('.') === 'codes.codeB.entries');
+  assert.ok(removedAtOld, 'old-path removal emitted — the client must not keep the stale copy');
+
+  const final = await delivery.bootstrap({ principal: alice, scope: 'Project:p1', capabilities: ['snapshot-patch/v1'] });
+  assert.equal(final.kind, 'snapshot');
+  const patched = applyPatches(boot.snapshot, envelopes);
+  assert.deepEqual(patched, final.snapshot, 'parity: patched replay === fresh snapshot after reverse reparent');
+  await app.shutdown();
+});
+
+test('PARITY oracle: surviving wholesale-kind row reparented from codeB to codeA patches BOTH paths (finding 1, #172)', async (t) => {
+  const { app, delivery } = await setup(t);
+  await dispatchOk(app, { actionId: 'p0', type: 'project.write', scope: 'Project:p1', payload: { exists: false, row: { id: 'p1', name: 'Research' } }, principal: alice });
+  await dispatchOk(app, { actionId: 'c0a', type: 'code.write', scope: 'Project:p1', payload: { exists: false, projectId: 'p1', row: { id: 'codeA', projectId: 'p1', label: 'Identity', colour: '#334155', position: '1' } }, principal: alice });
+  await dispatchOk(app, { actionId: 'c0b', type: 'code.write', scope: 'Project:p1', payload: { exists: false, projectId: 'p1', row: { id: 'codeB', projectId: 'p1', label: 'Money', colour: null, position: '2' } }, principal: alice });
+  await dispatchOk(app, { actionId: 'n0', type: 'note.write', scope: 'Project:p1', payload: { exists: false, projectId: 'p1', row: { id: 'note1', codeId: 'codeB', projectId: 'p1', title: 'Quote' } }, principal: alice });
+
+  const boot = await delivery.bootstrap({ principal: alice, scope: 'Project:p1', capabilities: ['snapshot-patch/v1'] });
+  assert.equal(boot.kind, 'snapshot');
+  assert.ok(boot.snapshot.codes.codeB.notes.some((note) => note.id === 'note1'), 'note1 visible under codeB at bootstrap');
+  assert.equal(boot.snapshot.codes.codeA.notes.some((note) => note.id === 'note1'), false);
+
+  // Reparent the SURVIVING note note1 from codeB to codeA in one commit.
+  // `notes` is a wholesale (many) branch, so both instances re-emit as
+  // replace-many — the old one reflecting the departure (#172).
+  await dispatchOk(app, { actionId: 'r1', type: 'note.write', scope: 'Project:p1', payload: { exists: true, projectId: 'p1', row: { id: 'note1', codeId: 'codeA', projectId: 'p1', title: 'Quote' } }, principal: alice });
+
+  let cursor = boot.cursor;
+  let token = boot.projectionToken;
+  const envelopes = [];
+  const fallbacks = [];
+  for (;;) {
+    const outcome = await delivery.catchup({ principal: alice, scope: 'Project:p1', after: cursor, capabilities: ['snapshot-patch/v1'], projectionToken: token });
+    if (outcome.kind !== 'catchup') { fallbacks.push(outcome.kind); break; }
+    if (outcome.envelopes.length === 0) break;
+    envelopes.push(...outcome.envelopes);
+    token = outcome.envelopes.at(-1)?.projectionToken ?? token;
+    cursor = outcome.cursor;
+  }
+  assert.deepEqual(fallbacks, [], `no snapshot fallbacks on wholesale reparent (${JSON.stringify(fallbacks)})`);
+
+  const ops = envelopes.flatMap((envelope) => envelope.operations);
+  const replacedAtNew = ops.find((operation) => operation.op === 'replace-many'
+    && operation.path.join('.') === 'codes.codeA.notes'
+    && operation.value.some((row) => row.id === 'note1'));
+  assert.ok(replacedAtNew, `new-path wholesale replacement includes note1 (ops: ${JSON.stringify(ops.map((operation) => [operation.op, operation.path]))})`);
+  const replacedAtOld = ops.find((operation) => operation.op === 'replace-many'
+    && operation.path.join('.') === 'codes.codeB.notes'
+    && !operation.value.some((row) => row.id === 'note1'));
+  assert.ok(replacedAtOld, 'old-path wholesale replacement reflects the departure — no stale copy remains');
+
+  const final = await delivery.bootstrap({ principal: alice, scope: 'Project:p1', capabilities: ['snapshot-patch/v1'] });
+  assert.equal(final.kind, 'snapshot');
+  const patched = applyPatches(boot.snapshot, envelopes);
+  assert.deepEqual(patched, final.snapshot, 'parity: patched replay === fresh snapshot after wholesale reparent');
+  await app.shutdown();
+});
+
 test('GATE: stale FIRST-level ledger address fails closed against the anchor (final-review residual)', async (t) => {
   // Defense-in-depth proof: the ledger stores addresses in memory derived
   // from projected state, and journal routing walks CURRENT fk rows — no

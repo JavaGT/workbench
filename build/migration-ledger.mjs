@@ -484,6 +484,27 @@ export function runLedgerMigrations(
     }
   }
 
+  // Downgrade gate: an applied version ABOVE every declaration this build
+  // knows in its namespace means the database was migrated by a newer build
+  // (rollback / wrong pin). Booting anyway runs older code against a newer
+  // schema and fails far from the cause — refuse, naming the future version.
+  // (Applied rows at/below the declared max are the normal incremental-
+  // declaration pattern and remain legal; the contiguity checks above have
+  // already run, so a pending-gap boot keeps its existing refusal.)
+  const declaredMaxByNamespace = new Map                ();
+  for (const m of migrations) {
+    const ns = foldedMigrationNamespace(m.namespace);
+    declaredMaxByNamespace.set(ns, Math.max(declaredMaxByNamespace.get(ns) ?? 0, m.version));
+  }
+  for (const row of appliedRows) {
+    const ns = foldedMigrationNamespace(row.namespace);
+    const declaredMax = declaredMaxByNamespace.get(ns);
+    if (declaredMax === undefined || row.version <= declaredMax) continue;
+    throw new Error(
+      `migration "${row.namespace}@${row.version}" (${row.name}) is applied in the ledger but newer than every declaration in namespace "${row.namespace}" (declared max ${declaredMax}) — the database is newer than this package; refusing to boot an older build on a newer schema`,
+    );
+  }
+
   const ordered = resolveExecutionOrder(migrations, appliedByKey);
   const pending = ordered.filter((m) => !appliedByKey.has(migrationIdentityKey(m.namespace, m.version)));
   if (pending.length === 0) return;

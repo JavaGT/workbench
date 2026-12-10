@@ -185,11 +185,12 @@ test('retry reason codes are allowlisted and fractional delays round up', async 
     });
     const app = await appWith(t, [scoped]);
     appendLog(app.db, 'reason', 1, { id: 'reason-note', title: 'reason' });
+    const before = Date.now();
     await app.writeQueue.run(() => app.reconcileOperationalConsumers());
     const [retry] = await operationalConsumerAdmin(app).listRetries('search.index');
     assert.equal(retry.code, reason);
     assert.equal(Number.isInteger(retry.nextAttemptAt), true);
-    assert.equal(retry.nextAttemptAt >= Date.now() + 10, true);
+    assert.equal(retry.nextAttemptAt >= before + 11, true, 'afterMs 10.7 rounds up to 11ms from the write');
   }
 });
 

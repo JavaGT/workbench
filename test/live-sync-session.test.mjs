@@ -56,6 +56,13 @@ function harness(options = {}) {
   return { channel, sockets };
 }
 
+test('lifecycle compatibility setters are not exposed', () => {
+  const prototype = Object.getPrototypeOf(LiveChannel.prototype);
+  for (const name of ['_state', '_generation', '_reconnectAttempt']) {
+    assert.equal(Object.getOwnPropertyDescriptor(prototype, name)?.set, undefined, `${name} must be read-only`);
+  }
+});
+
 test('two concurrent subscriptions share one connection and send desired state once', async () => {
   const { channel, sockets } = harness();
   const first = channel.subscribe('Doc', 'a', () => {});

@@ -70,7 +70,7 @@ test('pathFor is synthetic and test/debug-only', () => {
   const store = memoryBlobs();
   assert.equal(store.pathFor('b', { pending: true }), 'mem://blobs/b.pending');
   assert.equal(store.pathFor('b'), 'mem://blobs/b');
-  assert.equal(store.finalizePending('never-written'), 'mem://blobs/never-written');
+  assert.throws(() => store.finalizePending('never-written'), /not found/i, 'both slots missing fails loudly like fsBlobs');
 });
 
 test('finalizePending refuses conflicting pending and final slots', () => {

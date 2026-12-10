@@ -137,6 +137,7 @@ import {
   readdirSync,
   createReadStream,
   createWriteStream,
+  fsyncSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -226,7 +227,9 @@ const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
             
 
 
-                 
+
+
+                              
 
 
 
@@ -368,7 +371,13 @@ function safeId(id         )       {
 
 
 
-export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes }                )                                       {
+
+
+
+
+
+
+export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes, syncFile = fsyncSync }                )                                       {
   if (defaultMaxBytes !== undefined && (!Number.isFinite(defaultMaxBytes) || defaultMaxBytes < 0)) {
     throw new Error('invalid maxBytes');
   }
@@ -392,12 +401,30 @@ export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes }        
     return path.join(root, id);
   }
 
+  function syncSlotFile(slotPath        )       {
+    const fd = openSync(slotPath, 'r');
+    try { syncFile(fd); } finally { closeSync(fd); }
+  }
+
+  function syncDirectory(dir        )       {
+    // Link/unlink metadata durability: without a directory sync the promote
+    // can vanish on OS crash while the DB claims the blob. Platforms that
+    // cannot fsync directories (ENOTSUP/EINVAL) degrade best-effort.
+    let fd        ;
+    try { fd = openSync(dir, 'r'); } catch { return; }
+    try { fsyncSync(fd); } catch (err) {
+      const code = (err                     ).code;
+      if (code !== 'ENOTSUP' && code !== 'EINVAL' && code !== 'EISDIR') throw err;
+    } finally { closeSync(fd); }
+  }
+
   function writePending(id        , bytes            )       {
     safeId(id);
     if (existsSync(pathFor(id, { pending: true })) || existsSync(pathFor(id))) {
       throw new Error(`blob id '${id}' already exists`);
     }
     writeFileSync(pathFor(id, { pending: true }), bytes, { flag: 'wx' });
+    syncSlotFile(pathFor(id, { pending: true }));
   }
 
   // The streaming pending-slot write (#738 W2). One shared pipeline: the
@@ -453,6 +480,21 @@ export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes }        
       }
       throw error;
     }
+    // The slot must still BE there with exactly the attested size: the
+    // orphan reaper can unlink a row-less pending file mid-stream (slow
+    // upload past TTL), leaving the writer hashing bytes on a dead inode.
+    // Attesting digests for bytes that never landed is silent data loss.
+    let onDisk        ;
+    try {
+      onDisk = statSync(filePath).size;
+    } catch {
+      throw new Error(`pending blob slot for '${id}' vanished during streaming write`);
+    }
+    if (onDisk !== byteLength) {
+      try { unlinkSync(filePath); } catch {}
+      throw new Error(`pending blob slot for '${id}' is truncated: attested ${byteLength} bytes, found ${onDisk}`);
+    }
+    syncSlotFile(filePath);
     return { byteLength, sha256: sha256Hash.digest('hex'), md5: md5Hash.digest('hex') };
   }
 
@@ -464,11 +506,18 @@ export function fsBlobs({ root, stagingRoot, maxBytes: defaultMaxBytes }        
       if (existsSync(pendingPath)) throw new Error(`blob id '${id}' has conflicting pending and final slots`);
       return finalPath;
     }
-    if (!existsSync(pendingPath)) return finalPath;
+    // Neither slot: the upload never landed (or its pending slot was reaped
+    // mid-stream). Succeeding here would adopt a blob with no bytes — the
+    // caller attests digests for content that does not exist. Fail loudly;
+    // the idempotent re-finalize case is the final-exists branch above.
+    if (!existsSync(pendingPath)) throw new BlobSlotNotFoundError();
     // link+unlink promotes without rename's overwrite semantics. A final slot
     // can never be replaced by a later upload generation.
     linkSync(pendingPath, finalPath);
     unlinkSync(pendingPath);
+    syncSlotFile(finalPath);
+    syncDirectory(root);
+    if (stagingRoot) syncDirectory(stagingRoot);
     return finalPath;
   }
 

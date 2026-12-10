@@ -5,6 +5,7 @@ import type { DbHandle } from './driver.ts';
 import { txn } from './driver.ts';
 import type { LogRow } from './committed-log.ts';
 import { decodeConsumerLogRowData, type LogRowLike } from './committed-log.ts';
+import { getLog } from './log.ts';
 
 const IDENTIFIER = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
 export type OperationalRetryReason =
@@ -28,6 +29,11 @@ function retryReason(code: string | undefined): OperationalRetryReason {
   return code !== undefined && RETRY_REASONS.has(code) ? (code as OperationalRetryReason) : 'retry';
 }
 const cursorName = (name: string) => `operational:${name}`;
+// When reconcile itself throws before any failure row is recorded, no
+// nextAttemptAt exists to arm from; re-arm after this floor (doubling per
+// consecutive failure, capped) instead of stalling until the next commit.
+const RECONCILE_FAILURE_RETRY_MS = 1_000;
+const RECONCILE_FAILURE_MAX_MS = 30_000;
 
 function fail(message: string): never { throw new TypeError(`operational consumer: ${message}`); }
 
@@ -194,6 +200,7 @@ export function createOperationalConsumers(consumers: readonly unknown[] = [], {
   }
 
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconcileFailureStreak = 0;
   let stopped = false;
   let reconciling = false;
   let reconcileAgain = false;
@@ -203,23 +210,53 @@ export function createOperationalConsumers(consumers: readonly unknown[] = [], {
     retryTimer = null;
   }
 
-  function armRetryScheduler(db: DbHandle) {
+  function armRetryScheduler(db: DbHandle, failureFloorMs?: number) {
     clearRetryTimer();
     if (stopped || declared.length === 0) return;
     const names = declared.map(({ name }) => name);
     const placeholders = names.map(() => '?').join(', ');
-    const next = db.prepare(`SELECT MIN(nextAttemptAt) AS nextAttemptAt
-      FROM _OperationalConsumerFailure
-      WHERE status = 'retry' AND nextAttemptAt IS NOT NULL AND consumer IN (${placeholders})`).get(...names)?.nextAttemptAt;
-    if (next == null) return;
+    let next: unknown;
+    try {
+      next = db.prepare(`SELECT MIN(nextAttemptAt) AS nextAttemptAt
+        FROM _OperationalConsumerFailure
+        WHERE status = 'retry' AND nextAttemptAt IS NOT NULL AND consumer IN (${placeholders})`).get(...names)?.nextAttemptAt;
+    } catch (err) {
+      // The ledger itself is unreadable (e.g. mid-migration): still arm a
+      // floor-delayed retry so delivery resumes when it returns, instead of
+      // the throw escaping the arm site and stalling until the next commit.
+      getLog().warn('system', 'operational consumer retry arm query failed', { err });
+      next = null;
+      failureFloorMs ??= RECONCILE_FAILURE_RETRY_MS;
+    }
+    if (next == null && failureFloorMs === undefined) return;
     // A due retry still yields to the event loop, avoiding a zero-delay loop.
+    // failureFloorMs (set after a failed reconcile) is a FLOOR on the delay:
+    // a due failure row must not spin the timer at 1ms while reconcile keeps
+    // failing before it can record anything.
+    const delay = next == null
+      ? failureFloorMs as number
+      : Math.max(1, Number(next) - now(), failureFloorMs ?? 0);
     retryTimer = setTimeout(() => {
       retryTimer = null;
       if (stopped) return;
       const run = () => reconcile(db);
       const queued = writeQueue ? writeQueue.run(run) : Promise.resolve().then(run);
-      queued.catch(() => {}).finally(() => armRetryScheduler(db));
-    }, Math.max(1, Number(next) - now()));
+      let reconcileFailed = false;
+      queued.then(() => { reconcileFailureStreak = 0; }).catch((err) => {
+        reconcileFailed = true;
+        getLog().warn('system', 'operational consumer reconcile failed', { err });
+      }).finally(() => {
+        try {
+          const floor = reconcileFailed
+            ? Math.min(RECONCILE_FAILURE_RETRY_MS * 2 ** reconcileFailureStreak, RECONCILE_FAILURE_MAX_MS)
+            : undefined;
+          if (reconcileFailed) reconcileFailureStreak += 1;
+          armRetryScheduler(db, floor);
+        } catch (err) {
+          getLog().warn('system', 'operational consumer retry arm failed', { err });
+        }
+      });
+    }, delay);
     if (typeof retryTimer.unref === 'function') retryTimer.unref();
   }
 
@@ -315,8 +352,11 @@ export function createOperationalConsumers(consumers: readonly unknown[] = [], {
       return;
     }
     reconciling = true;
-    engage(db);
     try {
+      // engage() inside the try: a throw here (e.g. declaration storage
+      // unavailable) must still reset `reconciling` in the finally, or every
+      // later reconcile short-circuits forever behind the stuck flag.
+      engage(db);
       do {
         reconcileAgain = false;
         for (const consumer of declared) {
@@ -328,7 +368,13 @@ export function createOperationalConsumers(consumers: readonly unknown[] = [], {
       } while (reconcileAgain && !stopped);
     } finally {
       reconciling = false;
-      armRetryScheduler(db);
+      // Never let an arm failure mask the sweep's own error (or escape as
+      // an unhandled rejection on the consumer path).
+      try {
+        armRetryScheduler(db);
+      } catch (err) {
+        getLog().warn('system', 'operational consumer retry arm failed', { err });
+      }
     }
   }
 

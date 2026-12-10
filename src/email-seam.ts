@@ -32,6 +32,7 @@
 import { sweepBehindCursor, upsertConsumerCursor } from './consumer-cursor.ts';
 import { txn, type DbHandle } from './driver.ts';
 import { decodeConsumerLogRowData, type LogRowLike } from './committed-log.ts';
+import { getLog } from './log.ts';
 
 const CONSUMER = 'email';
 
@@ -157,15 +158,24 @@ export function emailSeam({ transport = noopTransport }: { transport?: Transport
       return;
     }
     // enqueue may be coordinated (returns a Promise when the app wired a write
-    // coordinator) or synchronous — swallow a coordinated rejection the same way
-    // the sync path's throw would be a no-op here (best-effort send).
-    const queued = app.jobs.enqueue({
-      id: `email:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
-      kind: 'email',
-      payload: { to, subject, body },
-    }) as unknown;
+    // coordinator) or synchronous. send() is best-effort and must not crash
+    // the caller in either wiring mode — sync throws and async rejections
+    // take the same logged path, so a dropped email job is never silent.
+    let queued: unknown;
+    try {
+      queued = app.jobs.enqueue({
+        id: `email:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+        kind: 'email',
+        payload: { to, subject, body },
+      }) as unknown;
+    } catch (err) {
+      getLog().warn('system', 'email enqueue failed', { err });
+      return;
+    }
     if (queued && typeof (queued as Promise<unknown>).then === 'function') {
-      (queued as Promise<unknown>).catch(() => {});
+      (queued as Promise<unknown>).catch((err) => {
+        getLog().warn('system', 'email enqueue failed', { err });
+      });
     }
   }
 

@@ -97,6 +97,22 @@ export {
   type CompiledQueryFamily,
   type QueryFamilyRequest,
 } from './query-family.ts';
+export {
+  compileQueryAggregate,
+  executeQueryAggregate,
+  QUERY_AGGREGATE_OPERATIONS,
+  QUERY_AGGREGATE_MAX_DIMENSIONS,
+  QUERY_AGGREGATE_MAX_MEASURES,
+  QUERY_AGGREGATE_MAX_SORTS,
+  QUERY_AGGREGATE_MAX_LIMIT,
+  QUERY_AGGREGATE_MAX_OFFSET,
+  type QueryAggregateOperation,
+  type QueryAggregateMeasure,
+  type QueryAggregateSort,
+  type QueryAggregateContract,
+  type CompiledQueryAggregate,
+  type QueryAggregateResult,
+} from './entity/query-aggregate.ts';
 export { createPrincipalSnapshotTransaction } from './principal-snapshot-transaction.ts';
 export { WORKBENCH_MIGRATIONS, ensureWorkbenchMigrationTable, appliedWorkbenchVersion, runWorkbenchMigrations } from './workbench-migrations.ts';
 export {

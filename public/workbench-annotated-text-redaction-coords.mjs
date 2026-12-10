@@ -140,14 +140,17 @@ export function changedRange(before, after) {
  * 'right' leaves it — matching the wire→canonical boundary rule. A delete
  * fully before a marker shifts it left by the deleted width; a delete that
  * would cover a marker leaves it in place (such an edit fails closed on the
- * server). Redactions are never mutated.
+ * server). Redactions are never mutated. The result is sorted by start:
+ * a covering delete leaves covered markers in place while later markers
+ * shift left past them, and every consumer of this list requires the
+ * sorted-by-start marker invariant above.
  */
 export function projectRedactionsOverEdit(redactions = [], from, to, text, affinity = 'right') {
   if (redactions.length === 0) return redactions;
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from) return redactions;
   const insertion = from === to;
   const delta = (text ?? '').length - (to - from);
-  return redactions.map((redaction) => {
+  const projected = redactions.map((redaction) => {
     if (!redaction || !Number.isSafeInteger(redaction.start) || !Number.isSafeInteger(redaction.end)) return redaction;
     let start = redaction.start;
     let end = redaction.end;
@@ -162,6 +165,10 @@ export function projectRedactionsOverEdit(redactions = [], from, to, text, affin
     }
     return Object.freeze({ ...redaction, start, end });
   });
+  if (projected.every((marker) => marker && Number.isSafeInteger(marker.start))) {
+    projected.sort((a, b) => a.start - b.start);
+  }
+  return projected;
 }
 
 /**

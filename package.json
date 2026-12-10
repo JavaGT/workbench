@@ -57,6 +57,8 @@
 		"test": "pnpm emit:ts && node scripts/run-tests.mjs",
 		"test:bun": "bun test test/w8-bun-ws-streaming.test.mjs test/w7-bun-cutover-parity.test.mjs",
 		"test:tear": "tear test test/tear/note-commit.tear.ts --runs 200",
+		"test:tear:node": "tear test --host 'node test/tear/note-host-process.mjs' --runs 200",
+		"test:tear:jobs": "tear test test/tear/job-queue.tear.ts --runs 200",
 		"bench": "node bench/hot-path.mjs",
 		"bench:quick": "node bench/hot-path.mjs --sizes small --samples 3",
 		"bench:compile": "node bench/hot-path.mjs --benchmarks compile",

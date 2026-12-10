@@ -66,6 +66,7 @@ Post-commit → re-auth → wire → client Replay decision → fold.
 | --- | --- |
 | `query-scoped-read.mjs` | Authorized query pages over compiled grants (`scopeFilter` + keyset) with `_CommittedRevision` tokens and invalidation/refetch signals — not a second auth or write path (ADR-0009, #225) |
 | `query-family.mjs` | Registered query families over host + typed value catalog/elements; clients name a family and pass a validated field id (ADR-0009 phase 2) |
+| `entity/query-aggregate.mjs` | Grant-checked grouped reads with typed dimensions/measures, deterministic secondary sort, bounded totals and committed-revision provenance (ADR-0009 aggregate contract) |
 | `query-row-filter.mjs` | The JavaScript projection of a compiled contract's filter: same normalized tree, same three-valued rules, for rows a caller already holds (ADR-0009 §6) |
 | `live-delivery.mjs` | Framework WebSocket seam `createWebSocketLiveDelivery` → `{ count, close, createConsumer, wake }` (stateful delta/reducer envelopes) |
 | `live-delivery-public.mjs` | Transport-neutral committed seam `createOwnedLiveDelivery` (public `createLiveDelivery` via `./server`) — stateless recipient envelopes |

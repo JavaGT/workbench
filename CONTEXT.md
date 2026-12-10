@@ -100,6 +100,10 @@ _Avoid_: Row-level result patch; full snapshot replace
 A registered, author-declared read shape over a host Entity and optional typed dynamic-field catalog/elements. Clients name the family and pass validated field references; they do not send query programs or SQL.
 _Avoid_: Ad-hoc SQL; free-form client query; collection subscription
 
+**Aggregate query**:
+A bounded, grant-checked grouped read over one compiled Entity. Declared dimensions, typed measures and deterministic multi-key sort produce aggregate rows with committed-revision provenance; callers never submit SQL or a query program.
+_Avoid_: Ad-hoc analytics SQL; service-account read; unfiltered full-table aggregation
+
 **Kernel**:
 The framework's durable mutation-dispatch core: admit, handle, append to the committed log, project rows, and register engaged post-commit consumers.
 _Avoid_: Server, router, application container

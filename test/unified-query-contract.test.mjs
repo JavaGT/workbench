@@ -53,6 +53,14 @@ import {
   registerQueryFamilyInvalidation,
   queryFamilyChangedSince,
   DYNAMIC_VALUE_TYPES,
+  compileQueryAggregate,
+  executeQueryAggregate,
+  QUERY_AGGREGATE_OPERATIONS,
+  QUERY_AGGREGATE_MAX_DIMENSIONS,
+  QUERY_AGGREGATE_MAX_MEASURES,
+  QUERY_AGGREGATE_MAX_SORTS,
+  QUERY_AGGREGATE_MAX_LIMIT,
+  QUERY_AGGREGATE_MAX_OFFSET,
 } from '../build/index.mjs';
 import { generateDDL, generateFrameworkDDL } from '../build/internal.mjs';
 
@@ -198,6 +206,39 @@ function setupFamily(options = {}) {
   const registry = createQueryFamilyRegistry();
   registry.register(family);
   return { db, ...slice, family, registry };
+}
+
+function makeAnalyticsEntity() {
+  return entity('CodeApplication', {
+    codeId: text(),
+    speakerId: text(),
+    artefactId: text(),
+    unitId: text(),
+    turnId: text(),
+    modality: text(),
+    startMs: number(),
+    endMs: number(),
+    projectId: text(),
+    owner: ref('User', { role: 'owner', readonly: true }),
+    grant: ownerGrant,
+  });
+}
+
+function setupAnalytics(options = {}) {
+  const db = options.db ?? new DatabaseSync(':memory:');
+  const CodeApplication = makeAnalyticsEntity();
+  for (const sql of generateFrameworkDDL()) db.exec(sql);
+  for (const sql of generateDDL(CodeApplication)) db.exec(sql);
+  const insert = db.prepare(
+    'INSERT INTO CodeApplication (id, codeId, speakerId, artefactId, unitId, turnId, modality, startMs, endMs, projectId, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  insert.run('a1', 'codeA', 'speaker1', 'artefact1', 'unit1', 'turn1', 'text', 0, 10, 'p1', 'alice');
+  insert.run('a2', 'codeB', 'speaker1', 'artefact1', 'unit1', 'turn1', 'text', 0, 10, 'p1', 'alice');
+  insert.run('a3', 'codeA', 'speaker2', 'artefact1', 'unit1', 'turn2', 'text', 10, 20, 'p1', 'alice');
+  insert.run('a4', 'codeC', 'speaker2', 'artefact2', 'unit2', 'turn3', 'image', 5, 15, 'p1', 'alice');
+  insert.run('a5', 'codeB', 'speaker2', 'artefact2', 'unit2', 'turn3', 'image', 10, 20, 'p1', 'alice');
+  insert.run('a6', 'codeA', 'speaker9', 'artefact9', 'unit9', 'turn9', 'text', 0, 10, 'p2', 'bob');
+  return { db, CodeApplication };
 }
 
 test('public query contract symbols are exported directly from build/index.mjs', () => {
@@ -794,6 +835,395 @@ test('dynamic property sort orders with element authz, deterministic id ASC tie-
       pageSize: 200,
     });
     assert.equal(wide.rows.length, 4);
+  } finally {
+    db.close();
+  }
+});
+
+test('B21 aggregate matrices enforce grants and support deterministic secondary sort', () => {
+  const { db, CodeApplication } = setupAnalytics();
+  try {
+    assert.deepEqual(QUERY_AGGREGATE_OPERATIONS, ['count', 'countDistinct', 'sum', 'avg', 'min', 'max']);
+    assert.equal(QUERY_AGGREGATE_MAX_DIMENSIONS, 4);
+    assert.equal(QUERY_AGGREGATE_MAX_MEASURES, 8);
+    assert.equal(QUERY_AGGREGATE_MAX_SORTS, 4);
+    assert.equal(QUERY_AGGREGATE_MAX_LIMIT, 500);
+    assert.equal(QUERY_AGGREGATE_MAX_OFFSET, 100_000);
+    const compiled = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: ['codeId', 'speakerId'],
+      measures: [{ op: 'count', alias: 'n' }],
+      sort: [
+        { key: 'n', direction: 'desc' },
+        { key: 'codeId', direction: 'asc' },
+      ],
+      limit: 10,
+      includeTotal: true,
+    }, CodeApplication);
+    assert.ok(compiled.dependencyFields.includes('owner'));
+    const result = executeQueryAggregate(db, CodeApplication, alice, compiled);
+    assert.deepEqual(result.rows, [
+      { codeId: 'codeA', speakerId: 'speaker1', n: 1 },
+      { codeId: 'codeA', speakerId: 'speaker2', n: 1 },
+      { codeId: 'codeB', speakerId: 'speaker1', n: 1 },
+      { codeId: 'codeB', speakerId: 'speaker2', n: 1 },
+      { codeId: 'codeC', speakerId: 'speaker2', n: 1 },
+    ]);
+    assert.equal(result.totalGroups, 5);
+    assert.equal(result.hasMore, false);
+    assert.equal(result.revision, readCommittedRevision(db));
+    assert.deepEqual(executeQueryAggregate(db, CodeApplication, bob, compiled).rows, [
+      { codeId: 'codeA', speakerId: 'speaker9', n: 1 },
+    ]);
+    assert.deepEqual(executeQueryAggregate(db, CodeApplication, charlie, compiled).rows, []);
+
+    const paged = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: ['codeId', 'speakerId'],
+      measures: [{ op: 'count', alias: 'n' }],
+      sort: [
+        { key: 'n', direction: 'desc' },
+        { key: 'codeId', direction: 'asc' },
+      ],
+      limit: 2,
+      offset: 1,
+      includeTotal: true,
+    }, CodeApplication);
+    const page = executeQueryAggregate(db, CodeApplication, alice, paged);
+    assert.deepEqual(page.rows, [
+      { codeId: 'codeA', speakerId: 'speaker2', n: 1 },
+      { codeId: 'codeB', speakerId: 'speaker1', n: 1 },
+    ]);
+    assert.equal(page.totalGroups, 5);
+    assert.equal(page.hasMore, true);
+
+    const totals = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: [],
+      measures: [{ op: 'count', alias: 'n' }],
+      limit: 10,
+      includeTotal: true,
+    }, CodeApplication);
+    const totalResult = executeQueryAggregate(db, CodeApplication, alice, totals);
+    assert.deepEqual(totalResult.rows, [{ n: 5 }]);
+    assert.equal(totalResult.totalGroups, 1);
+    assert.equal(totalResult.hasMore, false);
+    assert.deepEqual(executeQueryAggregate(db, CodeApplication, charlie, totals).rows, [{ n: 0 }]);
+  } finally {
+    db.close();
+  }
+});
+
+test('B21 distinct counts and grouped rows cover coverage and co-occurrence analytics', () => {
+  const { db, CodeApplication } = setupAnalytics();
+  try {
+    const coverage = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: ['artefactId'],
+      measures: [
+        { op: 'countDistinct', alias: 'turns', field: 'turnId' },
+        { op: 'count', alias: 'n' },
+      ],
+      sort: [
+        { key: 'turns', direction: 'desc' },
+        { key: 'artefactId', direction: 'asc' },
+      ],
+      limit: 10,
+    }, CodeApplication);
+    assert.deepEqual(executeQueryAggregate(db, CodeApplication, alice, coverage).rows, [
+      { artefactId: 'artefact1', turns: 2, n: 3 },
+      { artefactId: 'artefact2', turns: 1, n: 2 },
+    ]);
+
+    const grouped = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: ['unitId', 'codeId'],
+      measures: [{ op: 'count', alias: 'n' }],
+      sort: [
+        { key: 'unitId', direction: 'asc' },
+        { key: 'codeId', direction: 'asc' },
+      ],
+      limit: 10,
+    }, CodeApplication);
+    const rows = executeQueryAggregate(db, CodeApplication, alice, grouped).rows;
+    assert.deepEqual(rows, [
+      { unitId: 'unit1', codeId: 'codeA', n: 2 },
+      { unitId: 'unit1', codeId: 'codeB', n: 1 },
+      { unitId: 'unit2', codeId: 'codeB', n: 1 },
+      { unitId: 'unit2', codeId: 'codeC', n: 1 },
+    ]);
+    const codesByUnit = new Map();
+    for (const row of rows) {
+      const codes = codesByUnit.get(row.unitId) ?? [];
+      codes.push(row.codeId);
+      codesByUnit.set(row.unitId, codes);
+    }
+    const pairs = new Set();
+    for (const codes of codesByUnit.values()) {
+      const sorted = [...codes].sort();
+      for (let left = 0; left < sorted.length; left += 1) {
+        for (let right = left + 1; right < sorted.length; right += 1) pairs.add(`${sorted[left]}|${sorted[right]}`);
+      }
+    }
+    assert.deepEqual([...pairs].sort(), ['codeA|codeB', 'codeB|codeC']);
+  } finally {
+    db.close();
+  }
+});
+
+test('B21 media aggregates compose with authorized range reads for overlap analysis', () => {
+  const { db, CodeApplication } = setupAnalytics();
+  try {
+    const media = compileQueryAggregate({
+      entity: 'CodeApplication',
+      filters: [{ field: 'modality', op: 'eq', value: 'image' }],
+      groupBy: ['unitId'],
+      measures: [
+        { op: 'min', alias: 'start', field: 'startMs' },
+        { op: 'max', alias: 'end', field: 'endMs' },
+        { op: 'count', alias: 'n' },
+        { op: 'sum', alias: 'totalMs', field: 'startMs' },
+        { op: 'avg', alias: 'avgMs', field: 'startMs' },
+      ],
+      sort: [{ key: 'unitId', direction: 'asc' }],
+      limit: 10,
+      includeTotal: true,
+    }, CodeApplication);
+    assert.deepEqual(executeQueryAggregate(db, CodeApplication, alice, media).rows, [
+      { unitId: 'unit2', start: 5, end: 20, n: 2, totalMs: 15, avgMs: 7.5 },
+    ]);
+
+    const ranges = compileQueryContract({
+      entity: 'CodeApplication',
+      filters: [{ field: 'modality', op: 'eq', value: 'image' }],
+      sort: { field: 'startMs', direction: 'asc' },
+      pageSize: 10,
+    }, CodeApplication);
+    const rows = executeQueryPage(db, CodeApplication, alice, ranges).rows;
+    assert.deepEqual(rows.map((row) => row.id), ['a4', 'a5']);
+    assert.ok(rows[0].startMs < rows[1].endMs && rows[1].startMs < rows[0].endMs);
+    assert.deepEqual(executeQueryPage(db, CodeApplication, bob, ranges).rows, []);
+  } finally {
+    db.close();
+  }
+});
+
+test('B21 aggregate rows, total groups and revision share one SQLite snapshot', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb-aggregate-wal-'));
+  const file = join(dir, 'wal.sqlite');
+  let writerDb;
+  let readerDb;
+  try {
+    writerDb = new DatabaseSync(file);
+    writerDb.exec('PRAGMA journal_mode = WAL');
+    const { CodeApplication } = setupAnalytics({ db: writerDb });
+    readerDb = new DatabaseSync(file);
+    readerDb.exec('PRAGMA busy_timeout = 5000');
+    const compiled = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: ['codeId', 'speakerId'],
+      measures: [{ op: 'count', alias: 'n' }],
+      sort: [{ key: 'codeId', direction: 'asc' }],
+      limit: 10,
+      includeTotal: true,
+    }, CodeApplication);
+
+    const originalPrepare = readerDb.prepare.bind(readerDb);
+    let wrote = false;
+    readerDb.prepare = (sql) => {
+      const statement = originalPrepare(sql);
+      if (!wrote && sql.includes('COUNT(*) AS n FROM (')) {
+        wrote = true;
+        writerDb.exec('BEGIN IMMEDIATE');
+        writerDb.prepare(
+          'INSERT INTO CodeApplication (id, codeId, speakerId, artefactId, unitId, turnId, modality, startMs, endMs, projectId, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ).run('a7', 'codeD', 'speaker3', 'artefact3', 'unit3', 'turn4', 'text', 0, 10, 'p1', 'alice');
+        writerDb.prepare("UPDATE _CommittedRevision SET revision = revision + 1 WHERE name = 'actions'").run();
+        writerDb.exec('COMMIT');
+      }
+      return statement;
+    };
+
+    const initialRevision = readCommittedRevision(writerDb);
+    const snapshot = executeQueryAggregate(readerDb, CodeApplication, alice, compiled);
+    assert.ok(wrote);
+    assert.equal(snapshot.revision, initialRevision);
+    assert.equal(snapshot.totalGroups, 5);
+    assert.ok(snapshot.rows.every((row) => row.codeId !== 'codeD'));
+
+    readerDb.prepare = originalPrepare;
+    const after = executeQueryAggregate(readerDb, CodeApplication, alice, compiled);
+    assert.equal(after.revision, initialRevision + 1);
+    assert.equal(after.totalGroups, 6);
+    assert.ok(after.rows.some((row) => row.codeId === 'codeD'));
+  } finally {
+    readerDb?.close();
+    writerDb?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('B21 quoted and camelCase aliases preserve measure sort meaning', () => {
+  const { db, CodeApplication } = setupAnalytics();
+  try {
+    const compiled = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: ['codeId'],
+      measures: [{ op: 'count', alias: 'order' }],
+      sort: [{ key: 'order', direction: 'asc' }],
+      limit: 10,
+    }, CodeApplication);
+    assert.deepEqual(executeQueryAggregate(db, CodeApplication, alice, compiled).rows, [
+      { codeId: 'codeC', order: 1 },
+      { codeId: 'codeA', order: 2 },
+      { codeId: 'codeB', order: 2 },
+    ]);
+
+    const camelCase = compileQueryAggregate({
+      entity: 'CodeApplication',
+      groupBy: ['codeId'],
+      measures: [{ op: 'count', alias: 'totalMs' }],
+      sort: [{ key: 'totalMs', direction: 'desc' }],
+      limit: 10,
+    }, CodeApplication);
+    assert.deepEqual(executeQueryAggregate(db, CodeApplication, alice, camelCase).rows, [
+      { codeId: 'codeA', totalMs: 2 },
+      { codeId: 'codeB', totalMs: 2 },
+      { codeId: 'codeC', totalMs: 1 },
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test('B21 aggregate contracts fail closed on unsafe fields, measures, aliases and sorts', () => {
+  const { CodeApplication } = setupAnalytics();
+  const base = {
+    entity: 'CodeApplication',
+    groupBy: ['codeId'],
+    measures: [{ op: 'count', alias: 'n' }],
+    sort: [{ key: 'n', direction: 'desc' }],
+    limit: 10,
+  };
+  assert.throws(() => compileQueryAggregate({ ...base, rawSql: '1=1' }, CodeApplication), /unknown property/);
+  assert.throws(() => compileQueryAggregate({ ...base, groupBy: ['missing'] }, CodeApplication), /not a declared scalar field/);
+  assert.throws(() => compileQueryAggregate({ ...base, measures: [{ op: 'count', alias: 'n', field: 'codeId' }] }, CodeApplication), /count does not accept a field/);
+  assert.throws(() => compileQueryAggregate({ ...base, measures: [{ op: 'sum', alias: 'n', field: 'codeId' }] }, CodeApplication), /requires a number/);
+  assert.throws(() => compileQueryAggregate({ ...base, measures: [{ op: 'count', alias: 'codeId' }] }, CodeApplication), /collides with a group field/);
+  assert.throws(() => compileQueryAggregate({ ...base, measures: [{ op: 'count', alias: 'CODEID' }] }, CodeApplication), /collides with a group field/);
+  assert.throws(() => compileQueryAggregate({ ...base, measures: [{ op: 'count', alias: 'n' }, { op: 'count', alias: 'N' }] }, CodeApplication), /duplicate measure alias/);
+  assert.throws(() => compileQueryAggregate({ ...base, sort: [{ key: 'missing', direction: 'asc' }] }, CodeApplication), /unknown group field or measure alias/);
+  assert.throws(() => compileQueryAggregate({ ...base, sort: [{ key: 'n', direction: 'asc' }, { key: 'N', direction: 'desc' }] }, CodeApplication), /duplicate sort key/);
+  assert.throws(() => compileQueryAggregate({ ...base, groupBy: Array(5).fill('codeId') }, CodeApplication), /at most 4/);
+  assert.throws(() => compileQueryAggregate({ ...base, limit: 501 }, CodeApplication), /1 through 500/);
+});
+
+test('B5 corpus: saved-list and Insights boolean forms execute as typed authorized pages', () => {
+  const { db, StudyItem } = setupStudyItems();
+  try {
+    const savedList = compileQueryContract({
+      entity: 'StudyItem',
+      filters: [
+        { field: 'projectId', op: 'eq', value: 'p1' },
+        { field: 'status', op: 'in', value: ['open', 'review'] },
+        { field: 'archived', op: 'eq', value: false },
+      ],
+      sort: { field: 'createdAt', direction: 'desc' },
+      pageSize: 1,
+    }, StudyItem);
+    const first = executeQueryPage(db, StudyItem, alice, savedList, {
+      includeCount: true,
+      includeTotal: true,
+    });
+    assert.deepEqual(first.rows.map((row) => row.id), ['s2']);
+    assert.equal(first.filteredTotal, 2);
+    assert.equal(first.total, 5, 'the unfiltered total remains grant-scoped');
+    const second = executeQueryPage(db, StudyItem, alice, savedList, { cursor: first.nextCursor });
+    assert.deepEqual(second.rows.map((row) => row.id), ['s1']);
+    assert.equal(second.nextCursor, null);
+
+    const insightsBoolean = compileQueryContract({
+      entity: 'StudyItem',
+      where: {
+        kind: 'and',
+        children: [
+          {
+            kind: 'or',
+            children: [
+              { kind: 'term', field: 'status', op: 'eq', value: 'open' },
+              { kind: 'term', field: 'priority', op: 'gte', value: 4 },
+            ],
+          },
+          { kind: 'not', child: { kind: 'term', field: 'title', op: 'contains', value: 'Interview' } },
+        ],
+      },
+      sort: { field: 'priority', direction: 'asc' },
+      pageSize: 10,
+    }, StudyItem);
+    const insights = executeQueryPage(db, StudyItem, alice, insightsBoolean, { includeCount: true });
+    assert.deepEqual(insights.rows.map((row) => row.id), ['s5']);
+    assert.equal(insights.filteredTotal, 1);
+    assert.deepEqual(executeQueryPage(db, StudyItem, bob, insightsBoolean).rows.map((row) => row.id), ['s6']);
+  } finally {
+    db.close();
+  }
+});
+
+test('B5 corpus: DataTable families combine host and dynamic predicates with dynamic sort', () => {
+  const { db, registry } = setupFamily();
+  try {
+    const page = registry.execute('studyArtefacts', db, alice, {
+      filters: [{ field: 'status', op: 'in', value: ['active', 'draft'] }],
+      dynamicFilters: [
+        { fieldId: 'f-region', op: 'contains', value: 'north' },
+        { fieldId: 'f-score', op: 'gte', value: 10 },
+      ],
+      sortByDynamicField: { fieldId: 'f-score', direction: 'desc' },
+      pageSize: 10,
+      includeCount: true,
+      includeTotal: true,
+    });
+    assert.deepEqual(page.rows.map((row) => row.id), ['a1', 'a3']);
+    assert.equal(page.filteredTotal, 2);
+    assert.equal(page.total, 4);
+  } finally {
+    db.close();
+  }
+});
+
+test('B5 row-page boundary: grouped analytics use the B21 aggregate contract', () => {
+  const StudyItem = makeRecordEntity();
+  const base = {
+    entity: 'StudyItem',
+    sort: { field: 'id', direction: 'asc' },
+    pageSize: 10,
+  };
+  for (const key of ['groupBy', 'facets', 'aggregate']) {
+    assert.throws(
+      () => compileQueryContract({ ...base, [key]: ['status'] }, StudyItem),
+      (error) => error instanceof QueryScopedReadError && /unknown property/.test(error.message),
+      `${key} must not be mistaken for a supported row-page feature`,
+    );
+  }
+  assert.throws(
+    () => compileQueryContract({
+      ...base,
+      secondarySort: { field: 'priority', direction: 'desc' },
+    }, StudyItem),
+    (error) => error instanceof QueryScopedReadError && /unknown property/.test(error.message),
+    'secondary sort belongs to the B21 grouped/aggregate contract, not this row page',
+  );
+
+  const { db, registry } = setupFamily();
+  try {
+    assert.throws(
+      () => registry.execute('studyArtefacts', db, alice, {
+        groupBy: ['status'],
+        sort: { field: 'id', direction: 'asc' },
+        pageSize: 10,
+      }),
+      /unknown property/,
+    );
   } finally {
     db.close();
   }

@@ -9,6 +9,17 @@ when constructing the app (`workbench({ … })`, `.auth()`, jobs, blobs).
 - Module map: **[architecture-map.md](architecture-map.md)**  
 - Server-only helpers: `import … from 'workbench/server'`
 
+Package entrypoints (`package.json` `exports`):
+
+| Entrypoint | Runtime file |
+| --- | --- |
+| `.` (`workbench`) | `build/index.mjs` |
+| `./client` (`workbench/client`) | `public/workbench-client.mjs` |
+| `./server` (`workbench/server`) | `build/server.mjs` |
+| `./annotated-text` (`workbench/annotated-text`) | `build/annotated-text-public.mjs` |
+| `./annotated-text-coords` (`workbench/annotated-text-coords`) | `public/workbench-annotated-text-coords.mjs` |
+| `./annotated-text-authoring` (`workbench/annotated-text-authoring`) | `build/annotated-text-authoring-public.mjs` |
+
 Status: **implemented** (green `node --test` suite). Prefer this guide and running
 samples over historical roadmap wording in older SPEC sections.
 
@@ -138,6 +149,15 @@ r.post('/login', allowAnonymous(), async (req, res) => { /* … */ });
 
 HTTP utilities for custom servers or static directories (also used by the framework).
 
+### Fetch/Bun serving, failure outcomes, and schema report
+
+| API | Purpose |
+| --- | --- |
+| `createFetchHandler`, `createBunServerHandlers`, `createBunWebSocketAdapter` | Standard `Request → Promise<Response>` handler and its Bun server/WebSocket adapters — the same HTTP/auth spine, not a second one |
+| `FAILURE_CATEGORIES`, `failure`, `failureOutcome`, `forbidden`, `isWorkbenchFailure`, `sanitizeUnexpectedFailure` | Closed failure-category vocabulary; build/recognize a failure outcome, a deliberate 403 denial, and sanitize an unexpected error into one |
+| `statusForFailure` | Map a failure to its HTTP status (400/403/404/406/409/500) |
+| `createSchemaReport` (`SchemaReport`, `SchemaReportObject`, `SchemaLifecyclePhase`) | Stable machine-readable account of the settled schema (identifiers/lifecycle only; never reads rows) |
+
 ---
 
 ## 2. Declaring data — `entity` and fields
@@ -170,6 +190,10 @@ durable history on a live entity is a compile-time error. `derived` and
 `operational` are resource categories (producer + staleness contract), not
 entity tiers. `tierOf(entity)` resolves an entity/resource to its tier;
 `normalizeTierDeclaration()` validates and resolves a tier declaration.
+The tier vocabulary also exports `isDataTier`, `isEntityTier`, `DATA_TIERS`,
+`ENTITY_TIERS`, and `TIER_DESCRIPTIONS`, with types `DataTier`, `EntityTier`,
+`HistoryMode`, `HistoryVerb`, `HistoryVerbMode`, `ResolvedTier`, and
+`TierDeclaration`.
 
 ### Field constructors (`workbench` exports)
 
@@ -208,6 +232,15 @@ than the `text` scalar above, compiled onto the same entity/commit machinery:
 | `parseRegionEditDescriptor`, `isRegionEditDescriptor`, `annotatedTextOperation` | Region-edit descriptors and the operation built from them |
 | `exportAnnotatedText(...)`, `readAnnotatedTextForRecipient(...)` | Snapshot export and per-recipient (redacted where required) read |
 
+The same family is also published through three package subpaths (see the
+entrypoint table at the top):
+
+| Entrypoint | Purpose |
+| --- | --- |
+| `workbench/annotated-text` | Alias over the `annotatedText` family above — the same declaration authority, no separate registry (`build/annotated-text-public.mjs`) |
+| `workbench/annotated-text-coords` | Coordinate grammar for recipient documents: wire↔display redaction mapping and scalar-bounded edit intervals (`public/workbench-annotated-text-coords.mjs`) |
+| `workbench/annotated-text-authoring` | Server authoring entry: stream/lease/position-frame minting and the blockless continuous-family primitives (`build/annotated-text-authoring-public.mjs`) |
+
 Author edits through the `annotatedText*Action` builders; they return the same
 declared-action shape (`{ type, payload }`) as registered actions in §1, so
 authorization, sequencing, and delivery follow the one Commit loop.
@@ -228,6 +261,7 @@ the write coordinator”:
 | `atomicOperation`, `ATOMIC_OPERATION_KINDS` | Operation kind vocabulary (`setAdd`, `setRemove`, `increment`, `claim`, `acknowledge`, `toggleTo`) |
 | `setAdd(field, value)`, `setRemove(field, value)`, `increment(field, by?)`, `claim(field, value)`, `acknowledge(field)`, `toggleTo(field, value)` | Builders for each kind |
 | `executeAtomicOperation(...)`, `executeAtomicOperations(...)`, `isAtomicOperation(...)` | Apply one operation / a batch atomically; recognize an operation value |
+| `AtomicOperation`, `AtomicExecution`, `AtomicOperationContext`, `AtomicOperationHandler`, `AtomicOperationRegistration` | Operation, execution-result, and handler-registration types |
 
 ---
 
@@ -243,6 +277,10 @@ import { grant, deny, read, write, subscribe, admin } from 'workbench';
   return deny('not authorized');
 });
 ```
+
+The `operations` namespace exports the stable operation-category tokens
+(read/subscribe/create/update/delete/execute/search/blob-read/administrative)
+every verb and action normalizes onto — compare by identity, never by string.
 
 ### Row scope — `scope`, `everyone`, `never`, `anyOf`, `inherit`
 
@@ -271,6 +309,9 @@ Two default-on layers on every entity request:
 | --- | --- |
 | `principal({ type, id, attributes? })` | Build a principal |
 | `anonymous` | Unauthenticated principal |
+| `statusOf(principal)` | Read the principal's real status (for audit readers — never an admission input) |
+| `collapseForAdmission(principal)` | Two-valued admission collapse: any non-`active` principal becomes `anonymous` before row/field gates (no status oracle) |
+| `UnknownPrincipalStatusError` | Thrown for a principal status outside the closed status vocabulary |
 
 Closed kinds include `user`, `anonymous`, `system`, `link`, `apiKey` (and effect-
 tagged system principals for in-txn effects).
@@ -299,6 +340,20 @@ same grant engine, for apps that hand a scoped read model to an external reader:
 | `principalSnapshot(name, { principalType, output })` | Declare the projection (sources, joins, filters, output shape) |
 | `projectionSource(schema, table)`, `projectionSourcePhysical(table, columns)` | Schema / physical source handles the declaration reads from |
 | `principalSnapshotScope({ declaration, principal })` | Scope key (`PrincipalSnapshot:<declaration>/<type>/<id>`) binding a snapshot read to one principal |
+| `PrincipalSnapshotAuthorize`, `PrincipalSnapshotAccessTrigger`, `PrincipalSnapshotAccessInput` | Authorization/access-trigger input types for snapshot delivery |
+
+### Authorization adapter and authorized rows
+
+| API | Purpose |
+| --- | --- |
+| `createAuthorizationAdapter(...)` (`AuthorizationAdapter`, `AdmissionDecision`, `AdmissionReasonCode`, `ResourceCategory`) | The one injectable principal → admission seam (REST, route gate, live delivery); a throwing policy fails closed, never a 500 |
+| `authorizedRows(resolve)` | Declare the rows a registered action touches: the resolver selects, Workbench's row-grant engine admits — one denied requirement denies the whole action |
+
+### Relational recipient snapshots
+
+| API | Purpose |
+| --- | --- |
+| `snapshot`, `object`, `one`, `keyed`, `select`, `include`, `orderBy`, `count`, `related`, `user`, `tombstones` | Declared relational snapshot grammar: entities and field handles only — callers cannot smuggle SQL, tables, or callbacks into delivery |
 
 ### Membership sugar
 
@@ -327,7 +382,14 @@ Shipped from `workbench` (not redeclared by apps):
 
 ### Invitation helpers
 
-`createInvitation`, `acceptInvitation`, `rejectInvitation`, `listInvitationsForUser`
+`createInvitationApi({ Invitation, db? })` — build the invitation helpers
+(create/accept/reject/list for a user) bound to the app's `Invitation` entity.
+
+### Rate limiting
+
+| API | Purpose |
+| --- | --- |
+| `createKeyedRateLimiter({ windowMs, max, now? })` (`KeyedRateLimiter`, `KeyedRateLimitOptions`, `KeyedRateLimitResult`) | Per-key fixed-window limiter: one bucket per string key, bounded; `check(key)` reports allowed/retry-after |
 
 ### Auth product routes
 
@@ -358,6 +420,8 @@ denialAuditor.auditDenial({ principal, operation, resourceCategory, reasonCode }
 | `createAuditor({ sink?, sinks?, retentionConfig, now?, id? })` | Build the emitters; `auditSecurity` / `auditDiagnostic` return the frozen event |
 | `createDenialAuditor({ auditor, windowMs?, now?, limiter? })` | Rate-limited denial emitter: one representative `security` event per (actor, reasonCode) window, the rest suppressed |
 | `noopAuditSink`, `isOpaqueId`, `sanitizeOpaqueId` | Default no-op sink; opaque-id validation / canonicalization |
+| `OpaqueId`, `Auditor`, `AuditorOptions`, `AuditActor`, `AuditClassification`, `AuditEvent`, `AuditInput`, `AuditOutcome`, `AuditRetention`, `AuditSink`, `AuditMembershipDetail`, `AuditEventDetail`, `RetentionConfig` | Audit event/input/outcome/retention type vocabulary (the two retention classes ride `AuditClassification` / `AuditRetention`) |
+| `DenialAuditor`, `DenialAuditorOptions`, `DenialInput` | Denial-emitter types paired with `createDenialAuditor` above |
 
 Two retention classes: `security` (administrative/security decisions, retained)
 and `diagnostic` (operational, rotatable). Actor/resource/operation ids are
@@ -468,7 +532,34 @@ surface at all:
 | `ReadMirrorError` | Refusal for any write / DDL / mutating-PRAGMA statement (`.code`, `.kind` name the class) |
 
 Even a consumer that bypasses the rejector and opens the connection string
-directly stays read-only at the engine.
+directly stays read-only at the engine. Its types are `ReadMirrorHandle` and
+`ReadMirrorStatementKind`.
+
+### Durable history, erasure, post-commit, and operational consumers
+
+| API | Purpose |
+| --- | --- |
+| `durableHistory({ authorize, actions? })` | Declare undo/redo history: an authorize function plus, per action type, explicit `inverse`/`redo` functions |
+| `erasureDirective(...)`, `erasureDirectivePreparation(...)` | Closed, inert package-erasure declaration / its census preparation (identities and digests only) |
+| `postCommitEffect({ file, operation, key?, verification, payload? })` | Transactionally declared post-commit work: the descriptor joins the mutation transaction, external I/O never does |
+| `defineOperationalEvent(spec)`, `operationalConsumer(consumer)` | Define/validate an operational (post-commit projection) consumer event and consumer |
+| `logRetentionReport(db, retentionDays, nowMs?)` (`LogRetentionReport`) | Report what log retention would prune (rows/bytes over `_Log`, receipts, private facts) without pruning |
+
+### Query-scoped reads and query families
+
+A typed, authorized page over one compiled entity — allowlisted operators,
+composable filter trees, single-key sort, keyset/bounded-offset pagination,
+one atomic read snapshot with a revision token. Invalidation is a
+"changed since R" signal; the client refetches. No second write path, auth
+engine, or row-patch fold.
+
+| API | Purpose |
+| --- | --- |
+| `compileQueryContract`, `executeQueryPage`, `acceptQueryPage`, `overlayOptimisticQueryPage`, `readCommittedRevision`, `createQueryInvalidationHub`, `createQueryInvalidationConsumer`, `queryAuthorizationFields`, `withReadSnapshot`, `QueryScopedReadError`, `QueryContentionError` | Compile/execute/accept a query page (plus optimistic overlay), read the committed revision, invalidation hub/consumer, and authorization-field derivation |
+| `QUERY_OPERATORS`, `OPERATORS_BY_FIELD_TYPE`, `QUERY_PAGE_SIZE_MIN`, `QUERY_PAGE_SIZE_MAX`, `QUERY_PAGE_SIZE_CEILING`, `QUERY_OFFSET_MAX`, `QUERY_EXPRESSION_MAX_DEPTH`, `QUERY_EXPRESSION_MAX_LEAVES`, `QUERY_REGISTRATION_MAX` | Operator vocabulary and fail-closed bound constants |
+| `QueryOperator`, `QueryFieldType`, `QueryDb`, `QuerySnapshotDb`, `QueryEntity`, `QueryFilter`, `QueryFilterTermNode`, `QueryFilterAndNode`, `QueryFilterOrNode`, `QueryFilterNotNode`, `QueryFilterExpression`, `QuerySort`, `QueryContract`, `CompileQueryContractOptions`, `QueryCursor`, `CompiledQuery`, `ExecuteQueryPageOptions`, `QueryPage`, `QueryPageDecision`, `QueryInvalidationKind`, `QueryInvalidationSignal`, `QueryDependency`, `PendingQueryWrite`, `OptimisticQueryPage`, `QueryInvalidationHub` | Scoped-read contract/filter/page/invalidation types |
+| `compileQueryFamily`, `executeQueryFamily`, `createQueryFamilyRegistry`, `queryFamilyDependencies`, `registerQueryFamilyInvalidation`, `queryFamilyChangedSince`, `DYNAMIC_VALUE_TYPES` | Registered query families: a host entity plus a typed value catalog; clients name a family and pass host/dynamic predicates — never a query program or SQL |
+| `DynamicValueType`, `QueryFamilyDeclaration`, `CompiledQueryFamily`, `QueryDynamicFilter`, `QueryDynamicSort`, `QueryFamilySort`, `QueryFamilyDynamicTermNode`, `QueryFamilyAndNode`, `QueryFamilyOrNode`, `QueryFamilyNotNode`, `QueryFamilyFilterExpression`, `QueryFamilyRequest`, `ExecuteQueryFamilyOptions`, `QueryFamilyRegistry` | Query-family declaration/request/registry types |
 
 ### Search plugins (`workbench/server`)
 

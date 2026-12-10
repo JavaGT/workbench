@@ -4,6 +4,11 @@
 # the freshness test can only see working-tree drift; this guard closes the
 # gap where stale build/ gets committed and shipped to consumers.
 #
+# The generated public/ leaves (emit-ts publicTargets + browser vendor
+# bundles) are held to the same standard: a stale generated leaf ships
+# broken browser code even when build/ is fresh. Keep this list in sync
+# with scripts/emit-ts.mjs (publicTargets / browserVendorTargets).
+#
 # Install once per clone: `pnpm setup:hooks` (sets git config core.hooksPath).
 # Bypass with `git push --no-verify` only when you know build/ is current.
 
@@ -12,16 +17,21 @@ set -e
 echo "pre-push: regenerating build/ via emit:ts..."
 pnpm emit:ts
 
-dirty="$(git status --porcelain -- build/)"
+dirty="$(git status --porcelain -- build/ \
+  public/workbench-annotated-text-continuous.mjs \
+  public/workbench-annotated-text-lost-anchor.mjs \
+  public/workbench-client-vendor-idb.mjs \
+  public/workbench-client-vendor-msgpackr.mjs \
+  public/workbench-client-vendor-xstate.mjs)"
 if [ -n "$dirty" ]; then
 	echo "" >&2
-	echo "pre-push: REFUSED — committed build/ is stale or incomplete." >&2
+	echo "pre-push: REFUSED — committed build/ or generated public/ leaves are stale or incomplete." >&2
 	echo "" >&2
 	echo "emissions not present in the index/HEAD:" >&2
 	echo "$dirty" | sed 's/^/  /' >&2
 	echo "" >&2
-	echo "Fix: commit the regenerated build/ files above, then push again." >&2
+	echo "Fix: commit the regenerated files above, then push again." >&2
 	exit 1
 fi
 
-echo "pre-push: build/ is fresh."
+echo "pre-push: build/ and generated public/ leaves are fresh."

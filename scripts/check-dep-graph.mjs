@@ -1,7 +1,8 @@
 // Deterministic dependency-direction guardrails.
 //
 // Four independent rules, all structural (no heuristic naming):
-//   1. browser modules (public/**/*.mjs) never import a `node:*` specifier;
+//   1. browser modules (public/**/*.mjs) never import a Node builtin —
+//      neither the `node:`-prefixed nor the bare specifier;
 //   2. the strategy barrel never imports the annotated-text field kind (SPI
 //      inversions turn the registry into a hidden dependency on its consumer);
 //   3. raw transaction SQL (BEGIN/COMMIT/ROLLBACK) only lives in the two files
@@ -14,6 +15,7 @@
 // the stale entries are reported so they can be deleted deliberately.
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { builtinModules } from 'node:module';
 import { dirname, join, normalize, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -175,8 +177,19 @@ export function findImportSpecifiers(source) {
   return out;
 }
 
+// Bare builtin specifiers ('fs', 'path', 'fs/promises') are Node-only too:
+// in a browser module they either fail to resolve or, under a bundler,
+// silently pull a Node shim into the zero-import client surface. Compare on
+// the top-level builtin name after stripping any 'node:' prefix.
+const NODE_BUILTIN_NAMES = new Set(
+  builtinModules.map((name) => name.replace(/^node:/, '').split('/')[0]),
+);
+
 export function findNodeSpecifierImports(source) {
-  return findImportSpecifiers(source).filter((im) => im.specifier.startsWith('node:'));
+  return findImportSpecifiers(source).filter((im) => {
+    const bare = im.specifier.replace(/^node:/, '');
+    return NODE_BUILTIN_NAMES.has(bare.split('/')[0]);
+  });
 }
 
 export function findStrategyFieldKindImports(source) {
@@ -186,15 +199,20 @@ export function findStrategyFieldKindImports(source) {
 // Only a leading transaction statement counts as raw transaction control:
 // `ROLLBACK TO <savepoint>` and `CREATE TRIGGER ... BEGIN ... END` do not start
 // with BEGIN/COMMIT/ROLLBACK and are therefore ignored by construction.
+// The receiver is deliberately not matched by name: `db.exec` was the only
+// spelling caught when this required the literal identifier `db`, so
+// `handle.exec('BEGIN')`, `this.#raw.exec(...)` or `getDb().exec(...)` all
+// slipped the single-transaction-owner rule. Any `.exec(` whose first
+// argument is a BEGIN/COMMIT/ROLLBACK literal counts, on any receiver.
 export function findRawTransactionSql(source) {
   const tokens = tokenize(source);
   const lineOf = lineNumbers(source);
   const out = [];
-  for (let i = 0; i + 4 < tokens.length; i += 1) {
-    if (tokens[i].type !== 'ident' || tokens[i].value !== 'db') continue;
-    if (tokens[i + 1].value !== '.' || tokens[i + 2].value !== 'exec') continue;
-    if (tokens[i + 3].value !== '(') continue;
-    const arg = tokens[i + 4];
+  for (let i = 0; i + 3 < tokens.length; i += 1) {
+    if (tokens[i].type !== 'punct' || tokens[i].value !== '.') continue;
+    if (tokens[i + 1].type !== 'ident' || tokens[i + 1].value !== 'exec') continue;
+    if (tokens[i + 2].value !== '(') continue;
+    const arg = tokens[i + 3];
     if (arg.type !== 'string' && arg.type !== 'template') continue;
     const sql = arg.value.trim();
     if (!/^(BEGIN|COMMIT|ROLLBACK)\b/i.test(sql)) continue;

@@ -25,6 +25,7 @@ import {
   frameworkObjects,
   type FrameworkOwnedObject,
 } from './schema-table-census.ts';
+import { RETIRED_FRAMEWORK_TABLE_NAMES } from './framework-table-names.ts';
 import type { OwnedObjectSet } from './framework-table-names.ts';
 import { storedColumnsOf, type StorageShapeDescriptor } from './field-strategy.ts';
 import { migrationIdentityKey } from './migration-identity.ts';
@@ -312,6 +313,11 @@ export function buildOwnershipCensus(input: CensusInput): CensusResult {
   }
 
   const reservedNames = new Set(reserved.keys());
+  // Retired framework tables are RESERVED but not CLAIMED: absent from live
+  // DDL by design (boot drops them), so exact-schema validation must not
+  // expect them present — but an entity/schema/plugin reclaiming the name
+  // is refused here (it would be wiped and recreated every restart).
+  for (const name of RETIRED_FRAMEWORK_TABLE_NAMES) reservedNames.add(folded(name));
 
   // --- entity claims -------------------------------------------------------
   // Phase A: side tables, generated indexes, triggers, virtual tables.

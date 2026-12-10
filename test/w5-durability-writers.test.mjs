@@ -19,7 +19,6 @@ import { createWriteQueue } from '../build/write-queue.mjs';
 import { createBackupManager } from '../build/backup.mjs';
 import { openSqliteAdapter } from '../build/sqlite-adapter.mjs';
 import { hashSessionToken } from '../build/auth/session.mjs';
-import { serializeV16OperatedEvent, v16AdmissionNonce } from '../build/annotated-text-operated-event.mjs';
 
 const principal = Object.freeze({ type: 'user', id: 'u1', attributes: {} });
 
@@ -175,9 +174,14 @@ test('replay invokes only explicitly private-fact projections', () => {
 
 // ---- 2. honest retention ---------------------------------------------------
 
-test('retention never crosses a lagging consumer cursor and prunes obsolete v16 claims', async () => {
+test('fresh framework DDL has no v16 claim table and retention still preserves lagging consumers', async () => {
   const db = new DatabaseSync(':memory:');
   executeFrameworkDDL(db);
+  assert.equal(
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '_V16CapabilityClaim'").get(),
+    undefined,
+    'fresh framework DDL must not create the retired claim table',
+  );
   const old = '2020-01-01T00:00:00.000Z';
   const insertLog = db.prepare(
     'INSERT INTO _Log (scope, seq, eventType, eventData, actionId, committedAt) VALUES (?, ?, ?, ?, ?, ?)',
@@ -187,32 +191,11 @@ test('retention never crosses a lagging consumer cursor and prunes obsolete v16 
   db.prepare('INSERT INTO _ConsumerCursor (consumer, scope, lastSeq) VALUES (?, ?, ?)')
     .run('blob.finalize', 'lagging', 1);
 
-  // A retained v16 log row keeps its one-shot claim; an obsolete one is pruned.
-  const envelope = {
-    version: 16,
-    id: 'doc-1',
-    before: { structuralRevision: 1, frontier: [] },
-    after: { structuralRevision: 2, frontier: [] },
-    operation: { kind: 'region.edit', from: 0, to: 0 },
-    facts: {},
-  };
-  const canonical = serializeV16OperatedEvent(envelope);
-  const liveNonce = v16AdmissionNonce({
-    owningScope: 'v16', entity: 'ReplayDoc', field: 'body', documentId: 'doc-1', actionId: 'v16-a1',
-  }, canonical);
-  insertLog.run('v16', 1, 'ReplayDoc.body.operated', canonical, 'v16-a1', old);
-  db.prepare('INSERT INTO _ConsumerCursor (consumer, scope, lastSeq) VALUES (?, ?, ?)').run('blob.finalize', 'v16', 0);
-  const insertClaim = db.prepare('INSERT INTO _V16CapabilityClaim (nonce, document_id, bytes_digest) VALUES (?, ?, ?)');
-  insertClaim.run(liveNonce, 'doc-1', 'digest');
-  insertClaim.run('obsolete-nonce', 'gone', 'digest');
-
   await retentionPrune(db, '2021-01-01T00:00:00.000Z');
 
   const surviving = db.prepare('SELECT scope, seq FROM _Log ORDER BY scope, seq').all()
     .map((row) => `${row.scope}:${row.seq}`);
-  assert.deepEqual(surviving, ['lagging:2', 'lagging:3', 'v16:1'], 'rows beyond a consumer cursor are retained');
-  const nonces = db.prepare('SELECT nonce FROM _V16CapabilityClaim').all().map((row) => row.nonce);
-  assert.deepEqual(nonces, [liveNonce], 'only the claim guarding a retained v16 row survives');
+  assert.deepEqual(surviving, ['lagging:2', 'lagging:3'], 'rows beyond a consumer cursor are retained');
   db.close();
 });
 

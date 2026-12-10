@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   assertNoFrameworkTableSql,
   collectTableNamesFromDdl,
+  frameworkReservedNames,
   frameworkTableNames,
 } from '../build/schema-table-census.mjs';
 
@@ -38,7 +39,6 @@ test('frameworkTableNames is a frozen, sorted, duplicate-free array of persisten
     '_SchemaMaintenance',
     '_SchemaMigration',
     '_SearchStaleness',
-    '_V16CapabilityClaim',
     '_Worker',
     'ApiKey',
     'BlobStore',
@@ -52,6 +52,11 @@ test('frameworkTableNames is a frozen, sorted, duplicate-free array of persisten
 
   assert.deepStrictEqual(frameworkTableNames, expected);
   assert.ok(Object.isFrozen(frameworkTableNames));
+});
+
+test('the retired v16 claim table is absent from the census but permanently reserved', () => {
+  assert.equal(frameworkTableNames.includes('_V16CapabilityClaim'), false);
+  assert.equal(frameworkReservedNames.has('_v16capabilityclaim'), true);
 });
 
 test('collectTableNamesFromDdl — extracts simple CREATE TABLE names', () => {

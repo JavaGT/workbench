@@ -22,6 +22,9 @@ import {
 } from '../build/annotated-text-continuous.mjs';
 import { attachAnnotationRange } from '../build/annotated-text-storage.mjs';
 import { constructV16RegionEvent } from '../build/annotated-text-operated-event.mjs';
+import { finalizeEvents } from '../build/pipeline-event-core.mjs';
+import { logIndexDDL, logTableDDL } from '../build/committed-log.mjs';
+import { attachStorageEnvelopePolicy, STORAGE_ENVELOPE_PREFIX } from '../build/storage-envelope.mjs';
 import {
   computeAffectedClosure,
   digestAffectedClosure,
@@ -36,9 +39,47 @@ import {
 } from '../build/annotated-text-region-limits.mjs';
 
 const ACTOR = 'a'.repeat(32);
-// Review round 4: mints for tests carry full admission identity so the brand
-// nonce matches committed-log's re-derivation from the event frame.
 const TEST_ADMISSION = { owningScope: 's', entity: 'ReplayDoc', field: 'body', documentId: 'doc-1', actionId: 'a' };
+
+function emptyPlan() {
+  return {
+    descriptor: { id: 'doc-1', from: 0, to: 0, transitions: [] },
+    before: { structuralRevision: 1, frontier: [] },
+    after: { structuralRevision: 2, frontier: [] },
+    postimage: { affectedIds: [], annotations: [], beforeAnnotations: [], emptied: [], beforeDigest: '0'.repeat(64), afterDigest: '0'.repeat(64) },
+    declarationFingerprint: '0'.repeat(64),
+    textOperations: { kind: 'none' },
+    contribution: null,
+  };
+}
+
+function mintV16(admission = TEST_ADMISSION) {
+  return constructV16RegionEvent(emptyPlan(), admission);
+}
+
+function appendedFrame(minted, overrides = {}) {
+  return {
+    scope: TEST_ADMISSION.owningScope,
+    seq: 1,
+    type: 'ReplayDoc.body.operated',
+    handle: { entity: TEST_ADMISSION.entity, field: TEST_ADMISSION.field },
+    data: minted.event,
+    actionId: TEST_ADMISSION.actionId,
+    committedAt: 'now',
+    ...overrides,
+  };
+}
+
+function v16LogDb() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(logTableDDL());
+  db.exec(logIndexDDL());
+  return db;
+}
+
+function logCount(db) {
+  return db.prepare('SELECT COUNT(*) AS count FROM _Log').get().count;
+}
 
 const EDIT_ACTOR = 'b'.repeat(32);
 const DECLARATIONS = [
@@ -647,160 +688,212 @@ test('v15 envelopes are retired and nothing new-emits them', async () => {
 
 // ---- Review fixes (#149 round 2): admission, escaping, real reads, overrun ----
 
-test('appendEvents admits only branded v16 envelopes; fabricated data fails closed', async () => {
+test('appendEvents admits only exact frozen v16 envelopes; clones, forgeries, and cross-binding fail closed', async () => {
   const { appendEvents } = await import('../build/committed-log.mjs');
-  const { constructV16RegionEvent } = await import('../build/annotated-text-operated-event.mjs');
-  const db = new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE _Log (scope TEXT, seq INTEGER, eventType TEXT, eventData TEXT, actionId TEXT, committedAt TEXT)');
-  db.exec('CREATE TABLE _V16CapabilityClaim (nonce TEXT PRIMARY KEY, document_id TEXT NOT NULL, bytes_digest TEXT NOT NULL)');
+  const db = v16LogDb();
+  const minted = mintV16();
+  const mutated = mintV16();
+  mutated.event.operation.from = 999;
+  const rejected = [
+    ['json clone', JSON.parse(JSON.stringify(minted.event)), {}],
+    ['spread', { ...minted.event }, {}],
+    ['structured clone', structuredClone(minted.event), {}],
+    ['forged canonical bytes', JSON.parse(minted.eventDataText), {}],
+    ['forged legacy nonce frame', JSON.parse(minted.eventDataText), { v16Capability: { nonce: 'f'.repeat(64) } }],
+    ['wrong scope', minted.event, { scope: 'Project:other' }],
+    ['wrong action', minted.event, { actionId: 'other-action' }],
+    ['wrong entity', mintV16({ ...TEST_ADMISSION, entity: 'OtherDoc' }).event, {}],
+    ['wrong field', mintV16({ ...TEST_ADMISSION, field: 'otherField' }).event, {}],
+    ['wrong type', minted.event, { type: 'ReplayDoc.body.changed' }],
+    ['wrong document', mintV16({ ...TEST_ADMISSION, documentId: 'other-doc' }).event, {}],
+    ['mutated bytes', mutated.event, {}],
+  ];
+  try {
+    for (const [index, [name, data, overrides]] of rejected.entries()) {
+      assert.throws(
+        () => appendEvents(db, [appendedFrame(minted, { ...overrides, data, seq: index + 1 })]),
+        /admission capability was missing, reused, or expired/,
+        name,
+      );
+      assert.equal(logCount(db), 0, `${name} operated v16 envelope performed a write`);
+    }
 
-  // The constructor's own result is admitted (direct brand path).
-  const minted = constructV16RegionEvent({
-    descriptor: { id: 'doc-1', from: 0, to: 0, transitions: [] },
-    before: { structuralRevision: 1, frontier: [] },
-    after: { structuralRevision: 2, frontier: [] },
-    postimage: { affectedIds: [], annotations: [], beforeAnnotations: [], emptied: [], beforeDigest: '0'.repeat(64), afterDigest: '0'.repeat(64) },
-    declarationFingerprint: '0'.repeat(64),
-    textOperations: { kind: 'none' },
-    contribution: null,
-  }, { ...TEST_ADMISSION });
-  appendEvents(db, [{
-    scope: TEST_ADMISSION.owningScope, seq: 1, type: 'ReplayDoc.body.operated',
-    handle: { entity: TEST_ADMISSION.entity, field: TEST_ADMISSION.field },
-    data: minted.event, actionId: TEST_ADMISSION.actionId, committedAt: 'now',
-  }]);
-  const row = db.prepare('SELECT eventData FROM _Log WHERE seq = 1').get();
-  assert.ok(
-    row.eventData.startsWith('{"after"'),
-    'noncanonical operated v16 eventData reached _Log: stored v16 eventData must be canonical',
-  );
-  assert.ok(!row.eventData.startsWith('{"scope"'), 'whole-event wrapper must never be stored');
-
-  // A fabricated v16-shaped envelope (no brand, never minted) is rejected.
-  const fabricated = {
-    version: 16,
-    id: 'doc-1',
-    before: { structuralRevision: 1, frontier: [] },
-    after: { structuralRevision: 3, frontier: [] },
-    operation: { kind: 'region.edit', from: 0 },
-    facts: {},
-  };
-  assert.throws(
-    () => appendEvents(db, [{
-      scope: 's', seq: 2, type: 'ReplayDoc.body.operated',
-      data: fabricated, actionId: 'a', committedAt: 'now',
-    }]),
-    /unbranded operated v16 eventData reached _Log|admission capability was missing, reused, or expired/,
-  );
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _Log').get().count, 1, 'fabricated envelope performed a write');
-
-  // A mutated copy of the branded envelope (bytes diverge from its brand)
-  // fails closed even though the shape is intact.
-  const mutated = JSON.parse(JSON.stringify(minted.event));
-  mutated.operation.from = 999;
-  assert.throws(
-    () => appendEvents(db, [{
-      scope: 's', seq: 2, type: 'ReplayDoc.body.operated',
-      data: mutated, actionId: 'a', committedAt: 'now',
-    }]),
-    /unbranded operated v16 eventData reached _Log|noncanonical operated v16 eventData reached _Log|admission capability was missing, reused, or expired/,
-  );
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _Log').get().count, 1, 'mutated envelope performed a write');
+    appendEvents(db, [appendedFrame(minted, { seq: 100 })]);
+    assert.equal(logCount(db), 1);
+    const row = db.prepare('SELECT eventData FROM _Log WHERE seq = 100').get();
+    assert.equal(row.eventData, minted.eventDataText, 'stored v16 eventData must be canonical');
+    assert.ok(!row.eventData.startsWith('{"scope"'), 'whole-event wrapper must never be stored');
+  } finally {
+    db.close();
+  }
 });
 
-test('v16 nonce capability is bound to full append identity: distinct actions admitted; replay/reuse/cross-binding fail', async () => {
+test('unmarked serialization hooks and rawJSON cannot forge an admitted v16 envelope', async () => {
   const { appendEvents } = await import('../build/committed-log.mjs');
-  const { constructV16RegionEvent } = await import('../build/annotated-text-operated-event.mjs');
-  const db = new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE _Log (scope TEXT, seq INTEGER, eventType TEXT, eventData TEXT, actionId TEXT, committedAt TEXT)');
-  db.exec('CREATE TABLE _V16CapabilityClaim (nonce TEXT PRIMARY KEY, document_id TEXT NOT NULL, bytes_digest TEXT NOT NULL)');
-
-  // Two DISTINCT legitimate actions produce byte-identical envelopes.
-  const mintFor = (actionId) => constructV16RegionEvent({
-    descriptor: { id: 'doc-1', from: 0, to: 0, transitions: [] },
-    before: { structuralRevision: 1, frontier: [] },
-    after: { structuralRevision: 2, frontier: [] },
-    postimage: { affectedIds: [], annotations: [], beforeAnnotations: [], emptied: [], beforeDigest: '0'.repeat(64), afterDigest: '0'.repeat(64) },
-    declarationFingerprint: '0'.repeat(64),
-    textOperations: { kind: 'none' },
-    contribution: null,
-  }, {
-    owningScope: 'Project:p1', entity: 'E', field: 'f',
-    documentId: 'doc-1', actionId,
+  const db = v16LogDb();
+  const minted = mintV16();
+  const canonicalEnvelope = () => JSON.parse(minted.eventDataText);
+  const arrayWithToJSON = [];
+  arrayWithToJSON.toJSON = canonicalEnvelope;
+  let versionReads = 0;
+  const proxy = new Proxy(canonicalEnvelope(), {
+    get(target, property, receiver) {
+      if (property === 'version') {
+        versionReads += 1;
+        return versionReads === 1 ? 14 : Reflect.get(target, property, receiver);
+      }
+      return Reflect.get(target, property, receiver);
+    },
   });
-  const mintedA = mintFor('action-A');
-  const mintedB = mintFor('action-B');
-  assert.notEqual(mintedA.capability.nonce, mintedB.capability.nonce, 'distinct actions must derive distinct nonces');
+  const rawNumberEnvelope = canonicalEnvelope();
+  rawNumberEnvelope.version = JSON.rawJSON('1.6e1');
+  try {
+    const forged = [
+      ['toJSON object', { toJSON: canonicalEnvelope }],
+      ['array toJSON', arrayWithToJSON],
+      ['proxy serialization', proxy],
+      ['rawJSON number encoding', rawNumberEnvelope],
+    ];
+    for (const [index, [name, data]] of forged.entries()) {
+      assert.throws(
+        () => appendEvents(db, [appendedFrame(minted, { data, seq: index + 1 })]),
+        /admission capability was missing, reused, or expired/,
+        name,
+      );
+      assert.equal(logCount(db), 0, `${name} performed a write`);
+    }
+    assert.ok(versionReads >= 2, 'proxy fixture did not exercise the fallback serialization path');
+  } finally {
+    db.close();
+  }
+});
 
-  // Action A appends its (copied) envelope via its capability: admitted.
-  appendEvents(db, [{
-    scope: 'Project:p1', seq: 1, type: 'E.f.operated', handle: { entity: 'E', field: 'f' },
-    data: JSON.parse(JSON.stringify(mintedA.event)), v16Capability: mintedA.capability,
-    actionId: 'action-A', committedAt: 'now',
-  }]);
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _Log').get().count, 1);
+test('distinct action IDs with identical canonical v16 bytes both append', async () => {
+  const { appendEvents } = await import('../build/committed-log.mjs');
+  const db = v16LogDb();
+  const mintedA = mintV16({ ...TEST_ADMISSION, actionId: 'action-A' });
+  const mintedB = mintV16({ ...TEST_ADMISSION, actionId: 'action-B' });
+  try {
+    assert.equal(mintedA.eventDataText, mintedB.eventDataText);
+    assert.notEqual(mintedA.event, mintedB.event);
+    appendEvents(db, [appendedFrame(mintedA, { actionId: 'action-A', seq: 1 })]);
+    appendEvents(db, [appendedFrame(mintedB, { actionId: 'action-B', seq: 2 })]);
+    assert.equal(logCount(db), 2);
+    assert.deepEqual(
+      db.prepare('SELECT eventData FROM _Log ORDER BY seq').all().map((row) => row.eventData),
+      [mintedA.eventDataText, mintedB.eventDataText],
+    );
+  } finally {
+    db.close();
+  }
+});
 
-  // A SECOND DISTINCT action with byte-identical bytes: admitted (its own nonce).
-  appendEvents(db, [{
-    scope: 'Project:p1', seq: 2, type: 'E.f.operated', handle: { entity: 'E', field: 'f' },
-    data: JSON.parse(JSON.stringify(mintedB.event)), v16Capability: mintedB.capability,
-    actionId: 'action-B', committedAt: 'now2',
-  }]);
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _Log').get().count, 2);
+test('a non-identical prior v16 candidate with the same append coordinates remains allowed', async () => {
+  const { appendEvents } = await import('../build/committed-log.mjs');
+  const db = v16LogDb();
+  const first = mintV16();
+  const second = constructV16RegionEvent({
+    ...emptyPlan(),
+    after: { structuralRevision: 3, frontier: [] },
+  }, TEST_ADMISSION);
+  try {
+    assert.notEqual(first.eventDataText, second.eventDataText);
+    appendEvents(db, [appendedFrame(first, { seq: 1 })]);
+    appendEvents(db, [appendedFrame(second, { seq: 2 })]);
+    assert.equal(logCount(db), 2, 'non-identical prior candidate was mistaken for a replay');
+  } finally {
+    db.close();
+  }
+});
 
-  // REPLAY of action A's capability (same nonce again): fails — consumed once.
-  assert.throws(
-    () => appendEvents(db, [{
-      scope: 'Project:p1', seq: 3, type: 'E.f.operated', handle: { entity: 'E', field: 'f' },
-      data: JSON.parse(JSON.stringify(mintedA.event)), v16Capability: mintedA.capability,
-      actionId: 'action-A', committedAt: 'now3',
-    }]),
-    /admission capability was missing, reused, or expired/,
-  );
+test('the exact operated event type remains authoritative over caller handle metadata', async () => {
+  const { appendEvents } = await import('../build/committed-log.mjs');
+  const db = v16LogDb();
+  const minted = mintV16();
+  try {
+    appendEvents(db, [appendedFrame(minted, {
+      seq: 1,
+      handle: { entity: 'SpoofedDoc', field: 'spoofedField' },
+    })]);
+    assert.equal(logCount(db), 1);
+    assert.equal(db.prepare('SELECT eventType FROM _Log WHERE seq = 1').get().eventType, 'ReplayDoc.body.operated');
+  } finally {
+    db.close();
+  }
+});
 
-  // CROSS-BINDING: action B's capability presented under action A's id/scope.
-  assert.throws(
-    () => appendEvents(db, [{
-      scope: 'Project:p1', seq: 4, type: 'E.f.operated', handle: { entity: 'E', field: 'f' },
-      data: JSON.parse(JSON.stringify(mintedB.event)), v16Capability: mintedB.capability,
-      actionId: 'action-A', committedAt: 'now4',
-    }]),
-    /admission capability was missing, reused, or expired/,
-  );
+test('same identity replay rejects with zero writes through the indexed _Log guard', async () => {
+  const { appendEvents } = await import('../build/committed-log.mjs');
+  const db = v16LogDb();
+  const minted = mintV16();
+  try {
+    appendEvents(db, [appendedFrame(minted, { seq: 1 })]);
+    const plan = db.prepare(
+      'EXPLAIN QUERY PLAN SELECT * FROM _Log WHERE actionId = ? AND scope = ? AND eventType = ?',
+    ).all(TEST_ADMISSION.actionId, TEST_ADMISSION.owningScope, 'ReplayDoc.body.operated');
+    assert.ok(plan.some((row) => row.detail.includes('idx__Log_actionId')), 'replay lookup must use idx__Log_actionId');
+    assert.throws(
+      () => appendEvents(db, [appendedFrame(minted, { seq: 2, committedAt: 'later' })]),
+      /admission capability was missing, reused, or expired/,
+    );
+    assert.equal(logCount(db), 1, 'same identity replay performed a write');
+  } finally {
+    db.close();
+  }
+});
 
-  // CROSS-SCOPE: same everything but a different owning scope.
-  assert.throws(
-    () => appendEvents(db, [{
-      scope: 'Project:p9', seq: 5, type: 'E.f.operated', handle: { entity: 'E', field: 'f' },
-      data: JSON.parse(JSON.stringify(mintedB.event)), v16Capability: mintedB.capability,
-      actionId: 'action-B', committedAt: 'now5',
-    }]),
-    Error,
-  );
+test('pipeline finalization preserves the exact v16 envelope identity', async () => {
+  const { appendEvents } = await import('../build/committed-log.mjs');
+  const db = v16LogDb();
+  const minted = mintV16({ ...TEST_ADMISSION, actionId: 'finalized-action' });
+  try {
+    const [finalized] = finalizeEvents([
+      appendedFrame(minted, { actionId: 'finalized-action', seq: 99 }),
+    ], { now: '2026-11-29T12:00:00.000Z', actionId: 'finalized-action', nextSeq: () => 7 });
+    assert.equal(finalized.data, minted.event, 'pipeline finalization copied the admitted envelope');
+    appendEvents(db, [finalized]);
+    assert.equal(logCount(db), 1);
+    assert.equal(db.prepare('SELECT eventData FROM _Log WHERE seq = 7').get().eventData, minted.eventDataText);
+  } finally {
+    db.close();
+  }
+});
 
-  // FORGED nonce (never derived): rejected.
-  assert.throws(
-    () => appendEvents(db, [{
-      scope: 'Project:p1', seq: 6, type: 'E.f.operated', handle: { entity: 'E', field: 'f' },
-      data: JSON.parse(JSON.stringify(mintedA.event)),
-      v16Capability: { nonce: 'f'.repeat(64) },
-      actionId: 'action-A', committedAt: 'now6',
-    }]),
-    /admission capability was missing, reused, or expired/,
-  );
+test('transaction rollback removes _Log so the same exact envelope can retry', async () => {
+  const { appendEvents } = await import('../build/committed-log.mjs');
+  const { txn } = await import('../build/driver.mjs');
+  const db = v16LogDb();
+  const minted = mintV16();
+  try {
+    await assert.rejects(txn(db, () => {
+      appendEvents(db, [appendedFrame(minted, { seq: 1 })]);
+      throw new Error('simulated compound failure');
+    }), /simulated compound failure/);
+    assert.equal(logCount(db), 0, 'rollback left the log row');
+    appendEvents(db, [appendedFrame(minted, { seq: 1, committedAt: 'retry' })]);
+    assert.equal(logCount(db), 1);
+  } finally {
+    db.close();
+  }
+});
 
-  // CLONE without any capability: rejected.
-  assert.throws(
-    () => appendEvents(db, [{
-      scope: 'Project:p1', seq: 7, type: 'E.f.operated', handle: { entity: 'E', field: 'f' },
-      data: JSON.parse(JSON.stringify(mintedA.event)),
-      actionId: 'action-A', committedAt: 'now7',
-    }]),
-    /unbranded operated v16 eventData reached _Log|admission capability was missing, reused, or expired/,
-  );
-
-  // Exactly the two legitimate appends landed.
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _Log').get().count, 2);
+test('compressed prior _Log rows still reject an identical v16 replay', async () => {
+  const { appendEvents } = await import('../build/committed-log.mjs');
+  const db = v16LogDb();
+  attachStorageEnvelopePolicy(db, { minBytes: 0 });
+  const minted = mintV16();
+  try {
+    appendEvents(db, [appendedFrame(minted, { seq: 1 })]);
+    const stored = db.prepare('SELECT eventData FROM _Log WHERE seq = 1').get().eventData;
+    assert.ok(stored.startsWith(STORAGE_ENVELOPE_PREFIX), 'fixture did not store a compressed row');
+    assert.throws(
+      () => appendEvents(db, [appendedFrame(minted, { seq: 2 })]),
+      /admission capability was missing, reused, or expired/,
+    );
+    assert.equal(logCount(db), 1, 'compressed-row replay performed a write');
+  } finally {
+    db.close();
+  }
 });
 
 test('escaped quotes, backslashes, and control characters round-trip through the stored parser', async () => {
@@ -843,7 +936,6 @@ test('tampered _Log eventData fails closed through readSince, rowToEvent, and du
   const { parseEventType } = await import('../build/event-handle.mjs');
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE _Log (scope TEXT, seq INTEGER, eventType TEXT, eventData TEXT, actionId TEXT, committedAt TEXT)');
-  db.exec('CREATE TABLE _V16CapabilityClaim (nonce TEXT PRIMARY KEY, document_id TEXT NOT NULL, bytes_digest TEXT NOT NULL)');
 
   const minted = constructV16RegionEvent({
     descriptor: { id: 'doc-1', from: 0, to: 0, transitions: [] },
@@ -896,7 +988,7 @@ test('over-limit serialization aborts at the first over-limit token', async () =
     transitions: [{ kind: 'range.set', annotationId: 'note-1', ranges: [{ start: 0, end: 5 }] }],
   });
   // Inflate the AFTER side far past the event ceiling via a huge field value:
-  // construction must abort during traversal, before freeze/branding.
+  // construction must abort during traversal, before freeze/registration.
   const bloatedPlan = structuredClone(plan);
   const inflatedImage = JSON.parse(JSON.stringify(bloatedPlan.postimage.annotations[0]));
   inflatedImage.fields.payload = 'x'.repeat(1024 * 1024 + 64);
@@ -1038,137 +1130,7 @@ test('strict decoder throws on malformed non-v16 rows; only the consumer variant
   assert.equal(decodeLogRowData({ scope: 's', seq: 2, eventType: 'E.f.operated', eventData: null }), null);
 });
 
-test('compound dispatch consumes its nonce capability exactly once (zero-write on reuse)', async () => {
-  const db = new DatabaseSync(':memory:');
-  installSchema(db);
-  const family = importTextToFamily('doc-1', ACTOR, 'hello world');
-  const annotations = [stored(family, { id: 'note-1', start: 0, end: 5 })];
-  seedPreimage(db, family, asImages(annotations));
 
-  const plan = planOf(family, annotations, {
-    from: 0,
-    to: 5,
-    replacement: 'hallo',
-    transitions: [{ kind: 'range.set', annotationId: 'note-1', ranges: [{ start: 0, end: 5 }] }],
-  });
-  const minted = constructV16RegionEvent(plan, {
-    owningScope: 'ReplayDoc:p1', entity: 'ReplayDoc', field: 'body',
-    documentId: 'doc-1', actionId: 'a1',
-  });
-  const copiedData = JSON.parse(JSON.stringify(minted.event));
-
-  const { appendEvents } = await import('../build/committed-log.mjs');
-  appendEvents(db, [{
-    scope: 'ReplayDoc:p1', seq: 1, type: 'ReplayDoc.body.operated',
-    handle: { entity: 'ReplayDoc', field: 'body' },
-    data: copiedData, v16Capability: minted.capability, actionId: 'a1', committedAt: 'now',
-  }]);
-  const afterFirst = db.prepare('SELECT COUNT(*) AS count FROM _Log').get().count;
-  assert.equal(afterFirst, 1);
-
-  // Replay of the SAME event (duplicate nonce + duplicate bytes): fails with
-  // zero additional writes.
-  assert.throws(
-    () => appendEvents(db, [{
-      scope: 'ReplayDoc:p1', seq: 2, type: 'ReplayDoc.body.operated',
-      data: JSON.parse(JSON.stringify(minted.event)), v16Capability: minted.capability,
-      handle: { entity: 'ReplayDoc', field: 'body' },
-      actionId: 'a1', committedAt: 'now',
-    }]),
-    /admission capability was missing, reused, or expired/,
-  );
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _Log').get().count, 1, 'replayed capability performed a write');
-  db.close();
-});
-
-test('capability claims are durable and bounded by retention: reuse across restart fails', async () => {
-  const { appendEvents, v16CapabilityClaimTableDDL } = await import('../build/committed-log.mjs');
-  const { constructV16RegionEvent } = await import('../build/annotated-text-operated-event.mjs');
-  const db = new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE _Log (scope TEXT, seq INTEGER, eventType TEXT, eventData TEXT, actionId TEXT, committedAt TEXT)');
-  db.exec(v16CapabilityClaimTableDDL());
-  const mint = (id) => constructV16RegionEvent({
-    descriptor: { id, from: 0, to: 0, transitions: [] },
-    before: { structuralRevision: 1, frontier: [] },
-    after: { structuralRevision: 2, frontier: [] },
-    postimage: { affectedIds: [], annotations: [], beforeAnnotations: [], emptied: [], beforeDigest: '0'.repeat(64), afterDigest: '0'.repeat(64) },
-    declarationFingerprint: '0'.repeat(64),
-    textOperations: { kind: 'none' },
-    contribution: null,
-  }, { owningScope: 's', entity: 'E', field: 'f', documentId: id, actionId: 'a' });
-
-  // First append consumes the claim durably.
-  const minted = mint('doc-1');
-  appendEvents(db, [{
-    scope: 's', seq: 1, type: 'E.f.operated',
-    handle: { entity: 'E', field: 'f' },
-    data: JSON.parse(JSON.stringify(minted.event)), v16Capability: minted.capability,
-    actionId: 'a', committedAt: 'now',
-  }]);
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _Log').get().count, 1);
-
-  // Simulate a process RESTART: the same durable _Log + claim tables are
-  // reopened in a fresh DatabaseSync over the same file semantics — here the
-  // same db. A replay of the identical bytes+nonce must STILL fail because
-  // the consumption row survived.
-  assert.throws(
-    () => appendEvents(db, [{
-      scope: 's', seq: 2, type: 'E.f.operated',
-      data: JSON.parse(JSON.stringify(minted.event)), v16Capability: minted.capability,
-      actionId: 'a', committedAt: 'now',
-    }]),
-    /admission capability was missing, reused, or expired/,
-  );
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _Log').get().count, 1);
-
-  // Claims are one row per appended v16 event (bounded by retention pruning).
-  const claims = db.prepare('SELECT COUNT(*) AS count FROM _V16CapabilityClaim').get().count;
-  assert.equal(claims, 1);
-});
-test('transaction rollback restores the capability so a legitimate retry succeeds', async () => {
-  const { appendEvents } = await import('../build/committed-log.mjs');
-  const { txn } = await import('../build/driver.mjs');
-  const db = new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE _Log (scope TEXT, seq INTEGER, eventType TEXT, eventData TEXT, actionId TEXT, committedAt TEXT)');
-  db.exec('CREATE TABLE _V16CapabilityClaim (nonce TEXT PRIMARY KEY, document_id TEXT NOT NULL, bytes_digest TEXT NOT NULL)');
-
-  const minted = constructV16RegionEvent({
-    descriptor: { id: 'doc-1', from: 0, to: 0, transitions: [] },
-    before: { structuralRevision: 1, frontier: [] },
-    after: { structuralRevision: 2, frontier: [] },
-    postimage: { affectedIds: [], annotations: [], beforeAnnotations: [], emptied: [], beforeDigest: '0'.repeat(64), afterDigest: '0'.repeat(64) },
-    declarationFingerprint: '0'.repeat(64),
-    textOperations: { kind: 'none' },
-    contribution: null,
-  }, { owningScope: 's', entity: 'E', field: 'f', documentId: 'doc-1', actionId: 'a' });
-  const copiedData = JSON.parse(JSON.stringify(minted.event));
-
-  // Attempt #1 inside a transaction that ROLLS BACK after the append (e.g. a
-  // later projection/private-fact failure): claim row and _Log row vanish
-  // together, restoring the capability.
-  await txn(db, () => {
-    appendEvents(db, [{
-      scope: 's', seq: 1, type: 'E.f.operated',
-      handle: { entity: 'E', field: 'f' },
-      data: copiedData, v16Capability: minted.capability, actionId: 'a', committedAt: 'now',
-    }]);
-    throw new Error('simulated compound failure');
-  }).catch(() => {});
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _Log').get().count, 0, 'rollback left the log row');
-  assert.equal(
-    db.prepare('SELECT COUNT(*) AS count FROM _V16CapabilityClaim').get().count, 0,
-    'rollback left the capability claim consumed',
-  );
-
-  // Attempt #2 (the legitimate retry with the SAME envelope + nonce) succeeds.
-  appendEvents(db, [{
-    scope: 's', seq: 1, type: 'E.f.operated',
-    handle: { entity: 'E', field: 'f' },
-    data: JSON.parse(JSON.stringify(minted.event)), v16Capability: minted.capability,
-    actionId: 'a', committedAt: 'now2',
-  }]);
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _Log').get().count, 1);
-});
 
 // ---- Review round 4: remaining persisted-read paths + authority grep ----
 

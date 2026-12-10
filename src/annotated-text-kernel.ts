@@ -202,7 +202,6 @@ export function createAnnotatedTextCommitHook(): PipelineCommitHook {
                 type: operatedHandle.type,
                 scope: context.owningScope,
                 data: Object.freeze(planned.event),
-                v16Capability: planned.capability,
               })],
               privateFact: constructCompoundCompensationEnvelope({
                 application: returned,
@@ -270,12 +269,6 @@ export function createAnnotatedTextCommitHook(): PipelineCommitHook {
           type: operatedHandle.type,
           scope: plan.owningScope,
           data: Object.freeze(plan.envelope),
-          // W1b (#149 round 2): single-use v16 admission nonce. The
-          // NOW-token deep copy strips the envelope's symbol brand, so the
-          // capability rides the event frame and is consumed exactly once by
-          // committed-log's append. Opaque; minted only by the v16 constructor
-          // inside admitAndPlan.
-          v16Capability: plan.v16Capability,
         })],
         privateFact: constructCompoundOriginEnvelope({
           application: { before: applicationTransition.before, after: applicationTransition.after },

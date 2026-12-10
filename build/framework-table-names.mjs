@@ -11,6 +11,10 @@ import { OPERATIONAL_LEDGER_DDL } from './operational-ledger-ddl.mjs';
 
 const AUTH_TABLE_NAMES = ['User', 'Session', 'Inbox', 'Credential', 'Invitation', 'ApiKey', 'TwoFactor'];
 
+// Retired tables stay permanently reserved so an application cannot reclaim
+// them, but they are absent from canonical DDL and the live table census.
+export const RETIRED_FRAMEWORK_TABLE_NAMES = Object.freeze(['_V16CapabilityClaim']         );
+
 // The one generated object of the always-registered auth entities that boot-time
 // schema validation must reject before the auth compile graph is available:
 // Session's schedule index. Its name is produced by generateDDL(Session) in the
@@ -432,6 +436,7 @@ export const frameworkReservedNamesWithoutAuthCompile                      = Obj
       ...FRAMEWORK_CURSOR_TABLE_NAMES,
       ...AUTH_TABLE_NAMES,
       ...AUTH_COMPILED_OBJECT_NAMES,
+      ...RETIRED_FRAMEWORK_TABLE_NAMES,
     ].map((name) => name.toLowerCase()));
   })(),
 );

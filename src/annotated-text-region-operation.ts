@@ -75,12 +75,7 @@ interface DbHandle {
 export interface AdmittedRegionPlan {
   readonly plan: RegionPlan;
   readonly envelope: Readonly<Record<string, unknown>>;
-  /**
-   * Single-use admission capability for the pipeline-copied append (Finding 3
-   * round 2). Opaque nonce minted by constructV16RegionEvent; consumed
-   * exactly once by committed-log and bound to canonical bytes + document.
-   */
-  readonly v16Capability: { nonce: string };
+  readonly eventDataText: string;
   readonly contribution: DeleteFact | null;
   readonly entity: string;
   readonly field: string;
@@ -325,13 +320,10 @@ export function compileRegionFieldPolicy(
         actor,
         lamport: maxLamport + 1,
       });
-      // New region traffic emits ONLY v16 (W1b cutover). The returned nonce
-      // capability is the single-use admission proof for committed-log's
-      // append after the pipeline's deep copy strips the brand. The nonce is
-      // bound to owning scope, entity, field, document, canonical bytes, and
-      // the action id — so two distinct identical actions are both admitted,
-      // while replay/reuse of one action's capability fails.
-      const { event: envelope, capability } = constructV16RegionEvent(plan, {
+      // New region traffic emits ONLY v16 (W1b cutover). The exact frozen
+      // envelope is the in-process admission capability; pipeline finalization
+      // preserves its identity and _Log guards durable replay.
+      const { event: envelope, eventDataText } = constructV16RegionEvent(plan, {
         owningScope: documentScope,
         entity: handle.entity,
         field: handle.field,
@@ -341,7 +333,7 @@ export function compileRegionFieldPolicy(
       return Object.freeze({
         plan,
         envelope: envelope as unknown as Readonly<Record<string, unknown>>,
-        v16Capability: capability,
+        eventDataText,
         contribution: plan.contribution,
         entity: handle.entity,
         field: handle.field,

@@ -7,13 +7,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-	existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync,
+	existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { classify, listFiles, BACKTICK_TOKEN } from '../scripts/check-architecture-map.mjs';
+import { classify, resolveToken, BACKTICK_TOKEN } from '../scripts/check-architecture-map.mjs';
 
 // Build a tmp tree mirroring the layout check-architecture-map expects.
 function makeTree(layout) {
@@ -35,41 +35,10 @@ function makeTree(layout) {
 	};
 }
 
-// Re-resolve a token against a custom root using the same logic as the
-// guard, but pointed at a tmp tree.
+// Resolve a token against a tmp tree via the guard's own resolveToken —
+// the test must not carry a second copy of the expansion logic to drift.
 function resolveAgainst(root, token) {
-	if (classify(token) === 'GLOB-DOC') return { ok: true, kind: 'GLOB-DOC', skipped: true };
-	if (classify(token) === 'PATTERN') {
-		let base;
-		if (token.startsWith('build/')) base = join(root, 'build');
-		else if (token.startsWith('public/')) base = join(root, 'public');
-		else base = root;
-		const files = listFiles(base);
-		const suffix = token.split('/').pop();
-		const regex = new RegExp('^' + suffix.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]+') + '$');
-		const matches = files.filter((file) => regex.test(file.split('/').pop() ?? ''));
-		if (matches.length === 0) return { ok: false, kind: 'PATTERN', error: 'pattern matched 0 files' };
-		return { ok: true, kind: 'PATTERN', matches };
-	}
-	if (classify(token) === 'PUBLIC') {
-		const path = join(root, token);
-		if (!statExists(path)) return { ok: false, kind: 'PUBLIC', error: `public token missing: ${token}` };
-		return { ok: true, kind: 'PUBLIC', path };
-	}
-	if (classify(token) === 'BUILD') {
-		const path = join(root, 'build', token);
-		if (!statExists(path)) return { ok: false, kind: 'BUILD', error: `build token missing: build/${token}` };
-		return { ok: true, kind: 'BUILD', path };
-	}
-	return { ok: false, kind: 'UNCLASSIFIED', error: 'unclassified' };
-}
-
-function statExists(p) {
-	try {
-		return statSync(p).isFile();
-	} catch {
-		return false;
-	}
+	return resolveToken(token, root);
 }
 
 // Classification table — explicit precedence, disjoint classes.
@@ -202,4 +171,30 @@ test('BACKTICK_TOKEN extracts .mjs tokens only', () => {
 	// pattern `build/**/*.mjs` IS a valid token (and is classified as
 	// GLOB-DOC, not BUILD).
 	assert.deepEqual(tokens, ['pipeline.mjs', 'db.mjs', 'build/**/*.mjs']);
+});
+
+// (j) PATTERN directory segment is contractual: a same-basename file in the
+// wrong directory must not satisfy the token.
+test('(j) PATTERN directory segment is contractual', () => {
+	const t = makeTree({ 'build/other.mjs': '', 'build/nested/entity.mjs': '' });
+	try {
+		const wrongDir = resolveAgainst(t.root, 'entity/*.mjs');
+		assert.equal(wrongDir.ok, false, 'basename in wrong directory must not match');
+		const bare = resolveAgainst(t.root, 'entity.mjs*');
+		assert.equal(bare.ok, false, 'bare pattern matches build root only, not nested');
+	} finally { t.cleanup(); }
+});
+
+// (k) PATTERN with correct directory expands segment-wise only.
+test('(k) PATTERN expands only the named directory', () => {
+	const t = makeTree({
+		'build/entity/query.mjs': '',
+		'build/query.mjs': '',
+		'build/entity/nested/deep.mjs': '',
+	});
+	try {
+		const r = resolveAgainst(t.root, 'entity/*.mjs');
+		assert.equal(r.ok, true);
+		assert.deepEqual(r.matches, ['build/entity/query.mjs']);
+	} finally { t.cleanup(); }
 });

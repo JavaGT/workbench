@@ -25,8 +25,7 @@ import {
   frameworkObjects,
   type FrameworkOwnedObject,
 } from './schema-table-census.ts';
-import { RETIRED_FRAMEWORK_TABLE_NAMES } from './framework-table-names.ts';
-import type { OwnedObjectSet } from './framework-table-names.ts';
+import { RETIRED_FRAMEWORK_TABLE_NAMES, type OwnedObjectSet } from './framework-table-names.ts';
 import { storedColumnsOf, type StorageShapeDescriptor } from './field-strategy.ts';
 import { migrationIdentityKey } from './migration-identity.ts';
 
@@ -288,9 +287,7 @@ export function buildOwnershipCensus(input: CensusInput): CensusResult {
   const errors: CensusError[] = [];
   const book = new ClaimBook();
 
-  // --- framework claims (reserved namespace) -------------------------------
-  // A duplicate within the framework derivation is a package-level invariant
-  // violation, not an app declaration conflict — fail fast.
+  // --- framework claims (reserved namespace; duplicates fail fast) -------
   const reserved = new Map<string, CensusEntry>(); // folded name -> framework entry
   const authEntityOf = new Map<string, string>(); // folded object name -> auth entity name
   const claimFramework = (objectKind: ObjectKind, name: string, fromAuthEntity?: string): void => {
@@ -313,16 +310,13 @@ export function buildOwnershipCensus(input: CensusInput): CensusResult {
   }
 
   const reservedNames = new Set(reserved.keys());
-  // Retired framework tables are RESERVED but not CLAIMED: absent from live
-  // DDL by design (boot drops them), so exact-schema validation must not
-  // expect them present — but an entity/schema/plugin reclaiming the name
-  // is refused here (it would be wiped and recreated every restart).
+  // Retired tables: RESERVED but not CLAIMED (absent from live DDL by
+  // design — exact validation must not expect them; reclaim refused here).
   for (const name of RETIRED_FRAMEWORK_TABLE_NAMES) reservedNames.add(folded(name));
 
   // --- entity claims -------------------------------------------------------
-  // Phase A: side tables, generated indexes, triggers, virtual tables.
-  // Entity MAIN tables are held back until Phase C so a schema may take over an
-  // entity main table (the schema-owned-entity-table feature) without tripping
+  // Phase A: side tables/indexes/triggers/virtual tables. Entity MAIN tables
+  // are held to Phase C so a schema may take over an entity main table.
   // the duplicate-claim rule.
   const entities = input.entities ?? [];
   const entityByName = new Map(entities.map((entity) => [folded(entity.name), entity]));

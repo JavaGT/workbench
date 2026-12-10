@@ -15,7 +15,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -338,4 +338,62 @@ test('back-compat: blobs: { root } still constructs fsBlobs internally (the defa
   }));
   assert.ok(existsSync(path.join(root, `${up.id}.pending`)), 'the {root} options bag still lands bytes on fs');
   assert.equal(app.blobs.stat(up.id).status, 'pending');
+});
+
+// ─── 4. listPendingSlots enumeration (#132) ─────────────────────────────────
+// The fs seam behind the reaper's row-less torn-file sweep: enumerate ONLY
+// this store's live pending layout, only regular files with parseable ids.
+// Unreadable directories yield no candidates (fail closed).
+
+function backdateMtime(file, agoMs) {
+  const when = new Date(Date.now() - agoMs);
+  utimesSync(file, when, when);
+}
+
+test('listPendingSlots enumerates parseable regular pending files in the legacy layout', () => {
+  const root = freshRoot();
+  const store = fsBlobs({ root });
+  writeFileSync(path.join(root, 'b1.pending'), Buffer.from('torn'));
+  backdateMtime(path.join(root, 'b1.pending'), 2 * 3600_000);
+  writeFileSync(path.join(root, 'final1'), Buffer.from('final slot — not pending'));
+  writeFileSync(path.join(root, 'bad name.pending'), Buffer.from('unparseable id'));
+  mkdirSync(path.join(root, 'dir1.pending'));
+
+  const before = Date.now();
+  const slots = store.listPendingSlots();
+
+  assert.equal(slots.length, 1, 'only the parseable regular pending file is enumerated');
+  assert.equal(slots[0].id, 'b1');
+  assert.equal(slots[0].filename, 'b1.pending');
+  assert.ok(slots[0].modifiedAtMs <= before - 2 * 3600_000 + 5000, 'modifiedAtMs carries the backdated mtime');
+  assert.ok(slots[0].modifiedAtMs >= before - 2 * 3600_000 - 5000, 'modifiedAtMs is the mtime, not the sweep time');
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('listPendingSlots enumerates the stagingRoot layout (<stagingRoot>/<id>) and ignores root *.pending residues', () => {
+  const root = freshRoot();
+  const stagingRoot = path.join(root, '..', `express-fsblobs-staging-${Date.now()}`);
+  const store = fsBlobs({ root, stagingRoot });
+  writeFileSync(path.join(stagingRoot, 'staged1'), Buffer.from('torn staged'));
+  writeFileSync(path.join(root, 'legacy1.pending'), Buffer.from('legacy layout — not this store\'s live pending layout'));
+  writeFileSync(path.join(root, 'final1'), Buffer.from('final'));
+
+  const slots = store.listPendingSlots();
+
+  assert.deepEqual(slots.map((s) => [s.id, s.filename]), [['staged1', 'staged1']], 'the staging layout enumerates bare ids; root files are untouched');
+  rmSync(root, { recursive: true, force: true });
+  rmSync(stagingRoot, { recursive: true, force: true });
+});
+
+test('listPendingSlots fails closed — a missing pending directory yields no candidates, never a throw', () => {
+  const root = freshRoot();
+  const stagingRoot = path.join(root, 'staging');
+  const store = fsBlobs({ root, stagingRoot });
+  rmSync(stagingRoot, { recursive: true, force: true });
+
+  assert.deepEqual(store.listPendingSlots(), [], 'unreadable staging directory → no sweep candidates');
+
+  const legacy = fsBlobs({ root });
+  rmSync(root, { recursive: true, force: true });
+  assert.deepEqual(legacy.listPendingSlots(), [], 'unreadable legacy root → no sweep candidates');
 });

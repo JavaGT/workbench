@@ -4,7 +4,7 @@
 import type { TextReducerSeed } from './text-reducer-transport.ts';
 import { readScopedRow, authorizeRow, type CrudEntity } from './http-crud-dispatch.ts';
 import { rawRow } from './entity/query.ts';
-import { readSeq, readSincePage, historyBudget, minSeqForScope, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES } from './committed-log.ts';
+import { readSeq, readSincePage, historyBudget, minSeqForScope, catchupBudgets } from './committed-log.ts';
 import type { DbHandle } from './driver.ts';
 import { tryParseScopeKey } from './scope-handle.ts';
 import { createdTextReducerSeeds, textReducerCheckpoints } from './text-reducer-transport.ts';
@@ -23,12 +23,10 @@ import { type FrameworkApp, type FrameworkRequest, type ScopeAccess, readSinceCu
 import { readSnapshotPosition } from './entity-snapshot-position.ts';
 import type { QuerySnapshotDb } from './query-scoped-read.ts';
 
-// Bounded replay (#332) for the events-since routes: runs only after authorization + retention; a pre-decode budget (positive safe integers strictly below MAX_SAFE_INTEGER from app settings — set by attachLiveDelivery — else defaults) reads budget+1 rows — over budget answers stale/snapshot-required (null).
+// Bounded replay (#332) for the events-since routes: runs only after authorization + retention; the pre-decode catchupBudgets budget reads budget+1 rows — over budget answers stale/snapshot-required (null).
 function boundedSinceRows(app: FrameworkApp, res: HttpResponseLike, scope: string, cursor: number) {
   const db = app.db! as unknown as DbHandle;
-  const pick = (v: unknown, d: number) => (Number.isSafeInteger(v) && (v as number) >= 1 && (v as number) < Number.MAX_SAFE_INTEGER ? (v as number) : d);
-  const maxEvents = pick((app as { maxCatchupEvents?: unknown }).maxCatchupEvents, DEFAULT_MAX_CATCHUP_EVENTS);
-  const maxBytes = pick((app as { maxCatchupBytes?: unknown }).maxCatchupBytes, DEFAULT_MAX_CATCHUP_BYTES);
+  const { maxEvents, maxBytes } = catchupBudgets(app);
   const owed = historyBudget(db, scope, cursor);
   const rows = owed.count > maxEvents || owed.storedBytes > maxBytes ? null : readSincePage(db, scope, cursor, maxEvents + 1);
   if (rows === null || rows.length > maxEvents) { sendJson(res, 200, { resync: 'stale', reason: 'recipient-snapshot-required' }); return null; }

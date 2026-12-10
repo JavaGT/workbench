@@ -4,7 +4,7 @@
 
 import { readScopedRow, authorizeRow,                 } from './http-crud-dispatch.mjs';
 import { rawRow } from './entity/query.mjs';
-import { readSeq, readSincePage, historyBudget, minSeqForScope, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES } from './committed-log.mjs';
+import { readSeq, readSincePage, historyBudget, minSeqForScope, catchupBudgets } from './committed-log.mjs';
 
 import { tryParseScopeKey } from './scope-handle.mjs';
 import { createdTextReducerSeeds, textReducerCheckpoints } from './text-reducer-transport.mjs';
@@ -23,12 +23,10 @@ import {                                                             readSinceCu
 import { readSnapshotPosition } from './entity-snapshot-position.mjs';
 
 
-// Bounded replay (#332) for the events-since routes: runs only after authorization + retention; a pre-decode budget (positive safe integers strictly below MAX_SAFE_INTEGER from app settings — set by attachLiveDelivery — else defaults) reads budget+1 rows — over budget answers stale/snapshot-required (null).
+// Bounded replay (#332) for the events-since routes: runs only after authorization + retention; the pre-decode catchupBudgets budget reads budget+1 rows — over budget answers stale/snapshot-required (null).
 function boundedSinceRows(app              , res                  , scope        , cursor        ) {
   const db = app.db                        ;
-  const pick = (v         , d        ) => (Number.isSafeInteger(v) && (v          ) >= 1 && (v          ) < Number.MAX_SAFE_INTEGER ? (v          ) : d);
-  const maxEvents = pick((app                                  ).maxCatchupEvents, DEFAULT_MAX_CATCHUP_EVENTS);
-  const maxBytes = pick((app                                 ).maxCatchupBytes, DEFAULT_MAX_CATCHUP_BYTES);
+  const { maxEvents, maxBytes } = catchupBudgets(app);
   const owed = historyBudget(db, scope, cursor);
   const rows = owed.count > maxEvents || owed.storedBytes > maxBytes ? null : readSincePage(db, scope, cursor, maxEvents + 1);
   if (rows === null || rows.length > maxEvents) { sendJson(res, 200, { resync: 'stale', reason: 'recipient-snapshot-required' }); return null; }

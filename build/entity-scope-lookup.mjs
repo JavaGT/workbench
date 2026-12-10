@@ -10,7 +10,7 @@
 
 
 import { rawRow } from './entity/query.mjs';
-import { decodeLogRowData } from './committed-log.mjs';
+import { catchupBudgets, decodeLogRowData } from './committed-log.mjs';
 import { scopeOf } from './scope-handle.mjs';
 import { resolveAnnotatedTextOwningScope } from './annotated-text-field.mjs';
 import { hasAnnotatedTextFields } from './entity-snapshot-projection.mjs';
@@ -22,25 +22,22 @@ import { hasAnnotatedTextFields } from './entity-snapshot-projection.mjs';
  * bypassed v16 validation: a tampered v16 row now throws instead of silently
  * mismatching. Newest-first, matching the prior query's ordering.
  */
-function findRetiredAnnotatedDocumentScope(db                                                                                                  , documentId        )                     {
-  const rows = db.prepare('SELECT scope, seq, eventType, eventData FROM _Log ORDER BY rowid DESC')
-    .all()                                                                                   ;
-  for (const row of rows) {
-    let data         ;
-    try {
-      data = decodeLogRowData(row         );
-    } catch {
-      // A tampered v16 row must not silently mismatch — rethrow so the tamper
-      // surfaces rather than serving a wrong scope for a deleted document.
-      throw new Error('retired annotated document lookup hit a tampered v16 event');
+function findRetiredAnnotatedDocumentScope(db                                                                                                  , documentId        , batchLimit        )                     {
+  // Page newest-first in budget-sized batches (#332): one batch materialized at a time, stop at match; order/tamper-throw unchanged.
+  let beforeRowid                = null;
+  for (;;) {
+    const page = db.prepare('SELECT rowid AS rowid, scope, seq, eventType, eventData FROM _Log WHERE (:before IS NULL OR rowid < :before) ORDER BY rowid DESC LIMIT :limit').all({ before: beforeRowid, limit: batchLimit })                                                                                                   ;
+    if (page.length === 0) return undefined;
+    for (const row of page) {
+      let data         ;
+      try { data = decodeLogRowData(row         ); } catch { throw new Error('retired annotated document lookup hit a tampered v16 event'); } // a tampered row must surface, never silently mismatch
+      if (data && typeof data === 'object' && !Array.isArray(data) && (data                    ).id === documentId && typeof row.scope === 'string') {
+        return row.scope;
+      }
     }
-    if (data && typeof data === 'object' && !Array.isArray(data)
-      && (data                    ).id === documentId
-      && typeof row.scope === 'string') {
-      return row.scope;
-    }
+    if (page.length < batchLimit) return undefined;
+    beforeRowid = page[page.length - 1].rowid          ;
   }
-  return undefined;
 }
 
 export function resolveEntityScopeKey(app              , entity            , id        )         {
@@ -49,7 +46,7 @@ export function resolveEntityScopeKey(app              , entity            , id 
   const annotatedEntry = Object.entries(entity.fields).find(([, field]) => field.kind === 'annotatedText');
   const [, descriptor] = annotatedEntry ?? [];
   const retiredScope = !row && descriptor
-    ? findRetiredAnnotatedDocumentScope(db, id)
+    ? findRetiredAnnotatedDocumentScope(db, id, catchupBudgets(app).maxEvents)
     : undefined;
   return descriptor
     ? (row ? resolveAnnotatedTextOwningScope(descriptor, entity.fields, row).key : (retiredScope                      ) ?? scopeOf(entity.name, id).key)

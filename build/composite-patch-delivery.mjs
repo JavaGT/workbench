@@ -8,7 +8,7 @@
 
 import { tryParseScopeKey } from './scope-handle.mjs';
 
-import { readSeq } from './committed-log.mjs';
+import { readSeq, DEFAULT_MAX_CATCHUP_BYTES, DEFAULT_MAX_CATCHUP_EVENTS } from './committed-log.mjs';
 import { currentCompositeSeq, currentDeclarationWideSeq, minCompositeSeq, readCompositeChangesSince, readDeclarationWideChangesSince } from './composite-journal.mjs';
 import { compilePatchPlans } from './composite-patch-plan.mjs';
 
@@ -177,7 +177,7 @@ export class CompositePatchDelivery {
     // the wide change, subsequent catch-ups resume incremental snapshot-patch/v1
     // delivery instead of falling back permanently until retention pruning.
     const afterWideSeq = this.wideSeqByToken.get(entry.token) ?? 0;
-    const wideChanges = readDeclarationWideChangesSince(this.db, plan.declaration, afterWideSeq);
+    const wideChanges = readDeclarationWideChangesSince(this.db, plan.declaration, afterWideSeq, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES);
     if (wideChanges.length > 0) {
       return { kind: 'snapshot-fallback', reason: 'declaration-wide-invalidation' };
     }
@@ -231,7 +231,7 @@ export class CompositePatchDelivery {
         // movement throws into the retry below.
         const anchorFenceBeforeCapture = readSeq(this.db, input.scope);
         const wideSeqBeforeCapture = Math.max(afterWideSeq, currentDeclarationWideSeq(this.db));
-        if (readDeclarationWideChangesSince(this.db, plan.declaration, afterWideSeq).length > 0) {
+        if (readDeclarationWideChangesSince(this.db, plan.declaration, afterWideSeq, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES).length > 0) {
           return { kind: 'snapshot-fallback', reason: 'declaration-wide-invalidation' };
         }
         capturedAnchorFence = anchorFenceBeforeCapture;
@@ -256,7 +256,7 @@ export class CompositePatchDelivery {
         // Re-check for any declaration-wide invalidation that committed while
         // projection awaited authorization so we never advance wideSeq past an
         // unabsorbed invalidation.
-        if (readDeclarationWideChangesSince(this.db, plan.declaration, afterWideSeq).length > 0) {
+        if (readDeclarationWideChangesSince(this.db, plan.declaration, afterWideSeq, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES).length > 0) {
           return { kind: 'snapshot-fallback', reason: 'declaration-wide-invalidation' };
         }
         if (projection.revokedAnchor === false && projection.operations.length >= 0 && input.after.composite > toComposite) {

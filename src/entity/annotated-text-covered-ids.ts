@@ -8,6 +8,7 @@
 // annotation set.
 
 import { projectEndpointToOffset, type ContinuousTextFamily } from '../annotated-text-continuous.ts';
+import { AnnotatedTextLostAnchorError } from './annotated-text-lost-anchor.ts';
 
 export function coveredAnnotationIds(
   images: readonly { id: string; memberships: readonly { start: unknown; end: unknown }[] }[],
@@ -18,10 +19,20 @@ export function coveredAnnotationIds(
   const ids = new Set<string>();
   for (const image of images) {
     for (const membership of image.memberships) {
-      // projectEndpointToOffset validates the structural endpoint; a malformed
-      // stored membership fails closed instead of silently losing coverage.
-      const start = projectEndpointToOffset(family, membership.start as Parameters<typeof projectEndpointToOffset>[1]);
-      const end = projectEndpointToOffset(family, membership.end as Parameters<typeof projectEndpointToOffset>[1]);
+      // A genuinely lost anchor (basis no longer dominated) means this
+      // membership cannot cover the window — degrade to not-covered so
+      // planners mismatch into a durable noop instead of throwing out of
+      // the handler (the compound planner's typed-guard pattern). Other
+      // projection failures are internal bugs and keep throwing.
+      let start: number;
+      let end: number;
+      try {
+        start = projectEndpointToOffset(family, membership.start as Parameters<typeof projectEndpointToOffset>[1]);
+        end = projectEndpointToOffset(family, membership.end as Parameters<typeof projectEndpointToOffset>[1]);
+      } catch (error) {
+        if (error instanceof AnnotatedTextLostAnchorError) continue;
+        throw error;
+      }
       if (Math.min(end, to) - Math.max(start, from) > 0) {
         ids.add(image.id);
         break;

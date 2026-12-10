@@ -14,6 +14,7 @@ import {
 import { canonicalTextOp,                        } from '../annotated-text.mjs';
 import { rgaTraversal } from '../annotated-text-family.mjs';
 import { coveredAnnotationIds } from './annotated-text-covered-ids.mjs';
+import { AnnotatedTextLostAnchorError } from './annotated-text-lost-anchor.mjs';
 
 import * as eventHandles from '../event-handle.mjs';
 import { decodeLogRowData,                 } from '../committed-log.mjs';
@@ -135,10 +136,19 @@ function currentMatchesSource({
     } else {
       if (current === undefined || current.family !== capturedById.get(id)?.family) return false;
     }
-    const actualRanges = current.memberships.map((membership) => ({
-      start: projectEndpointToOffset(context.family, membership.start) - from,
-      end: projectEndpointToOffset(context.family, membership.end) - from,
-    }));
+    let actualRanges                                       ;
+    try {
+      actualRanges = current.memberships.map((membership) => ({
+        start: projectEndpointToOffset(context.family, membership.start) - from,
+        end: projectEndpointToOffset(context.family, membership.end) - from,
+      }));
+    } catch (error) {
+      // Lost anchor = target drift: report no-match so the planner records
+      // a durable noop instead of throwing out of the handler (compound
+      // planner's typed-guard pattern). Other failures keep throwing.
+      if (error instanceof AnnotatedTextLostAnchorError) return false;
+      throw error;
+    }
     const expectedRanges = transition.ranges;
     if (JSON.stringify(actualRanges) !== JSON.stringify(expectedRanges)) return false;
     if (expectedRanges.length === 0 && current.orphan == null) return false;

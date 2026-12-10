@@ -98,7 +98,7 @@ function makeStore({ db = freshDbName(), server, kinds, locks: _locks, seedRows 
     baseUrl: 'http://test',
     name: 'Todo',
     path: '/todos',
-    local: { name: overrides.db ?? db, outbox: OUTBOX_TUNING },
+    local: { name: overrides.db ?? db, outbox: overrides.outbox ?? OUTBOX_TUNING },
     channel: overrides.channel ?? channel,
     fetchImpl: overrides.fetch ?? transport.fetch,
     locks: overrides.locks,
@@ -826,4 +826,53 @@ test('one coordinator routes both durable lanes and suspends without deleting ei
     ['text-suspended', true],
   ]);
   assert.ok(calls.some(([name]) => name === 'action-close'));
+});
+// ---------------------------------------------------------------------------
+// Retry wakeup — an early-firing retry timer must not strand the queue
+// ---------------------------------------------------------------------------
+
+describe('retry wakeup', () => {
+  it('a retry timer firing before retryUntil reschedules and resends the same actionId', async () => {
+    const { server, transport, make } = makeStore({
+      seedRows: { 1: { id: '1', title: 'start' } },
+    });
+    // Slow backoff so the wakeup's clock can be skewed well before it fires.
+    const store = await make({ outbox: { retryBaseMs: 400, retryMaxMs: 400 } });
+    const list = store.subscribe('1', {});
+    await list.ready;
+
+    // The first send fails offline; noteFailure() arms the 400ms retry timer.
+    transport.gate.online = false;
+    const result = await store.update('1', { title: 'eventual' });
+    assert.equal(result.status, 'queued');
+    await waitFor(() => {
+      const [entry] = store.outbox();
+      return entry?.status === 'queued' && entry.attempts >= 1;
+    });
+    // Let the failure land (backoff armed) before skewing the clock — the
+    // skew must apply at wakeup time, not when retryUntil is computed.
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Force the early-fire path: hold Date.now() 150ms behind the timer
+    // clock so the wakeup runs at retryUntil-150. kick()'s backoff gate
+    // rejects that wakeup; a wakeup that does not re-arm strands the queue
+    // (retryTimer already null, nothing scheduled) until an external kick.
+    const realNow = Date.now;
+    Date.now = () => realNow() - 150;
+    try {
+      transport.gate.online = true; // ready whenever the wakeup lands; no flushOutbox()
+      await waitFor(
+        () => transport.calls.filter((c) => c.method === 'PATCH').length === 1,
+        { timeoutMs: 3000 },
+      );
+      assert.equal(transport.calls[0].actionId, result.actionId, 'the resend reuses the same actionId');
+      await waitFor(() => pendingCount(store) === 0);
+      await waitFor(() => list.state.title === 'eventual');
+      assert.equal(transport.calls.filter((c) => c.method === 'PATCH').length, 1, 'exactly one resend');
+      assert.equal(server.state.rows.get('1').title, 'eventual');
+    } finally {
+      Date.now = realNow;
+      store.close();
+    }
+  });
 });

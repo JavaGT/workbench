@@ -282,17 +282,24 @@ export function createOutbox({ log, broadcast, options = {} }) {
     }
   }
 
+  // Ported from main 4e49bfa0 (extracted-module home): a timer firing just
+  // before retryUntil must re-arm instead of stranding the queue behind
+  // kick()'s backoff gate with nothing scheduled.
+  function scheduleRetryWakeup(delayMs) {
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      const remainingMs = retryUntil - Date.now();
+      if (remainingMs > 0) scheduleRetryWakeup(remainingMs);
+      else kick();
+    }, delayMs);
+    retryTimer.unref?.();
+  }
+
   function noteFailure() {
     retryFailures += 1;
     const delay = Math.min(cfg.retryBaseMs * 2 ** (retryFailures - 1), cfg.retryMaxMs);
     retryUntil = Date.now() + delay;
-    if (!retryTimer) {
-      retryTimer = setTimeout(() => {
-        retryTimer = null;
-        kick();
-      }, delay);
-      retryTimer.unref?.();
-    }
+    if (!retryTimer) scheduleRetryWakeup(delay);
   }
 
   function noteSuccess() {

@@ -53,38 +53,55 @@ function listFiles(dir) {
 	return out;
 }
 
-function expandPattern(token) {
-	let base;
-	if (token.startsWith('build/')) base = join(root, 'build');
-	else if (token.startsWith('public/')) base = join(root, 'public');
-	else base = root;
-	const files = listFiles(base);
-	const suffix = token.split('/').pop();
-	// Convert the single-segment `*` wildcard to a regex.
-	const regex = new RegExp('^' + suffix.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]+') + '$');
-	return files.filter((file) => regex.test(relative(base, file).split('/').pop() ?? ''));
+// Expand a PATTERN token segment-wise against repo-relative paths. The
+// directory segment is part of the contract: `entity/*.mjs` must not match
+// build/*.mjs by basename, and a bare `http-response*.mjs` matches only at
+// the build root (the BUILD class convention). `*` never crosses `/`.
+function segmentRegex(segment) {
+	return new RegExp('^' + segment.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]+') + '$');
 }
 
-function resolveToken(token) {
+function expandPattern(token, baseRoot = root) {
+	let base;
+	let pattern;
+	if (token.startsWith('build/')) {
+		base = join(baseRoot, 'build');
+		pattern = token.slice('build/'.length);
+	} else if (token.startsWith('public/')) {
+		base = join(baseRoot, 'public');
+		pattern = token.slice('public/'.length);
+	} else {
+		base = join(baseRoot, 'build');
+		pattern = token;
+	}
+	const segmentRes = pattern.split('/').map(segmentRegex);
+	return listFiles(base).filter((file) => {
+		const parts = relative(base, file).split('/');
+		return parts.length === segmentRes.length
+			&& parts.every((part, i) => segmentRes[i].test(part));
+	});
+}
+
+function resolveToken(token, baseRoot = root) {
 	switch (classify(token)) {
 		case 'GLOB-DOC':
 			return { ok: true, kind: 'GLOB-DOC', skipped: true };
 		case 'PATTERN': {
-			const matches = expandPattern(token);
+			const matches = expandPattern(token, baseRoot);
 			if (matches.length === 0) {
 				return { ok: false, kind: 'PATTERN', error: `pattern matched 0 files` };
 			}
-			return { ok: true, kind: 'PATTERN', matches: matches.map((m) => relative(root, m)) };
+			return { ok: true, kind: 'PATTERN', matches: matches.map((m) => relative(baseRoot, m)) };
 		}
 		case 'PUBLIC': {
-			const path = join(root, token);
+			const path = join(baseRoot, token);
 			if (!existsSync(path)) return { ok: false, kind: 'PUBLIC', error: `public token missing: ${token}` };
-			return { ok: true, kind: 'PUBLIC', path: relative(root, path) };
+			return { ok: true, kind: 'PUBLIC', path: relative(baseRoot, path) };
 		}
 		case 'BUILD': {
-			const path = join(root, 'build', token);
+			const path = join(baseRoot, 'build', token);
 			if (!existsSync(path)) return { ok: false, kind: 'BUILD', error: `build token missing: build/${token}` };
-			return { ok: true, kind: 'BUILD', path: relative(root, path) };
+			return { ok: true, kind: 'BUILD', path: relative(baseRoot, path) };
 		}
 		default:
 			return { ok: false, kind: 'UNCLASSIFIED', error: `unclassified token shape: ${token}` };

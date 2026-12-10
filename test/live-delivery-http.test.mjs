@@ -87,8 +87,12 @@ test('HTTP delivery logs bootstrap exceptions before returning a sanitized failu
       },
     }]);
     // The sanitized failure now carries the underlying framework error so a
-    // client's bootstrap failure is diagnosable (message only, no stack).
-    assert.deepEqual(await response.json(), { error: 'live delivery unavailable: offset is outside text bounds' });
+    // client's bootstrap failure is diagnosable (message only, no stack), in
+    // the canonical failure envelope every transport shares (#223).
+    assert.deepEqual(await response.json(), {
+      ok: false,
+      failure: { category: 'invalid-input', message: 'live delivery unavailable: offset is outside text bounds' },
+    });
   } finally { server.close(); }
 });
 
@@ -119,6 +123,36 @@ test('HTTP delivery reports an initial subscription revocation as forbidden', as
   try {
     assert.equal((await fetch(`${baseUrl}/events?scope=x&after=0`)).status, 403);
   } finally { server.close(); }
+});
+
+// CLOSEOUT #223: one denial shape across transports. A denied live principal
+// (subscription revoked before the stream starts, or principal resolution
+// failing) must serialize through the SAME canonical failure envelope REST
+// uses (sendFailure/failureResponse: { ok:false, failure:{category,message} })
+// — never a transport-local { error } body that drops the 'denied' category.
+test('HTTP delivery denial uses the canonical failure envelope, identical to REST', async () => {
+  const expected = { ok: false, failure: { category: 'denied', message: 'access denied' } };
+  const revokedDelivery = {
+    bootstrap: async () => ({ kind: 'revoked' }),
+    catchup: async () => ({ kind: 'revoked' }),
+    subscribe: async ({ revoke }) => { revoke(); return { activate: async () => undefined }; },
+  };
+  const revoked = await serve(createLiveDeliveryHttpHandler({ delivery: revokedDelivery, principalOf: () => ({ type: 'user', id: 'u1' }) }));
+  try {
+    const res = await fetch(`${revoked.baseUrl}/events?scope=x&after=0`);
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), expected);
+  } finally { revoked.server.close(); }
+
+  const unresolved = await serve(createLiveDeliveryHttpHandler({
+    delivery: revokedDelivery,
+    principalOf: () => { throw new Error('no session'); },
+  }));
+  try {
+    const res = await fetch(`${unresolved.baseUrl}/events?scope=x&after=0`);
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), expected);
+  } finally { unresolved.server.close(); }
 });
 
 test('HTTP SSE terminal revoke ends the response and releases capacity for a second stream', async () => {

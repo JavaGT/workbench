@@ -8,6 +8,7 @@ import type { Principal } from './principal.ts';
 import type { FrameworkLog } from './log.ts';
 import type { PublicCursor, AnnotatedTextDocument, OwnedLiveDelivery } from './live-delivery-public.ts';
 import { envelopeDiagnostics } from './event-delivery.ts';
+import { failureForHttpError, failureResponse } from './http-failure.ts';
 import { compressPayloadAsync, mergeVaryHeader } from './http-response.ts';
 
 const JSON_LIMIT = 1024 * 1024;
@@ -17,9 +18,14 @@ function requestUrl(req: IncomingMessage): URL {
   return new URL(req.url ?? '/', 'http://workbench.local');
 }
 
+// One denial/failure envelope across transports (CLOSEOUT #223): serialize
+// through the shared http-failure seam, exactly like http-routes-shared's
+// reject — status and message preserved, category derived by the shared
+// legacy-status grammar (403 -> 'denied', 400 -> 'invalid-input', ...).
 function reject(res: ServerResponse, status: number, message: string): void {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(JSON.stringify({ error: message }));
+  const { status: failureStatus, body } = failureResponse(failureForHttpError({ status, message }), { status });
+  res.writeHead(failureStatus, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(body));
 }
 
 function scopeFrom(url: URL): string | null {

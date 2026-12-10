@@ -54,7 +54,8 @@ export const SCHEMA_MAINTENANCE_TABLE_DDL = `CREATE TABLE IF NOT EXISTS ${SCHEMA
   state TEXT NOT NULL,
   progress TEXT NOT NULL,
   attempts INTEGER NOT NULL,
-  lastError TEXT
+  lastError TEXT,
+  checksum TEXT
 )`;
 
 // The full operational-ledger DDL set, consumed by the framework census and

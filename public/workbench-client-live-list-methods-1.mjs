@@ -6,6 +6,9 @@ import { LiveList } from './workbench-client-live-list.mjs';
 const LiveListMethods = {
 _onCheckpoint(currentSeq) {
     if (this._closed || !this._ready || currentSeq <= this._cursor) return;
+    // Checkpoint seq is server-seen past our cursor: remember it as the
+    // gap floor so an empty replay escalates instead of idling.
+    this._noteGapFloor(currentSeq);
     this._resync().catch(() => {});
   },
 _onLiveResync(control) {

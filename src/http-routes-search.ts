@@ -32,6 +32,15 @@ import {
 
 type SearchMode = 'fts' | 'vector' | 'hybrid';
 
+// Client-safe error surface: authored client-validation errors (the
+// RangeError family — SearchWindowValidationError, RRF k/weight checks)
+// carry safe messages worth returning. Everything else — raw SQLite/engine
+// errors naming generation tables, codes, or paths — collapses to the
+// generic fallback; detail stays server-side (registry lastError, logs).
+function clientErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof RangeError ? err.message : fallback;
+}
+
 function resolveSearchMode(body: Record<string, unknown>): SearchMode | null {
   if (body.mode !== undefined) {
     return body.mode === 'fts' || body.mode === 'vector' || body.mode === 'hybrid' ? body.mode : null;
@@ -335,7 +344,7 @@ export async function handleSearchRoute(
   try {
     window = searchWindow(body);
   } catch (err) {
-    reject(res, 400, err instanceof Error ? err.message : 'invalid search window');
+    reject(res, 400, clientErrorMessage(err, 'invalid search window'));
     return true;
   }
 
@@ -417,10 +426,10 @@ export async function handleSearchRoute(
         cancelled: result.cancelled === true,
         timedOut: result.timedOut === true,
         truncated: page.truncated,
-        ...(failure ? { error: failure.message ?? 'hybrid search failed' } : {}),
+        ...(failure ? { error: 'hybrid search failed' } : {}),
       });
     } catch (err) {
-      reject(res, 400, err instanceof Error ? err.message : 'invalid hybrid search request');
+      reject(res, 400, clientErrorMessage(err, 'invalid hybrid search request'));
       return true;
     }
     return true;
@@ -456,7 +465,7 @@ export async function handleSearchRoute(
       return true;
     }
     if (!outcome.ok && !outcome.cancelled && !outcome.timedOut && outcome.lastError) {
-      reject(res, 400, outcome.lastError.message ?? 'invalid search request');
+      reject(res, 400, 'invalid search request');
       return true;
     }
     sendJson(res, 200, {
@@ -469,10 +478,10 @@ export async function handleSearchRoute(
       cancelled: outcome.cancelled === true,
       timedOut: outcome.timedOut === true,
       truncated: page.truncated,
-      ...(outcome.lastError ? { error: outcome.lastError.message } : {}),
+      ...(outcome.lastError ? { error: 'search failed' } : {}),
     });
   } catch (err) {
-    reject(res, 400, err instanceof Error ? err.message : 'invalid search request');
+    reject(res, 400, clientErrorMessage(err, 'invalid search request'));
     return true;
   }
   return true;

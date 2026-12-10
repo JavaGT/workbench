@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>annotated-doc - Workbench floor</title>
   <style>
-    :root { color-scheme:light dark; --bg:#f6f7f9; --panel:#fff; --line:#d8dce3; --muted:#667085; --accent:#1d4ed8; --danger:#b91c1c; --ok:#15803d; }
+    :root { color-scheme:light; --bg:#f6f7f9; --panel:#fff; --line:#d8dce3; --muted:#667085; --accent:#1d4ed8; --danger:#b91c1c; --ok:#15803d; }
     * { box-sizing:border-box; }
     body { margin:0; min-height:100vh; color:#111; background:var(--bg); font:14px/1.45 system-ui,sans-serif; }
     header { display:flex; gap:12px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
@@ -13,7 +13,7 @@
     header .meta { margin-left:auto; color:var(--muted); font-size:12px; }
     main { display:grid; grid-template-columns:240px 1fr; height:calc(100vh - 45px); }
     aside { overflow:auto; padding:12px; border-right:1px solid var(--line); background:var(--panel); }
-    button { padding:7px 10px; border:1px solid var(--line); border-radius:7px; background:var(--panel); cursor:pointer; }
+    button { padding:7px 10px; border:1px solid var(--line); border-radius:7px; background:var(--panel); color:#111; cursor:pointer; }
     button:disabled { opacity:.5; cursor:default; }
     #create { width:100%; margin-bottom:4px; color:#fff; border-color:var(--accent); background:var(--accent); }
     #delete-all { width:100%; margin-bottom:12px; color:var(--danger); }
@@ -55,7 +55,7 @@
     #editor [data-annotation-families~="sensitive"] { background:#111; color:#fff; border-radius:3px; padding:0 2px; box-shadow:inset 0 0 0 1px #000; }
     #editor [data-restricted="true"] { background:#111; color:#fff; border-radius:3px; padding:0 2px; box-shadow:inset 0 0 0 1px #000; }
     #editor [data-active-annotation="true"] { background:#f59e0b !important; box-shadow:inset 0 -2px #b45309; }
-    #editor:empty::before { color:#98a2b3; content:attr(data-placeholder); }
+    #editor:empty::before { color:var(--muted); content:attr(data-placeholder); }
     .codebook-entry { display:flex; gap:6px; align-items:center; margin-bottom:6px; padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--panel); }
     .codebook-entry .codebook-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
     .codebook-entry select { padding:2px 4px; font-size:11px; }
@@ -167,7 +167,7 @@
   <script type="module">
     import { bindAnnotatedTextEditor, createAnnotatedTextHttpSession } from '/workbench.mjs';
     import { DocClient } from '/client-handle.mjs';
-    import { awaitSettlement, createCommentPanel } from '/comment-panel.mjs';
+    import { awaitSettlement, commentIdsKeyFor, createCommentPanel, createCommentThreadRefreshGate, needsCommentThreadRefresh } from '/comment-panel.mjs';
     import { CODEBOOK_COLORS, createCodebookPanel } from '/codebook-panel.mjs';
 
     const $ = (id) => document.getElementById(id);
@@ -185,6 +185,11 @@
     let editorBinding = null;
     let unsubscribe = null;
     let commentThreads = [];
+    // Live-render thread-refresh dedupe (#259) plus the in-flight refresh it
+    // started. A refresh re-renders through renderSession, so the gate stops
+    // it looping.
+    const commentThreadRefreshGate = createCommentThreadRefreshGate();
+    let commentThreadRefreshInFlight = null;
     let openChain = Promise.resolve();
     const openingIds = new Set();
     // A click to create or select a document wins over the asynchronous startup
@@ -268,7 +273,7 @@
       if (!docs.length) {
         const empty = document.createElement('p');
         empty.textContent = 'no documents yet';
-        empty.style.cssText = 'color:#98a2b3;margin:8px 4px';
+        empty.style.cssText = 'color:var(--muted);margin:8px 4px';
         $('list').append(empty);
         return;
       }
@@ -395,6 +400,7 @@
       editorBinding = null;
       session = null;
       commentThreads = [];
+      commentThreadRefreshGate.reset();
       panel.renderAnnotations(null);
       panel.renderCodes(null, { codebook });
       $('live-state').querySelector('pre').textContent = 'null';
@@ -420,6 +426,7 @@
       });
       panel.renderAnnotationColors(document, codebook);
       $('live-state').querySelector('pre').textContent = JSON.stringify(document ?? null, null, 2);
+      maybeRefreshCommentThreads(document);
     }
 
     function withTimeout(promise, ms, message) {
@@ -812,6 +819,37 @@
       if (!response.ok) throw new Error(`comments failed (${response.status})`);
       commentThreads = (await response.json()).threads ?? [];
       renderSession();
+    }
+
+    // Live-render thread refresh (#259): the session subscription renders
+    // every committed snapshot — our own echoes and foreign clients' comment
+    // events alike — so a comment annotation with no loaded thread shows up
+    // here even when this tab never called addCommentMarker. The gate starts
+    // a refresh when the comment-id set changes and some thread is missing;
+    // it records the set only when a fetch actually starts, so a comment
+    // arriving mid-fetch is picked up by the completion re-check instead of
+    // being consumed (#369). A failed fetch resets the gate so the next
+    // render can retry.
+    function maybeRefreshCommentThreads(document) {
+      if (!document || !currentId) return;
+      const startsFetch = commentThreadRefreshGate.tryStart(commentIdsKeyFor(document), {
+        inFlight: Boolean(commentThreadRefreshInFlight),
+        needsRefresh: needsCommentThreadRefresh(document, commentThreads),
+      });
+      if (!startsFetch) return;
+      let succeeded = false;
+      commentThreadRefreshInFlight = refreshCommentThreads()
+        .then(() => {
+          succeeded = true;
+        })
+        .catch((error) => {
+          commentThreadRefreshGate.reset();
+          reportError(error);
+        })
+        .finally(() => {
+          commentThreadRefreshInFlight = null;
+          if (succeeded) maybeRefreshCommentThreads(session?.document);
+        });
     }
     try {
       await loadCodebook();

@@ -661,20 +661,24 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
         // One committed MAX(seq) snapshot for this iteration, taken in the
         // same synchronous stretch as both shared reads it validates.
         const maxSeq = sharedReadMaxSeq(sub.scope);
-        let events: Array<{ seq: number } & Readonly<Record<string, unknown>>>;
-        // Bounded page (#332): budget+1 rows; the extra row proves a longer history exists (hasMore).
-        try {
-          events = readSinceShared(sub.scope, sub.cursor, maxSeq, maxCatchupEvents + 1) as unknown as Array<{ seq: number } & Readonly<Record<string, unknown>>>;
-        } catch (err) {
-          log?.error?.('live', 'readSince failed', { scope: sub.scope, cursor: sub.cursor, err: String(err) });
-          removeSub(subId);
-          throw new Error(`readSince failed for scope '${sub.scope}'`);
-        }
         const auth = reauthFor(sub.entityRec, sub.principal, handle, false, maxSeq);
         // A successful reauthorization means the grant exists again — stale
         // invalidation dedup keys for this scope must not suppress a FUTURE
         // invalidation.
         if (auth) prunePublishedRevocations(sub.scope);
+        // Budget pre-check (#332): an authorized replay past the count/stored-bytes budget resyncs below without decoding the page; an unauthenticated catch-up still reads the capped page to classify terminal removals.
+        const overCatchupBudget = auth ? exceedsCatchupBudget(sub.scope, sub.cursor) : false;
+        let events: Array<{ seq: number } & Readonly<Record<string, unknown>>> = [];
+        // Bounded page (#332): budget+1 rows; the extra row proves a longer history exists (hasMore).
+        if (!overCatchupBudget) {
+          try {
+            events = readSinceShared(sub.scope, sub.cursor, maxSeq, maxCatchupEvents + 1) as unknown as Array<{ seq: number } & Readonly<Record<string, unknown>>>;
+          } catch (err) {
+            log?.error?.('live', 'readSince failed', { scope: sub.scope, cursor: sub.cursor, err: String(err) });
+            removeSub(subId);
+            throw new Error(`readSince failed for scope '${sub.scope}'`);
+          }
+        }
         // A removal deletes its authorization subject, so it cannot be
         // re-authorized against a current row. Without that row, only terminal
         // removals for this entity may be projected; other committed rows in
@@ -699,8 +703,8 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
           removeSub(subId); log?.error?.('live', 'subscribe denied', { scope: sub.scope }); return;
         }
         if (!sub.active) return;
-        // Catch-up budget (#332): re-authorized (terminal-removal batches bypass). Over-budget: deliver only the resync envelope, cursor unmoved.
-        if (auth && events.length > 0 && (hasMore || exceedsCatchupBudget(sub.scope, sub.cursor))) {
+        // Catch-up budget (#332): re-authorized (terminal-removal batches bypass). Over-budget: deliver only the resync envelope, cursor unmoved. The pre-decode arm skips the page read entirely; the post-read arm still catches commits landing during reauthorization.
+        if (auth && (overCatchupBudget || (events.length > 0 && (hasMore || exceedsCatchupBudget(sub.scope, sub.cursor))))) {
           const pendingResync = sub.resyncEnvelope;
           const envelope = pendingResync ?? { type: 'resync', entity: handle.entity, id: handle.id, seq: sub.cursor, reason: 'recipient-snapshot-required' };
           try { await sub.deliver([envelope]); } catch (err) {

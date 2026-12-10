@@ -442,7 +442,7 @@ test('LiveList.canFold and status getter are declared and implemented', () => {
     ['Doc.created', true], ['Doc.updated', true], ['Doc.removed', true],
     ['Doc.body.applied', true], ['Doc.items.inserted', true], ['Doc.items.moved', true],
     ['Doc.items.reordered', true], ['Doc.log.appended', true], ['Doc.members.added', true],
-    ['Doc.members.changed', true], ['Doc.members.removed', true],
+    ['Doc.members.roleChanged', true], ['Doc.members.changed', false], ['Doc.members.removed', true],
     ['Doc.unknown', false], ['Doc.body.unhandled', false], ['Doc', false], ['', false],
   ]) {
     const list = Object.create(client.LiveList.prototype);

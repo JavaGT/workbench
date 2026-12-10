@@ -327,6 +327,51 @@ test('end-to-end: an update by a principal out of scope on the current row stays
   assert.equal(denied.failure.category, 'denied');
 });
 
+test('end-to-end: update of a field whose .can denies write is forbidden even when the row grant allows write (#192)', async (t) => {
+  // Row grant: everyone may read/write. `secret` field .can: owner only.
+  // Row admission passes for bob; the field write floor must still deny.
+  const declaration = entity('Doc', {
+    title: text(),
+    owner: text(),
+    secret: text().can(async ({ is }) => (await is.owner() ? grant(read, write) : grant())),
+    checks: {
+      owner: ({ entity: row, principal }) => row.owner === principal.id,
+    },
+    grant: () => [scope(() => everyone()).can(async () => grant(read, write, subscribe))],
+  });
+  const db = new DatabaseSync(':memory:');
+  for (const sql of generateDDL(declaration)) db.exec(sql);
+  db.prepare('INSERT INTO Doc (id, title, owner, secret) VALUES (?, ?, ?, ?)').run('d1', 'Report', 'alice', 'top-secret-value');
+  const app = workbench({ db, entities: [declaration] });
+  app.listen(0);
+  t.after(() => { app.httpServer.close(); db.close(); });
+  await app.ready;
+
+  const denied = await app.dispatch({
+    actionId: 'bob-secret-edit', type: 'Doc.update',
+    payload: { id: 'd1', secret: 'pwned' }, principal: bob,
+  });
+  assert.equal(denied.ok, false, 'bob is denied by the secret field .can write floor');
+  assert.equal(denied.failure.category, 'denied');
+  assert.equal(denied.failure.message, 'forbidden');
+  assert.equal(db.prepare('SELECT secret FROM Doc WHERE id = ?').get('d1').secret, 'top-secret-value', 'the denied field edit leaves the row unchanged');
+
+  // Bob may still edit inherit fields the row grant covers.
+  const rename = await app.dispatch({
+    actionId: 'bob-rename', type: 'Doc.update',
+    payload: { id: 'd1', title: 'BobTitle' }, principal: bob,
+  });
+  assert.equal(rename.ok, true, 'bob may update fields without their own .can');
+
+  // The field owner passes her own .can floor.
+  const allowed = await app.dispatch({
+    actionId: 'alice-secret-edit', type: 'Doc.update',
+    payload: { id: 'd1', secret: 'alice-new-value' }, principal: alice,
+  });
+  assert.equal(allowed.ok, true, 'alice may update her owner-only field');
+  assert.equal(db.prepare('SELECT secret FROM Doc WHERE id = ?').get('d1').secret, 'alice-new-value');
+});
+
 // ---- HTTP: CRDT checkpoints and catch-up lifecycle data respect field-read admission ----
 
 // A Doc whose `body` (CRDT text) and `secret` (plain text) fields are readable/

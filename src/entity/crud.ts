@@ -26,6 +26,7 @@ import { fieldKindContribution, resolveFieldKindEventScope } from '../strategy/i
 import '../annotated-text-field.ts';
 import { CASCADE_DESCENDANT, CASCADE_PREAUTHORIZED, CASCADE_PREIMAGE } from './removal-cascade.ts';
 import { admitRowTransition } from '../field-admission.ts';
+import { write } from '../grant.ts';
 import { admitsInvitationRemoval, admitInvitationAcceptance } from '../auth/invitation-acceptance-authority.ts';
 import { rawRow } from './query.ts';
 import {
@@ -342,6 +343,27 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
           authorization,
         }))) {
           throw Object.assign(new Error('forbidden'), { status: 403 });
+        }
+        // Field write floor (#192): row admission alone is not sufficient for
+        // a payload field that declares its own `.can`. Such a field must
+        // also grant write on the CURRENT row (evaluated before the edit, so
+        // the edit cannot grant itself), through the same admission seam.
+        // Fields without `.can` strong-inherit the row grant the transition
+        // check above already evaluated, so they are not re-decided here.
+        for (const fieldName of Object.keys(validatedFields)) {
+          const descriptor = fields[fieldName];
+          if (!descriptor || typeof descriptor.access !== 'function') continue;
+          if (!(await admitRowTransition({
+            entity: record,
+            verb: 'update',
+            fieldName,
+            capability: write,
+            before: materializedBefore,
+            principal,
+            authorization,
+          }))) {
+            throw Object.assign(new Error('forbidden'), { status: 403 });
+          }
         }
       }
       const result = [{

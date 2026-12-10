@@ -21,6 +21,7 @@ import { annotationRangeRows, attachAnnotationRange, canonicalEndpointJSON, load
 import { normalizeOperatedEvent,                                                       } from './annotated-text-operated-event.mjs';
 import {
   computeAffectedClosure,
+  declarationFingerprintMatches,
   digestAffectedClosure,
   reduceRegionPostimage,
   regionDeclarationFingerprint,
@@ -1012,7 +1013,11 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }
     || JSON.stringify(closure.map((image) => image.id)) !== JSON.stringify(canonical.affectedIds)) {
     throw new Error(REGION_POSTIMAGE_DISAGREES);
   }
-  if (canonical.declarationFingerprint !== regionDeclarationFingerprint(declarations)
+  // Legacy acceptance: pre-unification events for access-only protecting
+  // families stored a fingerprint computed without accessPolicySource
+  // (see legacyRegionDeclarationFingerprint). Accepting it keeps stored
+  // history projectable after upgrade; new emissions use the current one.
+  if (!declarationFingerprintMatches(canonical.declarationFingerprint, declarations)
     || JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {
     throw new Error('region witness disagrees with operated event');
   }

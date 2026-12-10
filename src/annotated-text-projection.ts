@@ -18,6 +18,7 @@ import { annotationRangeRows, attachAnnotationRange, canonicalEndpointJSON, load
 import { normalizeOperatedEvent, type CanonicalOperatedEvent, type CanonicalRegionEdit } from './annotated-text-operated-event.ts';
 import {
   computeAffectedClosure,
+  declarationFingerprintMatches,
   digestAffectedClosure,
   reduceRegionPostimage,
   regionImageFromStored,
@@ -989,9 +990,10 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
   }
   const declarations = regionDeclarations(descriptor);
   // Replay ordering is fixed by the stored fingerprint (v2 codepoint for new writes,
-  // v1 locale for older stored events); matching neither fails closed here.
+  // v1 locale for older stored events incl. pre-unification access-only ones); no match fails closed.
   const storedFingerprint = canonical.declarationFingerprint;
-  const ordering = regionOrderingForStoredFingerprint(declarations, storedFingerprint);
+  const ordering = regionOrderingForStoredFingerprint(declarations, storedFingerprint)
+    ?? (declarationFingerprintMatches(storedFingerprint, declarations) ? 'legacy-locale' : null);
   if (ordering === null || storedFingerprint === null) throw new Error('region witness disagrees with operated event');
   const stored = loadAnnotationImages(db, { prefix, documentId: canonical.id, declarations });
   const images: RegionAnnotationImage[] = stored.map((image) => (
@@ -1011,7 +1013,11 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
     || JSON.stringify(closure.map((image) => image.id)) !== JSON.stringify(canonical.affectedIds)) {
     throw new Error(REGION_POSTIMAGE_DISAGREES);
   }
-  if (JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {
+  // Legacy acceptance: pre-unification events for access-only protecting
+  // families stored a fingerprint computed without accessPolicySource.
+  // Accepting it keeps stored history projectable; new emissions use the current one.
+  if (!declarationFingerprintMatches(canonical.declarationFingerprint, declarations)
+    || JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {
     throw new Error('region witness disagrees with operated event');
   }
   let afterFamily;

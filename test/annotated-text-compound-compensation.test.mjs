@@ -35,7 +35,9 @@ import { readAnnotatedTextFamilyCheckpoint } from '../build/annotated-text-autho
 import { attachAnnotationRange, loadAnnotationImages } from '../build/annotated-text-storage.mjs';
 import {
   computeAffectedClosure,
+  declarationFingerprintMatches,
   digestAffectedClosure,
+  legacyRegionDeclarationFingerprint,
   regionDeclarationFingerprint,
 } from '../build/annotated-text-region-reducer.mjs';
 import { regionDeclarationsFor } from '../build/entity/annotated-text-region-declarations.mjs';
@@ -486,6 +488,21 @@ test('durable declaration fingerprint matches replay identity for an access-only
   assert.equal(durable.operation.declarationFingerprint, replayed, 'the emitted event and replay resolve one declaration identity');
   assert.match(regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor)
     .find((entry) => entry.annotationName === 'secret').accessPolicySource, /grant\(read\)/);
+  db.close();
+});
+
+test('legacy pre-unification fingerprint is accepted for access-only protecting families', async () => {
+  const db = setupDoc({ withNote: false });
+  const app = buildApp(db, { protecting: true });
+  await app.start();
+  const descriptor = app.entities.get('CompDoc').fields.body;
+  const declarations = regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor);
+  const current = regionDeclarationFingerprint(declarations);
+  const legacy = legacyRegionDeclarationFingerprint(declarations);
+  assert.notEqual(legacy, current, 'access-only secret family: legacy (no policy source) differs from current');
+  assert.equal(declarationFingerprintMatches(current, declarations), true);
+  assert.equal(declarationFingerprintMatches(legacy, declarations), true, 'stored pre-upgrade events must remain projectable');
+  assert.equal(declarationFingerprintMatches('0'.repeat(64), declarations), false);
   db.close();
 });
 

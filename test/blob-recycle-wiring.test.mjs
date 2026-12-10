@@ -15,9 +15,8 @@ import workbench, { principal } from '../build/index.mjs';
 import { pendingBlobStager, declaredBlobField } from '../build/server.mjs';
 import { createBackupManager } from '../build/backup.mjs';
 
-async function harness(t, retention = {}) {
-  const owned = mkdtempSync(join(tmpdir(), 'wb-recycle-wiring-'));
-  const app = workbench({
+function recycleApp(owned, retention = {}) {
+  return workbench({
     db: { directory: owned, name: 'app' },
     blobRecycle: { root: owned },
     blobRetention: retention,
@@ -31,6 +30,11 @@ async function harness(t, retention = {}) {
       adoptedRecoveryTtlMs: 60_000,
     },
   });
+}
+
+async function harness(t, retention = {}) {
+  const owned = mkdtempSync(join(tmpdir(), 'wb-recycle-wiring-'));
+  const app = recycleApp(owned, retention);
   await app.start();
   t.after(async () => {
     await app.shutdown();
@@ -82,4 +86,46 @@ test('the backup-retention policy drives the recycle bin recoverable window (S6/
   assert.ok(app.blobRecycleSeam, 'the app assembled the recycle seam');
   const manager = app.createRecycleManager();
   assert.equal(manager.retentionDays, 12, 'the named backup-retention policy is the bin window source (12 days)');
+});
+
+test('a recycle-configured boot fails closed when seam assembly fails — live bytes survive (#116)', async (t) => {
+  const owned = mkdtempSync(join(tmpdir(), 'wb-recycle-failclosed-'));
+  const apps = [];
+  t.after(async () => {
+    for (const app of apps) await app.shutdown().catch(() => {});
+    rmSync(owned, { recursive: true, force: true });
+  });
+
+  // Phase 1: a normally assembled app stages a finalized live generation.
+  const first = recycleApp(owned);
+  apps.push(first);
+  await first.start();
+  const actor = principal({ type: 'user', id: 'u1' });
+  const staged = await pendingBlobStager(first, actor).stage({ scopeId: 'project:p1', resourceId: 'f1', bytes: new Uint8Array([1, 2, 3]) });
+  assert.equal((await first.dispatch({ actionId: 'upload', type: 'File.upload', scope: 'project:p1', payload: { id: 'f1', data: staged.claim }, principal: actor })).ok, true);
+  const blobId = first.db.prepare('SELECT blobId FROM _PendingBlob WHERE pendingKey = ?').get(staged.pendingKey).blobId;
+  await first.pendingBlobLifecycle.reconcile();
+  assert.deepEqual([...first.blobs.readRange(blobId)], [1, 2, 3], 'the live generation is readable before the failed boot');
+  await first.shutdown();
+
+  // Phase 2: the same recycle-configured app with assembly forced to fail
+  // must refuse to boot instead of degrading to unbinned deletion.
+  const second = recycleApp(owned);
+  apps.push(second);
+  second.createRecycleManager = () => { throw new Error('injected recycle assembly failure'); };
+  await assert.rejects(second.start(), (err) => {
+    assert.match(err.message, /blob recycle seam assembly failed/);
+    assert.match(err.message, /injected recycle assembly failure/);
+    return true;
+  });
+  assert.equal(second._startFailed, true, 'the failed assembly marks the singular boot promise failed');
+  assert.ok(!second.blobRecycleSeam, 'no seam was assembled');
+
+  // Phase 3: a clean reboot still finds the live generation intact — the
+  // failed boot discarded nothing.
+  const third = recycleApp(owned);
+  apps.push(third);
+  await third.start();
+  assert.equal(third.db.prepare('SELECT COUNT(*) AS count FROM BlobStore WHERE id = ?').get(blobId).count, 1, 'the live BlobStore row survived the failed boot');
+  assert.deepEqual([...third.blobs.readRange(blobId)], [1, 2, 3], 'the live bytes survived the failed boot');
 });

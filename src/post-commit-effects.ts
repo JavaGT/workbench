@@ -59,12 +59,9 @@ function normalizeEffects(effects: unknown): NormalizedEffect[] {
 function exactKeys(value: object, keys: string[]): boolean { return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key)); }
 
 function annotatedContribution(value: unknown): boolean {
-  // Blockless (issue #33): a contribution is one document-scoped text.insert
-  // operation — no blockId. A block-era contribution (with blockId) is still
-  // recognized so stored history remains readable until migration.
-  // (Merge note vs the b8 stack: the stack rejected blockId and admitted
-  // overlap keys at contribution level; main superseded that with fact-level
-  // overlap (#177, factLevelOverlapValid below), so HEAD policy wins here.)
+  // Blockless (issue #33): one document-scoped text.insert operation — no
+  // blockId; block-era contributions stay readable until migration. (The b8
+  // stack rejected blockId; main's fact-level overlap (#177) supersedes it.)
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   const required = ['kind', 'opId', 'anchor', 'text', 'scalarCount'];
@@ -165,11 +162,9 @@ function factLevelOverlapValid(fact: PrivateFactLike): boolean {
 }
 
 function annotatedPrivateFact(fact: PrivateFactLike): boolean {
-  // Phase B (#134): validated v3 delete-contribution facts are durable
-  // storage input — they carry the erasure prerequisite index and (Phase D)
-  // the undo payload. Canonicality is delegated to the exact-key parser so
-  // this gate can never drift from the algebra module. Checked BEFORE the v2
-  // gate because v3 facts carry their own version contract.
+  // Phase B (#134): validated v3 delete-contribution facts are durable storage
+  // input; canonicality is delegated to the exact-key parser (never drift
+  // from the algebra module). Checked BEFORE the v2 gate (own version contract).
   if (fact.kind === 'annotated-text.delete-contribution') return isDeleteFact(fact as unknown);
   if (fact.kind === 'annotated-text.native-text-history') return isNativeTextHistoryFact(fact);
   if (fact.kind === 'annotated-text.native-compensation') return isNativeCompensationFact(fact);
@@ -290,8 +285,7 @@ function canonicalPrivateFact(privateFact: unknown, required: boolean): { fact: 
   }
   // scope#992 rev 4: package-constructed compound envelopes are canonicalized
   // through the exact-key compound parser; the parser result (never the raw
-  // object) is serialized into _PrivateActionFact.fact. Legacy behavior remains
-  // unchanged for every other fact shape.
+  // object) is serialized into _PrivateActionFact.fact.
   if (compoundKindOf(fact) !== null) {
     let canonical;
     try {

@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { emailSeam, noopTransport } from '../build/email-seam.mjs';
 import { createJobQueue } from '../build/job-queue.mjs';
 import { executeFrameworkDDL } from '../build/ddl.mjs';
+import { createLog, setAmbientLog } from '../build/log.mjs';
 
 test('noopTransport is a function and resolves without throwing', async () => {
   assert.equal(typeof noopTransport, 'function');
@@ -75,24 +76,31 @@ test('emailSeam.send is a no-op warn when jobs not configured', () => {
   seam.send(null, { to: 'a@b.c', subject: 's', body: 'b' });
 });
 
-test('emailSeam.send logs a coordinated enqueue rejection instead of swallowing it', async () => {
+test('emailSeam.send logs enqueue failures (sync throw and coordinated rejection) instead of swallowing', async () => {
   const seam = emailSeam();
-  const app = {
-    jobs: { enqueue: () => Promise.reject(new Error('coordinator closed')) },
-  };
-  const errors = [];
-  const originalError = console.error;
-  console.error = (...args) => errors.push(args.join(' '));
+  const warnings = [];
+  setAmbientLog(createLog({
+    level: 'warn',
+    format: 'json',
+    output: (...args) => warnings.push(args.join(' ')),
+  }));
   try {
-    seam.send(app, { to: 'a@b.c', subject: 's', body: 'b' });
+    // Coordinated (async) rejection: logged, never unhandled.
+    seam.send(
+      { jobs: { enqueue: () => Promise.reject(new Error('coordinator closed')) } },
+      { to: 'a@b.c', subject: 's', body: 'b' },
+    );
+    // Synchronous throw: same logged path, send() does not throw.
+    seam.send(
+      { jobs: { enqueue: () => { throw new Error('queue down'); } } },
+      { to: 'a@b.c', subject: 's', body: 'b' },
+    );
     await new Promise((resolve) => setTimeout(resolve, 10));
   } finally {
-    console.error = originalError;
+    setAmbientLog(null);
   }
-  assert.ok(
-    errors.some((line) => line.includes('[email] enqueue failed') && line.includes('coordinator closed')),
-    `expected enqueue failure logged, got: ${JSON.stringify(errors)}`,
-  );
+  const failureWarns = warnings.filter((line) => line.includes('email enqueue failed'));
+  assert.equal(failureWarns.length, 2, `expected both failure modes logged, got: ${JSON.stringify(warnings)}`);
 });
 
 test('default emailSeam uses noopTransport', async () => {

@@ -165,9 +165,11 @@ test('reconcile failure on the retry timer warns and re-arms instead of swallowi
   appendLog(app.db, 'a', 1, { id: 'a1', title: 'retry' });
   await app.writeQueue.run(() => app.reconcileOperationalConsumers());
   assert.equal(delivered.length, 1);
-  // Break the failure ledger so the timer-driven reconcile throws before it
-  // can record anything (the previously silent stall-until-next-commit path).
-  app.db.exec('DROP TABLE _OperationalConsumerFailure');
+  // Break the failure ledger (rename, like a mid-migration window) so the
+  // timer-driven reconcile throws before it can record anything. The retry
+  // arm must survive the unreadable ledger, warn, and — once the ledger is
+  // restored — redeliver WITHOUT any new commit (the stall this guards).
+  app.db.exec('ALTER TABLE _OperationalConsumerFailure RENAME TO _OperationalConsumerFailure_hidden');
   const warnings = [];
   const unhandled = [];
   const onUnhandled = (err) => unhandled.push(err);
@@ -178,15 +180,27 @@ test('reconcile failure on the retry timer warns and re-arms instead of swallowi
     output: (...args) => warnings.push(args.join(' ')),
   }));
   try {
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const deadline = Date.now() + 4000;
+    let restored = false;
+    while (Date.now() < deadline && delivered.length < 2) {
+      // The sweep logs per-row failures itself ('durable projection sweep
+      // failed'); the arm query failing against the renamed ledger proves
+      // the fallback re-arm engaged. Restore on either signal.
+      if (!restored && warnings.some((line) =>
+        line.includes('operational consumer reconcile failed')
+        || line.includes('operational consumer retry arm query failed')
+        || line.includes('durable projection sweep failed'))) {
+        app.db.exec('ALTER TABLE _OperationalConsumerFailure_hidden RENAME TO _OperationalConsumerFailure');
+        restored = true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(restored, true, `expected reconcile failure warning first, got: ${JSON.stringify(warnings)}`);
+    assert.equal(delivered.length, 2, 'delivery resumed after ledger restore with no new commit');
   } finally {
     process.off('unhandledRejection', onUnhandled);
     setAmbientLog(null);
   }
-  assert.ok(
-    warnings.some((line) => line.includes('operational consumer reconcile failed')),
-    `expected reconcile failure warning, got: ${JSON.stringify(warnings)}`,
-  );
   assert.deepEqual(unhandled, [], 'reconcile rejection must be caught, not unhandled');
 });
 

@@ -61,9 +61,6 @@ and tag are assigned at the next release.
   case-insensitively merged `Vary`). Public declarations updated in both `index.d.ts` and
   `src/server.d.ts`; compile-time probes in `type-test/public-api.ts`.
 - `not-acceptable` failure category mapping to HTTP 406 in `statusForFailure`.
-
-### Added
-
 - Blob stream reads for large media: `readBlobStream`,
   `ByteStore.readPendingStream`, `lifecycle.readClaimedStream`
   (`50def23a52c6d28d936c55a94f4a7a629436dd3a`).

@@ -1,5 +1,10 @@
-// Wave 3.6 parity fixtures. These intentionally-red contracts stay TODO until
-// Wave 4.9 chooses and migrates the destination action-receipt/log shape.
+// Wave 4.9 action-idempotency contracts (shipped): durable receipts keyed by
+// owning-stream action identity (src/committed-log.ts, src/pipeline-commit.ts)
+// — the same action ID is independent across owning scopes, retries dedupe
+// without handler re-entry and preserve emission order, and zero-event
+// actions keep a durable receipt across database reopen.
+// (Historical note: these contracts began as intentionally-red fixtures
+// before Wave 4.9 landed the owning-stream receipt; all five now pass.)
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

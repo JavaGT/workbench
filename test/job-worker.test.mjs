@@ -17,6 +17,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { executeFrameworkDDL } from '../build/ddl.mjs';
 import { createJobQueue } from '../build/job-queue.mjs';
+import { createClock } from '../build/clock.mjs';
+import { createLog, setAmbientLog } from '../build/log.mjs';
 import { machinePrincipal } from '../build/schedule.mjs';
 
 const SECRET = 'worker-test-secret';
@@ -166,4 +168,38 @@ test('claim with {kind} filters by kind (substrate)', () => {
   assert.equal(queue.claim('w-x', { kind: 'a' }), null, 'no more a-jobs');
   assert.equal(db.prepare('SELECT status FROM _Job WHERE kind=?').get('b').status, 'queued', 'b untouched');
   db.close();
+});
+
+test('clock-driven worker poll failure warns instead of escaping as an unhandled rejection', async () => {
+  const clock = createClock({ now: () => 0 });
+  const { db, queue } = freshQueue({ clock });
+  const w = queue.work('poll-kind', async () => ({}), {
+    principal: WORKER,
+    operations: HANDLER_OPS,
+    pollIntervalMs: 1000,
+  });
+  const warnings = [];
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  setAmbientLog(createLog({
+    level: 'warn',
+    format: 'json',
+    output: (...args) => warnings.push(args.join(' ')),
+  }));
+  try {
+    db.close(); // claim() inside once() now throws -> once() rejects
+    clock._tick(1000);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(
+      warnings.some((line) => line.includes('job worker poll failed')),
+      `expected a poll-failed warning, got: ${JSON.stringify(warnings)}`,
+    );
+    assert.deepEqual(unhandled, [], 'poll rejection must be caught, not unhandled');
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    setAmbientLog(null);
+    w.stop();
+    clock.stop();
+  }
 });

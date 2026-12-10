@@ -103,6 +103,16 @@ const liveSyncLifecycleMachine = createMachine({
   },
 });
 
+// Scope-handle grammar predicate (src/scope-handle.ts): the entity/id
+// subscribe form is valid only with a non-empty entity containing no
+// '.' or ':' and a non-empty id. Invalid parts must use the raw scope form
+// (server admits/denies), never a minted entity/id envelope.
+export function isValidEntityIdParts(entity, id) {
+  const entityStr = String(entity ?? '');
+  const idStr = String(id ?? '');
+  return entityStr.length > 0 && !entityStr.includes('.') && !entityStr.includes(':') && idStr.length > 0;
+}
+
 export class LiveSyncSession {constructor(baseUrl, options = {}) {
     let wsUrl;
     if (baseUrl.startsWith('ws://') || baseUrl.startsWith('wss://')) {
@@ -177,6 +187,17 @@ export class LiveSyncSession {constructor(baseUrl, options = {}) {
 
     const carets = Array.isArray(options.carets) ? options.carets : undefined;
     const onCaret = typeof options.onCaret === 'function' ? options.onCaret : undefined;
+    // Grammar-invalid (entity, id) parts go out in raw scope form (interest
+    // shape, like subscribeScope) instead of a minted entity/id envelope the
+    // server's scope grammar would reject.
+    const validParts = isValidEntityIdParts(entity, id);
+    const interest = {};
+    if (options.fields !== undefined) interest.fields = options.fields;
+    if (options.pace !== undefined) interest.pace = options.pace;
+    if (carets !== undefined) interest.carets = carets;
+    const presetEnvelope = validParts
+      ? subscribeEnvelope(entity, id, { ...options, carets })
+      : { type: 'subscribe', scope: key, ...(Object.keys(interest).length > 0 ? { interest } : {}) };
     const ready = new Promise((resolve, reject) => {
       this._subs.set(key, {
         onEvent,
@@ -186,7 +207,7 @@ export class LiveSyncSession {constructor(baseUrl, options = {}) {
         fields: options.fields,
         pace: options.pace,
         carets,
-        envelope: subscribeEnvelope(entity, id, { ...options, carets }),
+        envelope: presetEnvelope,
         sentGeneration: 0,
       });
       this._pendingSubs.set(key, { resolve, reject });

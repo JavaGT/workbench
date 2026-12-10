@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>workbench chat</title>
   <style>
-    :root { color-scheme: light dark; --bg: #fafafa; --panel: #fff; --line: #e3e3e3; --accent: #2563eb; --muted: #6b6b6b; }
+    /* --line: decorative hairlines. --border: control boundaries (#8a8a8a is 3.45:1 on --panel, issue #244). */
+    :root { color-scheme: light; --bg: #fafafa; --panel: #fff; --line: #e3e3e3; --border: #8a8a8a; --accent: #2563eb; --muted: #6b6b6b; }
     * { box-sizing: border-box; }
     body { margin: 0; font: 14px/1.5 system-ui, sans-serif; background: var(--bg); color: #111; }
     header { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center; background: var(--panel); }
@@ -13,12 +14,14 @@
     header #who { margin-left: auto; color: #555; }
     main { display: grid; grid-template-columns: 220px 1fr; height: calc(100vh - 47px); }
     #chats { border-right: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 8px; }
-    #chats .chat { padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 4px; }
+    /* Chat rows are real <button>s (issue #244); reset the button chrome so they look as before. */
+    #chats .chat { width: 100%; text-align: left; font: inherit; color: inherit; border: none; background: transparent; padding: 8px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 4px; }
     #chats .chat.active { background: #eef2ff; }
+    #chats .chat:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     #chats .chat small { color: var(--muted); }
     #newchat { display: flex; gap: 4px; margin: 8px 0; }
-    #newchat input { flex: 1; padding: 6px; border: 1px solid var(--line); border-radius: 6px; }
-    button { border: 1px solid var(--line); background: var(--panel); padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+    #newchat input { flex: 1; padding: 6px; border: 1px solid var(--border); border-radius: 6px; }
+    button { border: 1px solid var(--border); background: var(--panel); padding: 6px 10px; border-radius: 6px; cursor: pointer; }
     button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
     #chatview { display: flex; flex-direction: column; }
     #messages { flex: 1; overflow-y: auto; padding: 12px 16px; }
@@ -26,11 +29,11 @@
     .msg .meta { color: var(--muted); font-size: 12px; margin-right: 6px; }
     .msg.mine .meta { color: var(--accent); }
     #send { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--panel); }
-    #send input { flex: 1; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
-    #login { max-width: 280px; margin: 40px auto; padding: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+    #send input { flex: 1; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+    #login { max-width: 280px; margin: 40px auto; padding: 24px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
     #login h2 { margin-top: 0; }
     #login label { display: block; margin: 10px 0 4px; }
-    #login input { width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+    #login input { width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
     #login button { width: 100%; margin-top: 14px; }
     .hidden { display: none !important; }
   </style>
@@ -56,12 +59,13 @@
     <aside id="chats">
       <div id="newchat">
         <input id="title" placeholder="new chat title" />
-        <button class="primary" id="create">+</button>
+        <button class="primary" id="create" type="button" aria-label="New chat">+</button>
       </div>
       <div id="chatlist"></div>
     </aside>
     <section id="chatview">
       <div id="messages"><p style="color:var(--muted)">select or create a chat</p></div>
+      <p id="senderr" role="alert" style="color:#b91c1c;margin:0;padding:0 16px"></p>
       <form id="send" class="hidden">
         <input id="body" placeholder="type a message" autocomplete="off" />
         <button class="primary" type="submit">send</button>
@@ -71,6 +75,7 @@
 
   <script type="module">
     import { createAuthClient, createLiveStore } from '/workbench.mjs';
+    import { isNearBottom, markSeen, renderChatList, setActiveChat, stickToBottomOnAppend, submitDraft } from './chat-messages.mjs';
 
     const auth = createAuthClient({ baseUrl: '' });
     const me = { id: null, username: null };
@@ -115,24 +120,8 @@
     async function loadChats() {
       const res = await fetch('/chats', { credentials: 'include' });
       const rows = await res.json();
-      renderChatList(rows, currentChatId);
+      renderChatList({ list: $('chatlist'), rows, activeId: currentChatId, onOpen: openChat });
       if (currentChatId) await openChat(currentChatId);
-    }
-
-    function renderChatList(rows, activeId) {
-      const list = $('chatlist');
-      list.innerHTML = '';
-      if (!rows.length) {
-        list.innerHTML = '<p style="color:var(--muted)">no chats yet</p>';
-        return;
-      }
-      for (const c of rows) {
-        const el = document.createElement('div');
-        el.className = 'chat' + (c.id === activeId ? ' active' : '');
-        el.innerHTML = `${escapeHtml(c.title)}<br><small>owner @${escapeHtml(c.owner)}</small>`;
-        el.onclick = () => openChat(c.id);
-        list.appendChild(el);
-      }
     }
 
     $('create').onclick = async () => {
@@ -146,13 +135,16 @@
 
     // --- one chat open ---
     async function openChat(chatId) {
+      // Reset the seen set only when switching chats. Re-opening the SAME
+      // chat (loadChats refreshes via openChat) must not re-count the whole
+      // history as newly appended — that is what yanked scrolled-up readers
+      // to the bottom on every refresh.
+      if (chatId !== currentChatId) seenMessageIds = new Set();
       currentChatId = chatId;
-      // refresh the active highlight
-      for (const el of $('chatlist').children) {
-        if (el.classList.contains('chat')) el.classList.toggle('active', el.onclick && false);
-      }
+      // refresh the active highlight (and aria-current) in place
+      setActiveChat($('chatlist'), chatId);
       $('send').classList.remove('hidden');
-      seenMessageIds = new Set();
+      $('senderr').textContent = '';
       await renderMessages();
       startPolling();
     }
@@ -168,17 +160,21 @@
       if (!res.ok) { $('messages').innerHTML = '<p style="color:#b91c1c">cannot read this chat</p>'; return; }
       const rows = await res.json();
       const box = $('messages');
+      // Capture near-bottom BEFORE the rebuild below resets scroll metrics:
+      // a reader scrolled up must not be yanked to the bottom when a poll
+      // appends. On first open the box is empty, which counts as near the
+      // bottom, so a fresh chat still opens at the latest message.
+      const wasNearBottom = isNearBottom(box);
       box.innerHTML = '';
-      let appended = false;
+      const appended = markSeen(rows, seenMessageIds);
       for (const m of rows) {
-        if (!seenMessageIds.has(m.id)) { appended = true; seenMessageIds.add(m.id); }
         const div = document.createElement('div');
         div.className = 'msg' + (m.author === me.id ? ' mine' : '');
         const when = new Date(m.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         div.innerHTML = `<span class="meta">@${escapeHtml(m.author)} ${when}</span>${escapeHtml(m.body)}`;
         box.appendChild(div);
       }
-      if (appended) box.scrollTop = box.scrollHeight;
+      stickToBottomOnAppend(box, { appended, wasNearBottom });
     }
 
     function startPolling() {
@@ -188,18 +184,22 @@
 
     $('send').onsubmit = async (e) => {
       e.preventDefault();
-      const body = $('body').value.trim();
-      if (!body || !currentChatId) return;
-      $('body').value = '';
+      // The draft clears only after a confirmed send; on failure the text
+      // stays in the composer and #senderr says why (see chat-messages.mjs).
       // POST to the sub-entity; the chat FK must travel in the body (path
       // params are not merged into the create payload).
-      await fetch(`/chats/${currentChatId}/messages`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ chat: currentChatId, body }),
+      await submitDraft({
+        input: $('body'),
+        errorEl: $('senderr'),
+        chatId: currentChatId,
+        postMessage: (chatId, body) => fetch(`/chats/${chatId}/messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ chat: chatId, body }),
+        }),
+        onSent: () => renderMessages(),
       });
-      await renderMessages();
     };
 
     function escapeHtml(s) {

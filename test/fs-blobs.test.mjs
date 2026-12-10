@@ -75,12 +75,13 @@ test('finalizePending promotes pending → final and is durable (survives a fres
   rmSync(root, { recursive: true, force: true });
 });
 
-test('finalizePending is idempotent — a missing pending slot is a no-op', () => {
+test('finalizePending is idempotent only when already finalized — both slots missing throws', () => {
   const root = freshRoot();
   const store = fsBlobs({ root });
 
-  // No pending slot was ever written — finalize must not throw.
-  assert.doesNotThrow(() => store.finalizePending('never-uploaded'));
+  // No pending slot was ever written and no final slot exists — finalize
+  // must fail loudly instead of adopting a blob with no bytes.
+  assert.throws(() => store.finalizePending('never-uploaded'), /not found/i);
   assert.ok(!store.exists('never-uploaded', { pending: false }), 'no final slot created from nothing');
 
   // Finalizing an already-finalized blob is also a no-op.
@@ -396,4 +397,40 @@ test('listPendingSlots fails closed — a missing pending directory yields no ca
   const legacy = fsBlobs({ root });
   rmSync(root, { recursive: true, force: true });
   assert.deepEqual(legacy.listPendingSlots(), [], 'unreadable legacy root → no sweep candidates');
+});
+
+test('pending writes sync before attesting; finalize rejects a vanished pending slot', async () => {
+  const root = freshRoot();
+  let syncs = 0;
+  const store = fsBlobs({ root, syncFile: () => { syncs += 1; } });
+
+  store.writePending('sync-me', Buffer.from('bytes'));
+  assert.ok(syncs >= 1, 'writePending syncs the pending slot before returning');
+
+  const before = syncs;
+  async function* chunks() {
+    yield Buffer.from('hello ');
+    // Simulate the orphan reaper unlinking the row-less pending file
+    // mid-stream (slow upload past TTL): the writer keeps hashing bytes
+    // on a dead inode, but attestation must fail instead of returning
+    // digests for bytes that never landed.
+    rmSync(path.join(root, 'vanished.pending'), { force: true });
+    yield Buffer.from('world');
+  }
+  await assert.rejects(
+    store.writePendingStream('vanished', chunks()),
+    /vanished during streaming write/,
+  );
+  assert.ok(!existsSync(path.join(root, 'vanished.pending')), 'no torn slot left behind');
+
+  const ok = await store.writePendingStream('stream-ok', (async function* () {
+    yield Buffer.from('hello ');
+    yield Buffer.from('world');
+  })());
+  assert.equal(ok.byteLength, 11);
+  assert.ok(syncs > before, 'streamed write syncs before returning digests');
+
+  store.finalizePending('sync-me');
+  assert.deepEqual(store.readRange('sync-me'), Buffer.from('bytes'));
+  rmSync(root, { recursive: true, force: true });
 });

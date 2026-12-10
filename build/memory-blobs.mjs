@@ -114,8 +114,12 @@ export function memoryBlobs({ backing }                     = {})               
       if (final.has(id)) throw new Error(`blob id '${id}' has conflicting pending and final slots`);
       final.set(id, staged);
       pending.delete(id);
+      return pathFor(id);
     }
-    return pathFor(id);
+    if (final.has(id)) return pathFor(id);
+    // Both slots missing: never landed — fail loudly like fsBlobs instead of
+    // adopting a blob with no bytes.
+    throw new BlobSlotNotFoundError();
   }
 
   function readRange(id        , range                                 )         {

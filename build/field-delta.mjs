@@ -28,12 +28,16 @@ function isReplaceStubCrdt(descriptor                 ) {
 }
 
 function reportReplaceStubDelta(entityRecord              , fieldName        , descriptor                 , diagnostics                         ) {
-  if (config.env === 'production') return;
   const ctx = { entity: entityRecord.name, field: fieldName, type: descriptor.type };
+  // An explicit diagnostics callback is an opt-in contract: it always fires,
+  // including in production. Only the default log warning is dev-only —
+  // config.env defaults to 'production', so gating the callback on it made
+  // the diagnostic unreachable in default runs.
   if (typeof diagnostics === 'function') {
     diagnostics(ctx);
     return;
   }
+  if (config.env === 'production') return;
   getLog().warn('live', 'replace-stub crdt field updated with last-write-wins semantics; concurrent edits will not merge', ctx);
 }
 
@@ -56,12 +60,17 @@ export function computeDelta(
     const descriptor = fields[fieldName];
     if (!descriptor) continue;
     const kind = descriptor.kind;
-    if (!DIFF_ELIGIBLE.has(kind)) continue;
+    // Raster/polyline crdt fields are replace stubs: their strategy diff is a
+    // whole-value { set } (field-strategy crdt.diff), so they ARE delta-
+    // eligible despite kind 'crdt'. text.crdt stays excluded — its diff
+    // throws by design (native operations only).
+    const replaceStub = isReplaceStubCrdt(descriptor);
+    if (!DIFF_ELIGIBLE.has(kind) && !replaceStub) continue;
     const strategy = resolveStrategy(kind);
     const delta = strategy.diff?.(prev[fieldName], next[fieldName], descriptor);
     if (delta != null) {
       result[fieldName] = delta;
-      if (isReplaceStubCrdt(descriptor)) reportReplaceStubDelta(entityRecord, fieldName, descriptor, diagnostics);
+      if (replaceStub) reportReplaceStubDelta(entityRecord, fieldName, descriptor, diagnostics);
     }
   }
 

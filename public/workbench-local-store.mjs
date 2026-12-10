@@ -57,19 +57,13 @@ export function normalizeEnvelope(envelope, entity) {
 
 // --- OutboxEntry ---
 
-const OUTBOX_DEFAULTS = Object.freeze({
-  retryBaseMs: 1000,
-  retryMaxMs: 10000,
-  sendTimeoutMs: 10000,
-});
+const OUTBOX_DEFAULTS = Object.freeze({ retryBaseMs: 1000, retryMaxMs: 10000, sendTimeoutMs: 10000 });
 
 // History snapshots must be detached from live state: the preimage returned
 // by overlayFor aliases the LiveList's state object, and the outbox means the
 // fold can land between dispatch and undo — an aliased preimage would undo
 // into the NEW value, not the old one.
-function snapshotRow(value) {
-  return value == null ? null : JSON.parse(JSON.stringify(value));
-}
+function snapshotRow(value) { return value == null ? null : JSON.parse(JSON.stringify(value)); }
 
 /**
  * One durable client mutation waiting for its authoritative commit.
@@ -146,14 +140,10 @@ export class OutboxEntry {
 
   promises() {
     if (!this._first) {
-      this._first = new Promise((resolve, reject) => {
-        this._firstSettle = { resolve, reject };
-      });
+      this._first = new Promise((resolve, reject) => { this._firstSettle = { resolve, reject }; });
     }
     if (!this._terminal) {
-      this._terminal = new Promise((resolve) => {
-        this._terminalSettle = resolve;
-      });
+      this._terminal = new Promise((resolve) => { this._terminalSettle = resolve; });
     }
     return { settlement: this._first, completion: this._terminal };
   }
@@ -256,16 +246,12 @@ function createOutbox({ log, broadcast, options = {} }) {
   let retryTimer = null;
 
   function snapshot() {
-    return [...entries.values()]
-      .sort((a, b) => (a.id ?? 0) - (b.id ?? 0))
-      .map((entry) => entry.toRow());
+    return [...entries.values()].sort((a, b) => (a.id ?? 0) - (b.id ?? 0)).map((entry) => entry.toRow());
   }
 
   function notify() {
     const rows = snapshot();
-    for (const cb of observers) {
-      try { cb(rows); } catch { /* observers are outside our trust boundary */ }
-    }
+    for (const cb of observers) { try { cb(rows); } catch { /* observers are outside our trust boundary */ } }
   }
 
   function notifyAndBroadcast(row) {
@@ -509,17 +495,24 @@ function createOutbox({ log, broadcast, options = {} }) {
     }
   }
 
+  function scheduleRetryWakeup(delayMs) {
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      // A timer can fire just before retryUntil (rounding / clock
+      // granularity); kick()'s backoff gate would strand the queue with
+      // nothing scheduled. Re-arm for the remainder instead.
+      const remainingMs = retryUntil - Date.now();
+      if (remainingMs > 0) scheduleRetryWakeup(remainingMs);
+      else kick();
+    }, delayMs);
+    retryTimer.unref?.();
+  }
+
   function noteFailure() {
     retryFailures += 1;
     const delay = Math.min(cfg.retryBaseMs * 2 ** (retryFailures - 1), cfg.retryMaxMs);
     retryUntil = Date.now() + delay;
-    if (!retryTimer) {
-      retryTimer = setTimeout(() => {
-        retryTimer = null;
-        kick();
-      }, delay);
-      retryTimer.unref?.();
-    }
+    if (!retryTimer) scheduleRetryWakeup(delay);
   }
 
   function noteSuccess() {

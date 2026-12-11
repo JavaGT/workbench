@@ -6,6 +6,11 @@ import { publicEvent } from './event-delivery.ts';
 import type { DbHandle } from './driver.ts';
 import { forbidden } from './outcome.ts';
 
+// The one denial this reader throws: message and code are the same stable
+// token at every site, so the literal lives here once (#223). Transports
+// normalize it through the shared outcome grammar (`failureFromError`).
+const HISTORY_FORBIDDEN = 'history.forbidden';
+
 export interface HistoryReaderPrincipal {
   id: string | number | null;
 }
@@ -118,20 +123,20 @@ export function createHistoryReader({
     // scanner is gone; an unparseable or private scope denies before anything
     // materializes.
     const handle = tryParseScopeKey(scope);
-    if (!handle || denyScopes.has(handle.entity)) throw forbidden('history.forbidden', 'history.forbidden');
+    if (!handle || denyScopes.has(handle.entity)) throw forbidden(HISTORY_FORBIDDEN, HISTORY_FORBIDDEN);
     const entityRec = resolveEntity(handle.entity);
-    if (!entityRec) throw forbidden('history.forbidden', 'history.forbidden');
+    if (!entityRec) throw forbidden(HISTORY_FORBIDDEN, HISTORY_FORBIDDEN);
     const auth = reauthFor(entityRec, principal, handle, database, scopeVisible);
-    if (!auth) throw forbidden('history.forbidden', 'history.forbidden');
+    if (!auth) throw forbidden(HISTORY_FORBIDDEN, HISTORY_FORBIDDEN);
     if (!(await mayRow(entityRec, 'subscribe', auth.row, principal, authorizeVerb))) {
-      throw forbidden('history.forbidden', 'history.forbidden');
+      throw forbidden(HISTORY_FORBIDDEN, HISTORY_FORBIDDEN);
     }
     return { entityRec, row: auth.row };
   }
 
   async function readCommittedHistory({ scope, principal, sinceSeq = 0, limit = 100 }: HistoryReadOptions = {}): Promise<HistoryReadResult> {
     if (typeof scope !== 'string' || scope.length === 0) throw new TypeError('scope is required');
-    if (!principal || principal.id == null) throw forbidden('history.forbidden', 'history.forbidden');
+    if (!principal || principal.id == null) throw forbidden(HISTORY_FORBIDDEN, HISTORY_FORBIDDEN);
     if (!Number.isSafeInteger(sinceSeq) || sinceSeq < 0) throw new TypeError('sinceSeq must be a non-negative integer');
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new TypeError('limit must be an integer from 1 to 1000');
     // Receipt reads need no projector; history reads do. Require it here so a
@@ -172,7 +177,7 @@ export function createHistoryReader({
   async function readReceipt({ scope, actionId, principal }: HistoryReceiptOptions): Promise<HistoryReceipt | null> {
     if (typeof scope !== 'string' || scope.length === 0) throw new TypeError('scope is required');
     if (typeof actionId !== 'string' || actionId.length === 0) throw new TypeError('actionId is required');
-    if (!principal || principal.id == null) throw forbidden('history.forbidden', 'history.forbidden');
+    if (!principal || principal.id == null) throw forbidden(HISTORY_FORBIDDEN, HISTORY_FORBIDDEN);
 
     await authorize(scope, principal);
 

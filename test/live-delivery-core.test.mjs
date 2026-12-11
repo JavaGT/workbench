@@ -2203,3 +2203,32 @@ test('(36) projected envelopes past the byte budget stop projecting and resync (
   core.close(); roomy.close();
   db.close();
 });
+
+test('(37) an unserializable projected envelope demotes to resync and logs (#332 P1-2)', async () => {
+  const db = makeDb();
+  insertRow(db, 'n1', 'hello');
+  appendEvent(db, 'Note:n1', 1, 'Note.updated', { title: 't1' });
+
+  const errors = [];
+  const batches = [];
+  const core = createLiveDeliveryCore({
+    db,
+    entities: new Map([['Note', makeEntityRecord('Note')]]),
+    mayVerb: alwaysAllow,
+    projectRecipient: (ctx) => { const env = { type: 'Note.updated', seq: ctx.event.seq }; env.self = env; return [env]; },
+    log: { error: (...args) => errors.push(args) },
+    maxCatchupEvents: 1000,
+    maxCatchupBytes: 1000000,
+  });
+  const subscription = await core.subscribe({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1', after: 0, paused: true, signal: null,
+    deliver: async (batch) => { batches.push(batch); },
+  });
+  assert.equal(await subscription.activate(), 0, 'cursor unmoved when the batch cannot serialize');
+  assert.deepEqual(batches, [[{ type: 'resync', entity: 'Note', id: 'n1', seq: 0, reason: 'recipient-snapshot-required' }]]);
+  assert.equal(errors.length, 1, 'the demotion is diagnosable, not silent');
+  assert.match(errors[0][1], /not serializable/);
+  assert.equal(errors[0][2].scope, 'Note:n1');
+  core.close();
+  db.close();
+});

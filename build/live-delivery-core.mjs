@@ -747,7 +747,10 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
           batch.push(...projected);
           if (auth && !projectedOverBudget) {
             for (const envelope of projected) {
-              try { projectedBytes += Buffer.byteLength(JSON.stringify(envelope)); } catch { projectedOverBudget = true; break; }
+              try { projectedBytes += Buffer.byteLength(JSON.stringify(envelope)); } catch (err) {
+                log?.error?.('live', 'projected envelope is not serializable; demoting batch to resync', { scope: sub.scope, err: String(err) });
+                projectedOverBudget = true; break;
+              }
             }
             if (projectedBytes > maxCatchupBytes) projectedOverBudget = true;
             if (projectedOverBudget) break;

@@ -15,7 +15,7 @@ import {
   wireToDisplayPosition,
 } from './workbench-annotated-text-redaction-coords.mjs';
 import { applyOffsetTextEdit } from './workbench-annotated-text-continuous.mjs';
-import { BLOCK_ID, pointInSpan, rootSpan, textWalker, wireDocumentOf } from './workbench-annotated-text-editor-dom.mjs';
+import { BLOCK_ID, displayPoint, displayPointFor, rootSpan, textWalker, wireDocumentOf } from './workbench-annotated-text-editor-dom.mjs';
 import { tryResolveRangesOffsets, shiftOffsetRangesOverEdit } from './workbench-annotated-text-snapshot.mjs';
 
 // The coordinate aggregator re-exports these from the editor, so the editor
@@ -207,16 +207,6 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
     return { ...rebased, redactions: projectRedactionsOverText(draft.redactions, draft.text, rebased.text, draft.affinity) };
   }
 
-  /** Resolve a DOM point to its display offset inside the one root span, or null when the point is not in the span. */
-  function displayPoint(node, offset) {
-    let span = node.nodeType === 3 ? node.parentElement : node;
-    while (span && span !== element && span.parentElement !== element) span = span.parentElement;
-    if (!span || span.dataset.blockId !== BLOCK_ID) return null;
-    const local = pointInSpan(span, node, offset);
-    if (local === null || local < 0 || local > (span.textContent ?? '').length) return null;
-    return local;
-  }
-
   /** Map a DOM point onto a wire position in the one document text. */
   function endpoint(node, offset, document = session.document) {
     if (!document) return null;
@@ -231,7 +221,7 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
       }
       return null;
     }
-    const local = displayPoint(node, offset);
+    const local = displayPoint(element, node, offset);
     if (local === null) return null;
     const classified = classifyDisplayOffset(local, redactions);
     if (classified.kind === 'interior') return null;
@@ -262,24 +252,19 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
     return { from, to };
   }
 
-  /**
-   * True when the current DOM selection maps to no wire range specifically
-   * because a caret sits inside a redaction placeholder or the selection
-   * crosses one (#59). Structural failures (no selection, points outside the
-   * span) are not redaction-blocked and stay silent, as before.
-   */
+  /** True when the DOM selection maps to no wire range because a caret is inside a redaction placeholder or the selection crosses one (#59). Structural failures (no selection, points outside the span) stay silent. */
   function selectionBlockedByRedaction() {
     const redactions = currentRedactions();
     if (!redactions.length) return false;
     const selection = element.ownerDocument.defaultView?.getSelection();
     if (!selection || selection.rangeCount === 0) return false;
     const range = selection.getRangeAt(0);
-    const from = displayPoint(range.startContainer, range.startOffset);
-    const to = displayPoint(range.endContainer, range.endOffset);
+    const from = displayPoint(element, range.startContainer, range.startOffset);
+    const to = displayPoint(element, range.endContainer, range.endOffset);
     if (from === null || to === null) return false;
-    if (classifyDisplayOffset(from, redactions).kind === 'interior'
-      || classifyDisplayOffset(to, redactions).kind === 'interior') return true;
-    return selectionCrossesDisplayRedaction(Math.min(from, to), Math.max(from, to), redactions);
+    return classifyDisplayOffset(from, redactions).kind === 'interior'
+      || classifyDisplayOffset(to, redactions).kind === 'interior'
+      || selectionCrossesDisplayRedaction(Math.min(from, to), Math.max(from, to), redactions);
   }
 
   function setCaret(offset, affinity = 'left', redactions = session.document?.redactions ?? []) {
@@ -505,33 +490,9 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
   // selections get one div per line), keyed by the same presence token and
   // consuming the same per-session color.
 
-  function displayPointFor(displayOffset) {
-    const span = rootSpan(element);
-    if (!span) return null;
-    const displayLength = (span.textContent ?? '').length;
-    let target = null;
-    let nodeOffset = 0;
-    let remaining = Math.max(0, Math.min(displayOffset, displayLength));
-    const walker = textWalker(span);
-    while (walker.nextNode()) {
-      const node = walker.currentNode;
-      if (remaining <= node.data.length) {
-        target = node;
-        nodeOffset = remaining;
-        break;
-      }
-      remaining -= node.data.length;
-    }
-    if (target === null) {
-      target = span;
-      nodeOffset = 0;
-    }
-    return { node: target, offset: nodeOffset };
-  }
-
   function selectionRects(from, to) {
-    const start = displayPointFor(from);
-    const end = displayPointFor(to);
+    const start = displayPointFor(element, from);
+    const end = displayPointFor(element, to);
     if (!start || !end) return [];
     const range = element.ownerDocument.createRange();
     try {
@@ -1191,9 +1152,7 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
     }
     const selected = getSelection();
     if (!selected) {
-      // A keystroke into a redaction placeholder (or over a selection crossing
-      // one) is refused by the offset gate above; say so instead of silently
-      // swallowing the input (#59). Nothing is submitted either way.
+      // A keystroke into a redaction placeholder (or over a selection crossing one) is refused by the offset gate above; say so instead of silently swallowing the input (#59). Nothing is submitted either way.
       if (selectionBlockedByRedaction()) {
         onError(new Error('annotated text placeholder is redacted and not editable'));
       }

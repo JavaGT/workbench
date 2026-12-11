@@ -583,6 +583,44 @@ test('end-to-end: create floor on an inherit-child field whose .can uses a child
   assert.equal(db.prepare('SELECT body FROM Child WHERE id = ?').get('c1').body, 'mine');
 });
 
+test('a throwing field .can on the before-only admission path fails closed as denied, never a throw (#192)', async (t) => {
+  // The create floor and the update field floor call admitRowTransition
+  // before-only (no after-row). A `.can` body that throws there must deny
+  // (generic 403), not escape as an internal error.
+  const declaration = entity('Doc', {
+    title: text(),
+    owner: text(),
+    secret: text().can(() => { throw new Error('boom-secret'); }),
+    checks: {
+      owner: ({ entity: row, principal }) => row.owner === principal.id,
+    },
+    grant: () => [scope(() => everyone()).can(async () => grant(read, write, subscribe))],
+  });
+  const db = new DatabaseSync(':memory:');
+  for (const sql of generateDDL(declaration)) db.exec(sql);
+  const app = workbench({ db, entities: [declaration] });
+  app.listen(0);
+  t.after(() => { app.httpServer.close(); db.close(); });
+  await app.ready;
+  const Doc = app.entity(declaration);
+
+  const row = Doc.deserializeRow({ id: 'd1', title: 'T', owner: 'alice', secret: 'x' });
+  assert.equal(
+    await admitRowTransition({ entity: Doc, verb: 'create', fieldName: 'secret', capability: write, before: row, principal: bob }),
+    false,
+    'before-only admission resolves false on a throwing field body',
+  );
+
+  const denied = await app.dispatch({
+    actionId: 'bob-create-throwing-secret', type: 'Doc.create',
+    payload: { id: 'd1', title: 'T', owner: 'alice', secret: 'planted' }, principal: bob,
+  });
+  assert.equal(denied.ok, false, JSON.stringify(denied));
+  assert.equal(denied.failure.category, 'denied', 'the create floor denies generically instead of surfacing the throw');
+  assert.equal(denied.failure.message, 'forbidden');
+  assert.equal(db.prepare('SELECT id FROM Doc WHERE id = ?').get('d1'), undefined, 'no row is created');
+});
+
 // ---- HTTP: CRDT checkpoints and catch-up lifecycle data respect field-read admission ----
 
 // A Doc whose `body` (CRDT text) and `secret` (plain text) fields are readable/

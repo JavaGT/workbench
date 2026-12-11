@@ -657,9 +657,8 @@ export async function mayRow(
 // defaults)` → grant(...)/deny(...). A field WITHOUT `.can` strong-inherits the
 // row grant: the field-readable/writable check falls through to the ROW grant's
 // read/write capability (no second auth path — the SAME `makeIs` + rowCapabilities
-// runs for both, and the field `.can` body receives the same `is` proxy and the
-// row-grant decision as its `defaults`). Principal-absent (null) = trusted
-// query API = bypassed, mirroring `mayVerb` (DECISIONLOG #41).
+// runs for both; inherit children additionally overlay their own checks below.
+// Principal-absent (null) = trusted query API = bypassed, mirroring `mayVerb`.
 export async function fieldCapabilities(
   entityRecord              ,
   fieldName        ,

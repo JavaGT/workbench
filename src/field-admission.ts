@@ -191,7 +191,7 @@ export async function admitRowTransition(request: RowTransitionRequest): Promise
     if (after !== undefined && after !== null) {
       return (await admitTransitionRow(request, before)) && (await admitTransitionRow(request, after));
     }
-    return admitTransitionRow(request, before);
+    return await admitTransitionRow(request, before);
   } catch {
     return false;
   }

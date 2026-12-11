@@ -25,14 +25,37 @@ export function mixedAnnotationColor(colors) {
   return `rgb(${[0, 1, 2].map((channel) => Math.round(channels.reduce((total, color) => total + color[channel], 0) / channels.length)).join(', ')})`;
 }
 
-export function fullAnnotationQuote(document, annotationId) {
+// A recipient range is either UTF-16 offsets (redacted recipients) or
+// anchored structural endpoints (fully-visible recipients). Hosts read
+// offsets, so resolve endpoints through the session family with the public
+// endpoint projector; an unresolvable range yields null, never a guess.
+export function documentRangeOffsets(range, family, projectEndpointToOffset) {
+  if (!range || typeof range !== 'object') return null;
+  if (Number.isSafeInteger(range.start) && Number.isSafeInteger(range.end)) {
+    return range.start <= range.end ? { start: range.start, end: range.end } : null;
+  }
+  if (!family || typeof projectEndpointToOffset !== 'function') return null;
+  try {
+    const start = projectEndpointToOffset(family, range.start);
+    const end = projectEndpointToOffset(family, range.end);
+    return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start <= end
+      ? { start, end }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function fullAnnotationQuote(document, annotationId, { family, projectEndpointToOffset } = {}) {
   // The demo's blockless session document carries one absolute range per
   // annotation over the continuous document text.
   const ranges = (document.ranges ?? [])
     .filter((range) => range.annotationId === annotationId)
-    .sort((left, right) => (left.start ?? 0) - (right.start ?? 0));
+    .map((range) => documentRangeOffsets(range, family, projectEndpointToOffset))
+    .filter(Boolean)
+    .sort((left, right) => left.start - right.start);
   return ranges
-    .map((range) => (document.text ?? '').slice(range.start ?? 0, range.end ?? 0))
+    .map((range) => (document.text ?? '').slice(range.start, range.end))
     .join('');
 }
 
@@ -40,8 +63,8 @@ function sliceAnnotationQuote(quote) {
   return quote.length > 72 ? `${quote.slice(0, 69)}...` : quote;
 }
 
-export function annotationQuote(document, annotationId) {
-  return sliceAnnotationQuote(fullAnnotationQuote(document, annotationId));
+export function annotationQuote(document, annotationId, options) {
+  return sliceAnnotationQuote(fullAnnotationQuote(document, annotationId, options));
 }
 
 // True when the snapshot carries a comment annotation whose thread body/author
@@ -88,6 +111,8 @@ export function createCommentPanel({
   codesEl,
   codesEmptyEl,
   getEditorBinding, // () => binding | null
+  getFamily = () => null,
+  projectEndpointToOffset = null,
 }) {
   function setActiveAnnotation(annotationId, active) {
     getEditorBinding()?.setAnnotationHighlight?.(annotationId, active);
@@ -101,7 +126,10 @@ export function createCommentPanel({
   // title carries the full quote so the text stays recoverable on hover
   // without changing the stable card DOM (#259).
   function annotationQuoteElement(snapshot, annotationId) {
-    const fullQuote = fullAnnotationQuote(snapshot, annotationId);
+    const fullQuote = fullAnnotationQuote(snapshot, annotationId, {
+      family: getFamily(),
+      projectEndpointToOffset,
+    });
     const quote = document.createElement('p');
     quote.textContent = sliceAnnotationQuote(fullQuote) || 'Attached text is not visible.';
     if (fullQuote.length > 72) quote.title = fullQuote;

@@ -415,9 +415,6 @@ export function entity<const Name extends string, const Declaration extends Reco
       if (typeof verbName !== 'string' || verbName.length === 0) {
         throw new Error(`schedule: verb name must be a non-empty string, got ${verbName}`);
       }
-      // Schedule verbs ARE generated CRUD verbs: the clock dispatches
-      // `${name}.${verb}` actions (schedule-runtime.ts), so the one grammar
-      // list in generated-crud-action.ts owns this check too (#195 follow-up).
       if (!(GENERATED_CRUD_VERBS as readonly string[]).includes(verbName)) {
         throw new Error(`schedule verb '${verbName}' must be one of ${GENERATED_CRUD_VERBS.join(' | ')} (entity '${name}')`);
       }

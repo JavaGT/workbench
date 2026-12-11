@@ -9,6 +9,20 @@ import { readHandlerPolicy } from './pipeline-kernel.ts';
 import { checkHandler, checkHandlers, unknownActionOutcome, executionFailure, authorizedOrDenied, successOutcome } from './pipeline-outcomes.ts';
 import { handleOfEvent, checkInMemoryDedupe, recordInMemoryDispatch } from './pipeline-dedupe.ts';
 
+// A thenable handler result on this synchronous kernel: the handler already
+// ran its (side-effect-free) sync prelude and returned a pending promise.
+// Refuse with a named failure — never let the promise orphan into an
+// unhandled rejection when the caller treats the outcome synchronously.
+function asyncHandlerRefusal(emitted: unknown, type: unknown, context: Record<string, unknown>, details?: unknown) {
+  if (!emitted || typeof (emitted as { then?: unknown }).then !== 'function') return null;
+  (emitted as Promise<unknown>).catch(() => {});
+  return executionFailure(
+    new ValidationError(`action '${String(type)}' has an async handler and requires the durable dispatch path (the in-memory kernel is synchronous)`),
+    context,
+    details,
+  );
+}
+
 export function createInMemoryServer({ handlers, authorizeFn, tierOfEvent, authorization }: {
   handlers: Record<string, any>;
   authorizeFn: (context: any) => unknown;
@@ -116,6 +130,8 @@ export function createInMemoryServer({ handlers, authorizeFn, tierOfEvent, autho
           payload, principal, scope,
           ...(authorization !== undefined && authorization !== null ? { authorization } : {}),
         });
+        const refusal = asyncHandlerRefusal(emitted, type, { actionId, type });
+        if (refusal) return refusal;
         events = emitted.map((e: any) =>
           Object.freeze({ ...e, seq: nextSeq(e.scope), actionId }));
       } catch (err) {
@@ -187,10 +203,13 @@ export function createInMemoryServer({ handlers, authorizeFn, tierOfEvent, autho
       for (let actionIndex = 0; actionIndex < actions.length; actionIndex += 1) {
         const action = actions[actionIndex];
         try {
-          allEmitted.push(...handlers[action.type]({
+          const emitted = handlers[action.type]({
             payload: action.payload, principal, scope,
             ...(authorization !== undefined && authorization !== null ? { authorization } : {}),
-          }));
+          });
+          const refusal = asyncHandlerRefusal(emitted, action.type, { actionId, type: action.type }, { actionIndex });
+          if (refusal) return refusal;
+          allEmitted.push(...emitted);
         } catch (err) {
           return executionFailure(err, { actionId, type: action.type }, { actionIndex });
         }

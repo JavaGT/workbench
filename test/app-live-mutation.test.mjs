@@ -203,7 +203,10 @@ function liveAtomicApp({ authorization }) {
 
 test('app-level atomic operations on a live entity run through the live lane with field admission', async (t) => {
   const denied = liveAtomicApp({
-    authorization: { admit: async ({ fieldName }) => ({ admitted: fieldName !== 'count' }) },
+    // Veto the `count` field on update-path admission only: the create floor
+    // now consults the adapter for every supplied field, and the seed create
+    // (which sets count: 0) must be admitted.
+    authorization: { admit: async ({ fieldName, verb }) => ({ admitted: !(fieldName === 'count' && verb === 'update') }) },
   });
   t.after(async () => {
     denied.app.httpServer?.close();

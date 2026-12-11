@@ -254,3 +254,24 @@ test('createServer without db stays ephemeral (in-memory log)', async () => {
   assert.equal(result.events[0].seq, 1);
   assert.equal(server.log.length, 1, 'in-memory log is used when no db');
 });
+
+test('in-memory server refuses an async handler by name instead of orphaning its promise', async () => {
+  // The in-memory kernel is synchronous (its outcome is read synchronously
+  // above). An async handler returns a pending promise; the kernel must
+  // refuse with a named invalid-input failure and consume the rejection —
+  // never an opaque internal error plus an unhandled rejection.
+  const server = createServer({
+    handlers: {
+      'post.publish': async () => { throw new Error('forbidden'); },
+    },
+    authorize: () => true,
+  });
+
+  const result = server.dispatch({
+    actionId: 'a1', type: 'post.publish', payload: { postId: 1 }, principal: { id: 'u1' },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.failure.category, 'invalid-input');
+  assert.match(result.failure.message, /async handler.*durable dispatch path/);
+  assert.equal(server.log.length, 0, 'no in-memory event is written for a refused async handler');
+});

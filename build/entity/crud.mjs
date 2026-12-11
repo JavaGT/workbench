@@ -1,13 +1,6 @@
-// Entity CRUD handler generation — the mutation handlers for create, update,
-// and remove, extracted from the entity compiler so the compiler stays focused
-// on validation and assembly, not handler bodies.
-//
-// createCrudHandlers builds the { `${name}.create`, `${name}.update`,
-// `${name}.remove` } handlers that turn an authorized action payload into
-// emitted lifecycle events. Side-table mutation handlers (map.add, log.append,
-// etc.) are delegated to the side-table strategy, and annotatedText CRUD
-// handlers are delegated to `annotated-text-crud.ts`, keeping the CRUD
-// generator focused on the entity-row lifecycle.
+// Entity CRUD handler generation — create/update/remove handlers extracted
+// from the entity compiler. Side-table and annotatedText handlers delegate
+// to their own modules; this file owns the entity-row lifecycle only.
 
 import { randomUUID } from 'node:crypto';
 import {
@@ -115,17 +108,22 @@ export function materializeCreateDefaults(record     , payload                  
   return data;
 }
 
-// The ONE admission gate for a generated remove. `admitRowTransition` evaluates
-// the target row through the injected authorization adapter when one was wired
-// into the dispatch context (`authorization`), and through the framework row
-// grant otherwise — the same seam the generated update handler uses. Previously
-// this path called `admitRow` directly, which could only see the framework grant:
-// an injected adapter that denied 'remove' was never consulted on /action,
-// /batch, or REST CRUD. Invitation removal keeps its narrow acceptance authority.
+// The ONE admission gate for a generated remove, through the same seam the
+// update handler uses (injected adapter when wired, framework row grant
+// otherwise). Invitation removal keeps its narrow acceptance authority.
 async function admitGeneratedRemoval(record     , row                                            , id         , principal               , authorization                              )                   {
   if (!row) return false;
   if (record.name === 'Invitation' && admitsInvitationRemoval(principal, id)) return true;
   return admitRowTransition({ entity: record, verb: 'remove', before: row, principal, authorization });
+}
+
+// Generated handlers are dual-mode: synchronous when no admission decision
+// needs awaiting (the in-memory kernel dispatches synchronously), async only
+// when a floor/transition check runs. `withoutOrphan` keeps a returned
+// promise from surfacing as an unhandled rejection for sync callers.
+function withoutOrphan   (pending            )             {
+  pending.catch(() => {});
+  return pending;
 }
 
 export function createCrudHandlers({ record, sideTableStrategyEntries, conditionalHistory = false, conditionalCreateHistory = false }
@@ -138,7 +136,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
   const ownerField = ownerFieldOf({ name, fields });
 
   const handlers                              = {
-    [`${name}.create`]: async ({ payload, principal, db, history, scope, authorization }                    ) => {
+    [`${name}.create`]: ({ payload, principal, db, history, scope, authorization }                    ) => {
       if (Object.hasOwn(payload, '__workbench')) {
         throw new ValidationError(`${name}.__workbench is reserved for framework event metadata`);
       }
@@ -169,51 +167,50 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
       const data = materializeCreateDefaults(record, { ...validatedFields, id });
       if (ownerField) data[ownerField] = principal?.id;
       attachAnnotatedTextCreateMetadata(fields, annotatedImports, data);
-      // Field write floor (#192 create path): the update handler floors every
-      // payload field that declares its own `.can` against the current row;
-      // create has no current row, so the same floor runs against the
-      // proposed row being created (after defaults and the owner override, so
-      // the row evaluated is the row that will be stored). Row admission
-      // alone must not let a principal plant a value in a field whose own
-      // `.can` denies them write on that row. Only caller-supplied fields are
-      // floored (validated payload fields plus annotated-text imports);
-      // framework defaults are not the caller's write. Fields without `.can`
-      // are unchanged — they strong-inherit the row grant. The history-redo
-      // path above is not floored: it replays a stored private fact, exactly
-      // like the conditional-history update path.
-      for (const fieldName of [...Object.keys(validatedFields), ...Object.keys(annotatedImports)]) {
-        const descriptor = fields[fieldName];
-        if (!descriptor || typeof descriptor.access !== 'function') continue;
-        if (!(await admitRowTransition({
-          entity: record,
-          verb: 'create',
-          fieldName,
-          capability: write,
-          before: data,
-          principal,
-          authorization,
-        }))) {
-          throw Object.assign(new Error('forbidden'), { status: 403 });
+      // Field write floor (#192 create path): mirror of the update floor, but
+      // evaluated against the proposed row (after defaults + owner override).
+      // Only caller-supplied fields are floored; framework defaults are not
+      // the caller's write, and history-redo replays a stored fact unfloored.
+      // With an injected adapter every supplied field is consulted; without
+      // one, only `.can` fields — the rest strong-inherit the row grant.
+      const flooredFieldNames = [...Object.keys(validatedFields), ...Object.keys(annotatedImports)]
+        .filter((fieldName) => fields[fieldName] && (authorization || typeof fields[fieldName].access === 'function'));
+      const finishCreate = () => {
+        const events = [{
+          handle: verbs.created.handle,
+          type: verbs.created.type,
+          scope: resolveGeneratedEventScope(record, { id, payload: data, scope }),
+          data,
+        }];
+        if (!conditionalCreateHistory) return events;
+        // The durable fact must be complete before it is stored.
+        const columns = db.prepare(`PRAGMA table_info(${name})`).all().map((column) => column.name          );
+        const after = Object.fromEntries(columns.map((column) => {
+          if (column === 'id') return [column, id];
+          const descriptor = fields[column];
+          return [column, descriptor && Object.hasOwn(data, column) ? serializeField(descriptor, data[column]) : null];
+        }));
+        return { events, privateFact: { before: null, after } };
+      };
+      if (flooredFieldNames.length === 0) return finishCreate();
+      return withoutOrphan((async () => {
+        for (const fieldName of flooredFieldNames) {
+          if (!(await admitRowTransition({
+            entity: record,
+            verb: 'create',
+            fieldName,
+            capability: write,
+            before: data,
+            principal,
+            authorization,
+          }))) {
+            throw Object.assign(new Error('forbidden'), { status: 403 });
+          }
         }
-      }
-      const events = [{
-        handle: verbs.created.handle,
-        type: verbs.created.type,
-        scope: resolveGeneratedEventScope(record, { id, payload: data, scope }),
-        data,
-      }];
-      if (!conditionalCreateHistory) return events;
-      // The durable fact must be complete before it is stored; projections cannot
-      // repair an already-persisted private fact after the fact.
-      const columns = db.prepare(`PRAGMA table_info(${name})`).all().map((column) => column.name          );
-      const after = Object.fromEntries(columns.map((column) => {
-        if (column === 'id') return [column, id];
-        const descriptor = fields[column];
-        return [column, descriptor && Object.hasOwn(data, column) ? serializeField(descriptor, data[column]) : null];
-      }));
-      return { events, privateFact: { before: null, after } };
+        return finishCreate();
+      })());
     },
-    [`${name}.update`]: async ({ payload, principal, db, history, scope, authorization }                    ) => {
+    [`${name}.update`]: ({ payload, principal, db, history, scope, authorization }                    ) => {
       const { id, ...rest } = payload;
       if (!id) throw Object.assign(new Error('update requires an id'), { status: 400 });
       if (Object.keys(rest).length === 0) {
@@ -242,36 +239,34 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
             data[fieldName] = deserializeField(descriptor, replacement[fieldName]);
           }
         }
-        // Proposed-transition admission on the history move (S5/A3): an undo/
-        // redo is an update like any other, so the row grant / field access runs
-        // against BOTH the current row and the proposed after-row — a history
-        // move that lands the row outside the principal's write scope is denied
-        // even though the current row is in scope. The history rows are the
-        // durable raw-cell shapes, so they deserialize through the record's row
-        // seam (the same deserialized shape the non-history path gets from
-        // record.findById) before the transition gate evaluates them. The
-        // invitation-acceptance bypass mirrors the non-history path: acceptance
-        // updates run under the acceptance authority, not a write grant.
+        // Proposed-transition admission on the history move (S5/A3): the row
+        // grant runs against BOTH current and proposed rows (deserialized via
+        // the record row seam). Invitation-acceptance bypass mirrors the
+        // non-history path.
         const acceptanceManagedUpdate = record.name === 'Invitation'
           && admitInvitationAcceptance({
             event: { handle: verbs.updated.handle         , data: data                                       },
             principal,
           });
+        const historyResult = () => ({ events: [{ handle: verbs.updated.handle, type: verbs.updated.type, scope: resolveGeneratedEventScope(record, { id, row: currentStored, payload: replacement, scope }), data: { ...data, id } }], privateFact: { before: expected, after: replacement } });
         if (!acceptanceManagedUpdate) {
           const before = record.deserializeRow({ ...currentStored });
           const after = record.deserializeRow({ ...replacement });
-          if (!(await admitRowTransition({
-            entity: record,
-            verb: 'update',
-            before,
-            after,
-            principal,
-            authorization,
-          }))) {
-            throw Object.assign(new Error('forbidden'), { status: 403 });
-          }
+          return withoutOrphan((async () => {
+            if (!(await admitRowTransition({
+              entity: record,
+              verb: 'update',
+              before,
+              after,
+              principal,
+              authorization,
+            }))) {
+              throw Object.assign(new Error('forbidden'), { status: 403 });
+            }
+            return historyResult();
+          })());
         }
-        return { events: [{ handle: verbs.updated.handle, type: verbs.updated.type, scope: resolveGeneratedEventScope(record, { id, row: currentStored, payload: replacement, scope }), data: { ...data, id } }], privateFact: { before: expected, after: replacement } };
+        return historyResult();
       }
       for (const fieldName of Object.keys(rest)) {
         const descriptor = fields[fieldName];
@@ -284,11 +279,9 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
         }
       }
       const validatedFields = validateMutation(record, rest);
-      const stateTransitions = [];
-      // Transition guard: for every state field in the payload, pre-read the
-      // current row and verify the move is in the declared transition graph.
-      // Runs after structural validation so invalid targets report as domain
-      // errors before transition errors (clearer diagnostic order).
+      const stateTransitions        = [];
+      // Transition guard: verify state-field moves against the declared
+      // graph (after structural validation, so domain errors order first).
       for (const [fieldName, descriptor] of Object.entries(fields)                        ) {
         if (descriptor.kind !== 'state') continue;
         if (!(fieldName in validatedFields)) continue;
@@ -332,86 +325,80 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
         if (descriptor.touch) data[fieldName] = new Date();
       }
       const updateRow = rawRow(db, name, id) ?? null;
-      // Proposed-transition admission (S5/A3): the update's row grant / field
-      // access runs against BOTH the current row and the proposed after-row, so
-      // an update that moves the row out of the principal's write scope is
-      // rejected even though the current row is in scope. The current row is
-      // read through the record's query seam (the runtime db — a non-history
-      // update runs outside the transaction, where the context db is absent),
-      // exactly as the state-transition guard above does. An injected
-      // authorization adapter wired into the handler context decides; with none
-      // the framework row-grant engine — the default adapter's own
-      // implementation — runs unchanged. An unavailable current row (in-memory
-      // kernel) skips the transition check and keeps its pre-existing behavior.
+      // Proposed-transition admission (S5/A3): row grant/field access runs
+      // against BOTH current and proposed rows, through the injected adapter
+      // when wired, else the framework engine. An unavailable current row
+      // (in-memory kernel) skips the check, keeping pre-existing behavior.
       let materializedBefore;
       try {
         materializedBefore = record.findById(id);
       } catch {
         materializedBefore = null;
       }
-      // Invitation-acceptance updates (useCount bump) run under the acceptance
-      // authority and are admitted by the durable gate via admitInvitationAcceptance
-      // — the same authority this handler's sibling remove path honors through
-      // admitsInvitationRemoval. Their row grant never intended a write grant to
-      // the accepting user, so the transition check must not trip on it.
+      // Invitation-acceptance updates run under the acceptance authority, not
+      // a write grant, so the transition check must not trip on them.
       const acceptanceManagedUpdate = record.name === 'Invitation'
         && admitInvitationAcceptance({
           event: { handle: verbs.updated.handle         , data: data                                       },
           principal,
         });
+      const finishUpdate = () => {
+        const result = [{
+          handle: verbs.updated.handle,
+          type: verbs.updated.type,
+          scope: resolveGeneratedEventScope(record, { id, row: updateRow, payload, scope }),
+          data,
+          ...(stateTransitions.length > 0 ? { _stateTransitions: stateTransitions } : {}),
+        }];
+        if (conditionalHistory) {
+          const after = { ...currentStored };
+          for (const [fieldName, value] of Object.entries(data)) {
+            const descriptor = fields[fieldName];
+            if (!descriptor || descriptor.kind === 'store') continue;
+            if (descriptor.kind === 'struct') Object.assign(after, Object.fromEntries(Object.entries(flattenStruct(fieldName, descriptor, value))));
+            else after[fieldName] = serializeField(descriptor, value);
+          }
+          for (const [fieldName, descriptor] of Object.entries(fields)                        ) if (descriptor.touch) after[fieldName] = serializeField(descriptor, data[fieldName]);
+          return { events: result, privateFact: { before: currentStored, after } };
+        }
+        return result;
+      };
       if (materializedBefore && !acceptanceManagedUpdate) {
         const proposedAfter = { ...materializedBefore, ...data };
-        if (!(await admitRowTransition({
-          entity: record,
-          verb: 'update',
-          before: materializedBefore,
-          after: proposedAfter,
-          principal,
-          authorization,
-        }))) {
-          throw Object.assign(new Error('forbidden'), { status: 403 });
-        }
-        // Field write floor (#192): row admission alone is not sufficient for
-        // a payload field that declares its own `.can`. Such a field must
-        // also grant write on the CURRENT row (evaluated before the edit, so
-        // the edit cannot grant itself), through the same admission seam.
-        // Fields without `.can` strong-inherit the row grant the transition
-        // check above already evaluated, so they are not re-decided here.
-        for (const fieldName of Object.keys(validatedFields)) {
-          const descriptor = fields[fieldName];
-          if (!descriptor || typeof descriptor.access !== 'function') continue;
+        return withoutOrphan((async () => {
           if (!(await admitRowTransition({
             entity: record,
             verb: 'update',
-            fieldName,
-            capability: write,
             before: materializedBefore,
+            after: proposedAfter,
             principal,
             authorization,
           }))) {
             throw Object.assign(new Error('forbidden'), { status: 403 });
           }
-        }
+          // Field write floor (#192): `.can` fields must grant write on the
+          // CURRENT row (before the edit, so it cannot grant itself). With an
+          // adapter, every supplied field is consulted; without, plain fields
+          // strong-inherit the row grant above.
+          for (const fieldName of Object.keys(validatedFields)) {
+            const descriptor = fields[fieldName];
+            if (!descriptor || (!authorization && typeof descriptor.access !== 'function')) continue;
+            if (!(await admitRowTransition({
+              entity: record,
+              verb: 'update',
+              fieldName,
+              capability: write,
+              before: materializedBefore,
+              principal,
+              authorization,
+            }))) {
+              throw Object.assign(new Error('forbidden'), { status: 403 });
+            }
+          }
+          return finishUpdate();
+        })());
       }
-      const result = [{
-        handle: verbs.updated.handle,
-        type: verbs.updated.type,
-        scope: resolveGeneratedEventScope(record, { id, row: updateRow, payload, scope }),
-        data,
-        ...(stateTransitions.length > 0 ? { _stateTransitions: stateTransitions } : {}),
-      }];
-      if (conditionalHistory) {
-        const after = { ...currentStored };
-        for (const [fieldName, value] of Object.entries(data)) {
-          const descriptor = fields[fieldName];
-          if (!descriptor || descriptor.kind === 'store') continue;
-          if (descriptor.kind === 'struct') Object.assign(after, Object.fromEntries(Object.entries(flattenStruct(fieldName, descriptor, value))));
-          else after[fieldName] = serializeField(descriptor, value);
-        }
-        for (const [fieldName, descriptor] of Object.entries(fields)                        ) if (descriptor.touch) after[fieldName] = serializeField(descriptor, data[fieldName]);
-        return { events: result, privateFact: { before: currentStored, after } };
-      }
-      return result;
+      return finishUpdate();
     },
     [`${name}.remove`]: async ({ payload, principal, db, history, scope, authorization }                    ) => {
       if (!payload.id) throw Object.assign(new Error('remove requires an id'), { status: 400 });

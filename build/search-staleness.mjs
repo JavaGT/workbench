@@ -62,6 +62,7 @@ import { EventKind, parseEventType,                          } from './event-han
 import { SEARCH_STALENESS_LEDGER_TABLE,                                                                                                  } from './search-plugin.mjs';
 
 import { normalizeRevocationScope,                              } from './live-fanout.mjs';
+import { tryParseScopeKey } from './scope-handle.mjs';
 import { renderSearchStalenessDdl } from './operational-ledger-ddl.mjs';
 
 // The closed vocabulary of a staleness record's cause. A source change is
@@ -420,9 +421,11 @@ export function createSearchStalenessBridge(options                             
   // synthetic key is simply not fence-bumped.
   function affectedPluginsForRevocation(resourceScope                         )                            {
     if (resourceScope.category === 'entity') {
-      const [entity, rowId] = splitScopeKey(resourceScope.key);
-      if (entity !== null && rowId !== null) {
-        return affectedPluginsForChange({ entity, rowId, kind: 'removed' });
+      // Normalized entity scopes always parse (the publish seam validates
+      // with the same grammar); an unparsable key over-invalidates below.
+      const handle = tryParseScopeKey(resourceScope.key);
+      if (handle) {
+        return affectedPluginsForChange({ entity: handle.entity, rowId: handle.id, kind: 'removed' });
       }
       return registry.ids().map((pluginId) => ({ pluginId, stalenessKey: resourceScope.key }));
     }
@@ -434,12 +437,6 @@ export function createSearchStalenessBridge(options                             
       }
     }
     return registry.ids().map((pluginId) => ({ pluginId, stalenessKey: resourceScope.key }));
-  }
-
-  function splitScopeKey(key        )                          {
-    const index = key.indexOf(':');
-    if (index === -1) return [key, null];
-    return [key.slice(0, index), key.slice(index + 1)];
   }
 
   // Route a ledger write or plugin materialization through the ONE write
@@ -561,12 +558,9 @@ export function createSearchStalenessBridge(options                             
     const scope = normalizeRevocationScope(principal, resourceScope);
     const affected = affectedPluginsForRevocation(scope);
     if (affected.length === 0) return;
-    const resource = scope.category === 'entity'
-      ? (splitScopeKey(scope.key)[0] ?? scope.key)
-      : PRINCIPAL_RESOURCE;
-    const key = scope.category === 'entity'
-      ? (splitScopeKey(scope.key)[1] ?? scope.key)
-      : scope.key;
+    const entityHandle = scope.category === 'entity' ? tryParseScopeKey(scope.key) : null;
+    const resource = entityHandle ? entityHandle.entity : scope.category === 'entity' ? scope.key : PRINCIPAL_RESOURCE;
+    const key = entityHandle ? entityHandle.id : scope.key;
     upsert({
       sourceResource: resource,
       sourceKey: key,

@@ -138,7 +138,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
   const ownerField = ownerFieldOf({ name, fields });
 
   const handlers                              = {
-    [`${name}.create`]: ({ payload, principal, db, history, scope }                    ) => {
+    [`${name}.create`]: async ({ payload, principal, db, history, scope, authorization }                    ) => {
       if (Object.hasOwn(payload, '__workbench')) {
         throw new ValidationError(`${name}.__workbench is reserved for framework event metadata`);
       }
@@ -169,6 +169,33 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
       const data = materializeCreateDefaults(record, { ...validatedFields, id });
       if (ownerField) data[ownerField] = principal?.id;
       attachAnnotatedTextCreateMetadata(fields, annotatedImports, data);
+      // Field write floor (#192 create path): the update handler floors every
+      // payload field that declares its own `.can` against the current row;
+      // create has no current row, so the same floor runs against the
+      // proposed row being created (after defaults and the owner override, so
+      // the row evaluated is the row that will be stored). Row admission
+      // alone must not let a principal plant a value in a field whose own
+      // `.can` denies them write on that row. Only caller-supplied fields are
+      // floored (validated payload fields plus annotated-text imports);
+      // framework defaults are not the caller's write. Fields without `.can`
+      // are unchanged — they strong-inherit the row grant. The history-redo
+      // path above is not floored: it replays a stored private fact, exactly
+      // like the conditional-history update path.
+      for (const fieldName of [...Object.keys(validatedFields), ...Object.keys(annotatedImports)]) {
+        const descriptor = fields[fieldName];
+        if (!descriptor || typeof descriptor.access !== 'function') continue;
+        if (!(await admitRowTransition({
+          entity: record,
+          verb: 'create',
+          fieldName,
+          capability: write,
+          before: data,
+          principal,
+          authorization,
+        }))) {
+          throw Object.assign(new Error('forbidden'), { status: 403 });
+        }
+      }
       const events = [{
         handle: verbs.created.handle,
         type: verbs.created.type,

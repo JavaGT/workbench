@@ -372,6 +372,61 @@ test('end-to-end: update of a field whose .can denies write is forbidden even wh
   assert.equal(db.prepare('SELECT secret FROM Doc WHERE id = ?').get('d1').secret, 'alice-new-value');
 });
 
+test('end-to-end: create that plants a field whose .can denies write is forbidden even when the row grant allows write (#192 create path)', async (t) => {
+  // Same shape as the update floor above: row grant allows everyone write,
+  // `secret` field .can is owner only. On create there is no current row, so
+  // the floor evaluates against the proposed row being created.
+  const declaration = entity('Doc', {
+    title: text(),
+    owner: text(),
+    secret: text().can(async ({ is }) => (await is.owner() ? grant(read, write) : grant())),
+    checks: {
+      owner: ({ entity: row, principal }) => row.owner === principal.id,
+    },
+    grant: () => [scope(() => everyone()).can(async () => grant(read, write, subscribe))],
+  });
+  const db = new DatabaseSync(':memory:');
+  for (const sql of generateDDL(declaration)) db.exec(sql);
+  const app = workbench({ db, entities: [declaration] });
+  app.listen(0);
+  t.after(() => { app.httpServer.close(); db.close(); });
+  await app.ready;
+
+  // Bob plants a secret on a row owned by alice: the proposed row is not his,
+  // so the secret field .can denies write. No row is created.
+  const denied = await app.dispatch({
+    actionId: 'bob-plant-secret', type: 'Doc.create',
+    payload: { id: 'd2', title: 'Planted', owner: 'alice', secret: 'planted-by-bob' }, principal: bob,
+  });
+  assert.equal(denied.ok, false, 'bob is denied by the secret field .can write floor on create');
+  assert.equal(denied.failure.category, 'denied');
+  assert.equal(denied.failure.message, 'forbidden');
+  assert.equal(db.prepare('SELECT id FROM Doc WHERE id = ?').get('d2'), undefined, 'the denied create leaves no row');
+
+  // Bob may still create a row without touching the protected field...
+  const plain = await app.dispatch({
+    actionId: 'bob-create-plain', type: 'Doc.create',
+    payload: { id: 'd3', title: 'BobDoc', owner: 'alice' }, principal: bob,
+  });
+  assert.equal(plain.ok, true, 'bob may create a row that does not set his denied field');
+
+  // ...and may set the protected field on a row he himself owns.
+  const own = await app.dispatch({
+    actionId: 'bob-create-own', type: 'Doc.create',
+    payload: { id: 'd4', title: 'BobOwn', owner: 'bob', secret: 'bob-own-secret' }, principal: bob,
+  });
+  assert.equal(own.ok, true, 'bob may create his own row with his owner-only field');
+  assert.equal(db.prepare('SELECT secret FROM Doc WHERE id = ?').get('d4').secret, 'bob-own-secret');
+
+  // The field owner passes her own .can floor on create too.
+  const allowed = await app.dispatch({
+    actionId: 'alice-create-secret', type: 'Doc.create',
+    payload: { id: 'd5', title: 'AliceDoc', owner: 'alice', secret: 'alice-secret' }, principal: alice,
+  });
+  assert.equal(allowed.ok, true, 'alice may create a row with her owner-only field');
+  assert.equal(db.prepare('SELECT secret FROM Doc WHERE id = ?').get('d5').secret, 'alice-secret');
+});
+
 // ---- HTTP: CRDT checkpoints and catch-up lifecycle data respect field-read admission ----
 
 // A Doc whose `body` (CRDT text) and `secret` (plain text) fields are readable/

@@ -149,8 +149,8 @@ async function admitTransitionRow(request: RowTransitionRequest, row: unknown): 
     if (authorization) {
       const decision = await authorization.admit({
         category: 'entity',
-        verb: 'update',
-        operation: 'update',
+        verb: request.verb,
+        operation: request.verb,
         principal: principal as Principal,
         entity,
         row,

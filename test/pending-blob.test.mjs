@@ -671,12 +671,12 @@ test('the deleted-file policy delays live-byte removal until the cleanup window 
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM BlobStore WHERE id = ?').get(blobId).count, 0, 'the live bytes were removed');
 });
 
-test('an erasure-class purge waits under the privacy-erasure policy (S6/A5 #21)', async (t) => {
+test('an erasure-class purge waits under the single deleted-file policy (S6/A5 #21)', async (t) => {
   const db = new DatabaseSync(':memory:');
   const root = mkdtempSync(path.join(tmpdir(), 'workbench-pending-'));
   const app = workbench({
     db, blobs: { root },
-    blobRetention: { privacyErasureMs: 60_000 },
+    blobRetention: { deletedFileCleanupMs: 60_000 },
     actions: [
       { type: 'File.upload', authorize: () => true, projections: [{ eventTypes: ['File.created'], apply: () => {} }], handler: ({ payload, scope }) => [{ type: 'File.created', scope, data: { blob: payload.blob } }] },
       { type: 'File.purge', authorize: () => true, projections: [{ eventTypes: ['File.deleted'], apply: () => {} }], handler: ({ scope }) => [{ type: 'File.deleted', scope, data: {} }] },
@@ -695,15 +695,20 @@ test('an erasure-class purge waits under the privacy-erasure policy (S6/A5 #21)'
   const blobId = db.prepare('SELECT blobId FROM _PendingBlob WHERE pendingKey = ?').get(staged.pendingKey).blobId;
   assert.equal((await app.dispatch({ actionId: 'delete', type: 'File.purge', scope: 'project:p1', payload: { id: 'f1', blob: { blobId } }, principal: actor })).ok, true);
 
-  // The purge action's declaration is erasure-class ('retained'), so the
-  // privacy-erasure policy governs the live-byte wait — not deleted-file.
+  // The purge action's declaration is erasure-class ('retained'), but there
+  // is no separate erasure wait: the single deleted-file policy governs the
+  // live-byte wait for every purge class, on the same recycle path. (The old
+  // pin set a separate erasure wait of 60s with deleted-file at its 0 default
+  // and expected the bytes to survive at 10s; here deleted-file is 60s and
+  // the erasure-class bytes must survive the same way.)
   db.prepare('UPDATE _PendingBlob SET deletedAt = ? WHERE blobId = ?').run(new Date(Date.now() - 10_000).toISOString(), blobId);
   await app.pendingBlobLifecycle.reconcile();
-  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM BlobStore WHERE id = ?').get(blobId).count, 1, 'the erasure waits for privacyErasureMs, not deletedFileCleanupMs (default 0)');
+  assert.equal(db.prepare('SELECT status FROM _PendingBlob WHERE blobId = ?').get(blobId).status, 'delete-requested', 'the erasure-class deletion stays durably requested inside the single wait');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM BlobStore WHERE id = ?').get(blobId).count, 1, 'the erasure-class purge waits under deletedFileCleanupMs like every other purge class');
 
   db.prepare('UPDATE _PendingBlob SET deletedAt = ? WHERE blobId = ?').run(new Date(Date.now() - 120_000).toISOString(), blobId);
   await app.pendingBlobLifecycle.reconcile();
-  assert.equal(db.prepare('SELECT * FROM _PendingBlob WHERE blobId = ?').get(blobId), undefined, 'the erasure completed once privacyErasureMs elapsed');
+  assert.equal(db.prepare('SELECT * FROM _PendingBlob WHERE blobId = ?').get(blobId), undefined, 'the erasure completed once the single deleted-file window elapsed');
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM BlobStore WHERE id = ?').get(blobId).count, 0, 'the erasure-class live bytes were removed');
 });
 

@@ -501,8 +501,8 @@ export function buildKernel(app     ) {
   });
   app.blobCensus = census;
   if (app._blobLifecycleOptions) {
-    // S6/A5 #21: the pending-blob delete path reads the named deleted-file /
-    // privacy-erasure policies from the maintenance surface through the single
+    // S6/A5 #21: the pending-blob delete path reads the named deleted-file
+    // policy from the maintenance surface through the single
     // central evaluator (retentionMs) — never its own TTL literals.
     app.retentionPolicies = app._maintenance?.blobRetention;
     app.pendingBlobLifecycle = createPendingBlobLifecycle(app, app._blobLifecycleOptions);

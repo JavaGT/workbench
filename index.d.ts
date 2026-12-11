@@ -2196,8 +2196,6 @@ export interface WorkbenchOptions {
     replacedGenerationRetentionMs: number;
     /** Deleted-file cleanup (ms): how long a deleted generation's live bytes wait before the cleanup sweep removes them (0 = immediate). */
     deletedFileCleanupMs: number;
-    /** Privacy-erasure (ms): the erasure-class deletion wait before live bytes are removed (0 = immediate). */
-    privacyErasureMs: number;
     /** Backup-retention (ms): how long retained backups hold generation copies before the bin expiry sweep trims them. */
     backupRetentionMs: number;
   }>>;

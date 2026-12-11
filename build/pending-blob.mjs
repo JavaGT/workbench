@@ -380,26 +380,17 @@ export function createPendingBlobLifecycle(app                , options         
       .run(String((error                         )?.message ?? error), row.pendingKey);
   }
 
-  // The named deleted-file / privacy-erasure wait for a delete-requested row
-  // (S6/A5 #21): the live bytes of a deleted generation are removed only once
-  // the applicable cleanup window has elapsed (0 = immediate, the default).
-  // An erasure-class purge (erasureCategory 'retained'/'derived') waits under
-  // the 'privacy-erasure' policy; ordinary deletions under 'deleted-file'. The
-  // class is read from the durable delete receipt's actionType, so a restart
-  // never re-classifies a deletion differently.
-  function deletionCleanupWaitMs(row                )         {
+  // The named deleted-file wait for a delete-requested row (S6/A5 #21): the
+  // live bytes of a deleted generation are removed only once this cleanup
+  // window has elapsed (0 = immediate, the default). Every purge class —
+  // ordinary deletions and erasure-class purges alike — waits under this
+  // single policy on the same recycle path. Erasure is the same delete; the
+  // erasureCategory classification still governs the erasure-directive and
+  // census paths, never a second live-byte wait.
+  function deletionCleanupWaitMs()         {
     const policies = app.retentionPolicies;
     if (!policies) return 0;
-    let erasure = false;
-    if (row.deleteActionId && row.scopeId) {
-      const receipt = app.db.prepare('SELECT actionType FROM _ActionReceipt WHERE scope = ? AND actionId = ?')
-        .get(row.scopeId, row.deleteActionId)                                       ;
-      const declaration = receipt?.actionType
-        ? fields.find((field) => field.purgeActionName === receipt.actionType)
-        : undefined;
-      erasure = declaration !== undefined && declaration.erasureCategory !== 'deletable';
-    }
-    return retentionMs(policies, erasure ? 'privacy-erasure' : 'deleted-file');
+    return retentionMs(policies, 'deleted-file');
   }
 
   // The delete path (S6/A5 #4): bin the generation through the S1/A6 recycle
@@ -412,7 +403,7 @@ export function createPendingBlobLifecycle(app                , options         
   async function reconcileDeletion(row                )                {
     // S6/A5 #21: within the applicable cleanup window the deletion stays
     // durably requested and nothing is removed yet — the next sweep re-checks.
-    const waitMs = deletionCleanupWaitMs(row);
+    const waitMs = deletionCleanupWaitMs();
     if (waitMs > 0) {
       const deletedAt = Date.parse(row.deletedAt ?? row.createdAt);
       if (!Number.isFinite(deletedAt) || Date.now() - deletedAt < waitMs) return;

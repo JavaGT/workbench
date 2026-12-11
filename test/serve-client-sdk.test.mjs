@@ -79,7 +79,7 @@ test('db-backed app serves every relative module imported by the browser SDK', a
   }
 });
 
-test('db-backed app serves /workbench.mjs and every transitive ./workbench-client-*.mjs import as JS', async (t) => {
+test('db-backed app serves /workbench.mjs and every transitive ./workbench-*.mjs import as JS', async (t) => {
   const origin = await bootDb(t);
   const entry = `${origin}/workbench.mjs`;
   const entryRes = await fetch(entry);
@@ -98,12 +98,15 @@ test('db-backed app serves /workbench.mjs and every transitive ./workbench-clien
     assert.equal(res.status, 200, url);
     assert.equal(res.headers.get('content-type'), 'text/javascript; charset=utf-8', url);
     const body = await res.text();
-    for (const match of body.matchAll(/['"](\.\/workbench-client-[A-Za-z0-9-]+\.mjs)['"]/g)) {
+    for (const match of body.matchAll(/['"](\.\/workbench-[A-Za-z0-9-]+\.mjs)['"]/g)) {
       queue.push(new URL(match[1], url).href);
     }
   }
   // The barrel plus at least one real split module must have been exercised.
   assert.ok(seen.size > 1, 'expected split modules to be referenced by /workbench.mjs');
+  // Pin the leaf whose absence broke every real-browser editor boot: the
+  // editor imports it, so the walk must reach it and the SDK route must serve it.
+  assert.ok([...seen].some((url) => url.endsWith('/workbench-annotated-text-editor-dom.mjs')), 'expected the editor-dom leaf to be in the served import graph');
 });
 
 test('the split SDK route never serves an unlisted or traversal path', async (t) => {

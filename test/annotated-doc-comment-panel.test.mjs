@@ -22,6 +22,7 @@ import {
   commentIdsKeyFor,
   createCommentPanel,
   createCommentThreadRefreshGate,
+  documentRangeOffsets,
   fullAnnotationQuote,
   needsCommentThreadRefresh,
 } from '../projects/annotated-doc/public/comment-panel.mjs';
@@ -68,6 +69,35 @@ test('annotationQuote truncates at 72 chars; fullAnnotationQuote keeps the whole
   assert.equal(fullAnnotationQuote(snapshot, 'c1'), text);
   assert.equal(annotationQuote(snapshot, 'missing'), '');
   assert.equal(fullAnnotationQuote(snapshot, 'missing'), '');
+});
+
+test('anchored endpoint ranges resolve to offsets through the family projector', () => {
+  const family = { replica: true };
+  const project = (seenFamily, endpoint) => {
+    assert.equal(seenFamily, family);
+    return endpoint.offset;
+  };
+  // Stub endpoints carry their offset on a side field for the projector stub.
+  const anchored = {
+    annotationId: 'c1',
+    start: { point: ['point', ['root'], 'right'], basisFrontier: [], offset: 6 },
+    end: { point: ['point', ['root'], 'left'], basisFrontier: [], offset: 12 },
+  };
+  assert.deepEqual(documentRangeOffsets(anchored, family, project), { start: 6, end: 12 });
+  assert.equal(documentRangeOffsets(anchored, null, project), null, 'no family, no guess');
+  assert.equal(documentRangeOffsets(anchored, family, null), null, 'no projector, no guess');
+  assert.deepEqual(
+    documentRangeOffsets({ annotationId: 'c1', start: 6, end: 12 }, null, null),
+    { start: 6, end: 12 },
+    'offset ranges pass through without a family',
+  );
+  const snapshot = snapshotWith(
+    [{ id: 'c1', family: 'comment', fields: { color: '#fef08a' } }],
+    [anchored],
+    'hello secret world',
+  );
+  assert.equal(fullAnnotationQuote(snapshot, 'c1', { family, projectEndpointToOffset: project }), 'secret');
+  assert.equal(fullAnnotationQuote(snapshot, 'c1'), '', 'unresolved anchored range yields no quote');
 });
 
 test('a long comment quote carries the full quote in its title', () => {

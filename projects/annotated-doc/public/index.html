@@ -165,9 +165,9 @@
     </section>
   </main>
   <script type="module">
-    import { bindAnnotatedTextEditor, createAnnotatedTextHttpSession } from '/workbench.mjs';
+    import { bindAnnotatedTextEditor, createAnnotatedTextHttpSession, projectEndpointToOffset } from '/workbench.mjs';
     import { DocClient } from '/client-handle.mjs';
-    import { awaitSettlement, commentIdsKeyFor, createCommentPanel, createCommentThreadRefreshGate, needsCommentThreadRefresh } from '/comment-panel.mjs';
+    import { awaitSettlement, commentIdsKeyFor, createCommentPanel, createCommentThreadRefreshGate, documentRangeOffsets, needsCommentThreadRefresh } from '/comment-panel.mjs';
     import { CODEBOOK_COLORS, createCodebookPanel } from '/codebook-panel.mjs';
 
     const $ = (id) => document.getElementById(id);
@@ -226,6 +226,8 @@
       codesEl: $('codes'),
       codesEmptyEl: $('codes-empty'),
       getEditorBinding: () => editorBinding,
+      getFamily: () => session?.family ?? null,
+      projectEndpointToOffset,
     });
 
     const codebookPanel = createCodebookPanel({
@@ -559,8 +561,11 @@
          const document = session?.document;
          const annotation = (document?.annotations ?? [])
            .filter((candidate) => candidate.family === 'comment')
-           .find((candidate) => (document?.ranges ?? []).some((range) => range.annotationId === candidate.id
-             && range.start === selection.from.offset && range.end === selection.to.offset));
+           .find((candidate) => (document?.ranges ?? []).some((range) => {
+             if (range.annotationId !== candidate.id) return false;
+             const offsets = documentRangeOffsets(range, session?.family, projectEndpointToOffset);
+             return offsets && offsets.start === selection.from.offset && offsets.end === selection.to.offset;
+           }));
          if (annotation) panel.selectAnnotation(annotation.id);
          setStatus('comment thread added', 'ok');
       }).catch((error) => {
@@ -595,13 +600,14 @@
       try {
         const document = session?.document;
         const range = (document?.ranges ?? []).find((candidate) => candidate.annotationId === annotationId);
+        const offsets = range ? documentRangeOffsets(range, session?.family, projectEndpointToOffset) : null;
         const annotation = (document?.annotations ?? []).find((candidate) => candidate.id === annotationId);
-        if (!range || !annotation) throw new Error('comment marker is not attached to text');
+        if (!offsets || !annotation) throw new Error('comment marker is not attached to text');
         const resolved = annotation.fields.resolved !== true;
         const result = await session.applyAnnotationAction(DocClient.body.annotations.comment.actions.resolve, {
           mutationId: crypto.randomUUID(),
-          from: { offset: range.start, affinity: 'right' },
-          to: { offset: range.end, affinity: 'right' },
+          from: { offset: offsets.start, affinity: 'right' },
+          to: { offset: offsets.end, affinity: 'right' },
           values: { resolved },
         });
         await awaitSettlement(result, {
@@ -778,15 +784,17 @@
         await awaitSettlement(applied, { failMessage: 'sensitive span was not applied' });
         const sensitiveRange = (session.document?.ranges ?? [])
           .find((range) => range.annotationId === sensitiveId);
-        if (!sensitiveRange
-          || !Number.isSafeInteger(sensitiveRange.start) || !Number.isSafeInteger(sensitiveRange.end)) {
+        const sensitiveOffsets = sensitiveRange
+          ? documentRangeOffsets(sensitiveRange, session?.family, projectEndpointToOffset)
+          : null;
+        if (!sensitiveOffsets) {
           throw new Error('sensitive span did not settle into a visible range');
         }
         const protectedApplied = await session.applyAnnotation({
           mutationId: crypto.randomUUID(),
           annotation: confidential,
-          from: { offset: sensitiveRange.start, affinity: 'right' },
-          to: { offset: sensitiveRange.end, affinity: 'right' },
+          from: { offset: sensitiveOffsets.start, affinity: 'right' },
+          to: { offset: sensitiveOffsets.end, affinity: 'right' },
         });
         await awaitSettlement(protectedApplied, { failMessage: 'confidential span was not applied' });
         setStatus('confidential span marked', 'ok');

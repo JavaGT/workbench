@@ -160,6 +160,7 @@ test('admin lists durable retry state with the persisted deadline and no failure
   });
   const app = await appWith(t, [scoped]);
   appendLog(app.db, 'a', 1, { id: 'a1', title: 'retry' });
+  const before = Date.now();
   await app.writeQueue.run(() => app.reconcileOperationalConsumers());
 
   const retries = await operationalConsumerAdmin(app).listRetries('search.index');
@@ -169,7 +170,7 @@ test('admin lists durable retry state with the persisted deadline and no failure
     consumer: 'search.index', scopeId: 'a', committedEventId: 'a:1', code: 'canonical-unavailable',
     status: 'retry', nextAttemptAt: retries[0].nextAttemptAt,
   });
-  assert.equal(retries[0].nextAttemptAt >= Date.now() + 59_000, true);
+  assert.equal(retries[0].nextAttemptAt >= before + 59_000, true);
   assert.equal(JSON.stringify(retries).includes('private exception text'), false);
   const stored = app.db.prepare('SELECT detail FROM _OperationalConsumerFailure').get();
   assert.equal(stored.detail, 'The consumer could not read its canonical evidence.');
@@ -181,16 +182,18 @@ test('retry reason codes are allowlisted and fractional delays round up', async 
     const delivered = [];
     const scoped = operationalConsumer({
       ...consumer(delivered),
-      handle: async () => ({ kind: 'retry', code: reason, afterMs: 10.7 }),
+      handle: async () => ({ kind: 'retry', code: reason, afterMs: 10.2 }),
     });
     const app = await appWith(t, [scoped]);
     appendLog(app.db, 'reason', 1, { id: 'reason-note', title: 'reason' });
     const before = Date.now();
     await app.writeQueue.run(() => app.reconcileOperationalConsumers());
+    const after = Date.now();
     const [retry] = await operationalConsumerAdmin(app).listRetries('search.index');
     assert.equal(retry.code, reason);
     assert.equal(Number.isInteger(retry.nextAttemptAt), true);
-    assert.equal(retry.nextAttemptAt >= before + 11, true, 'afterMs 10.7 rounds up to 11ms from the write');
+    assert.equal(retry.nextAttemptAt >= before + 11, true, 'afterMs 10.2 rounds up to 11ms from the write');
+    assert.equal(retry.nextAttemptAt <= after + 11, true, 'afterMs 10.2 never rounds past 11ms from the write');
   }
 });
 

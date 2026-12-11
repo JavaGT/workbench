@@ -18,6 +18,7 @@
 // emptied orphan.
 
 import { parseEventType, EventKind } from './event-handle.ts';
+import { tryParseScopeKey } from './scope-handle.ts';
 import { evaluateAnnotatedTextVisibility } from './annotated-text-snapshot.ts';
 import {
   restoreTextFamilySerialized,
@@ -180,13 +181,6 @@ function opsWellFormed(operations: any[], beforeFrontier: unknown): boolean {
   return JSON.stringify(operations[0][4]) === JSON.stringify(beforeFrontier);
 }
 
-function scopeParts(scope: unknown): { entity: string | null; id: string | null } {
-  if (typeof scope !== 'string') return { entity: null, id: null };
-  const idx = scope.indexOf(':');
-  if (idx <= 0) return { entity: null, id: null };
-  return { entity: scope.slice(0, idx), id: scope.slice(idx + 1) };
-}
-
 /**
  * Build a single recipient-authorized annotated-text fold envelope, or null when
  * this projector should fall through to the ordinary envelope grammar.
@@ -234,9 +228,11 @@ export async function tryBuildAnnotatedTextFoldEnvelopes(ctx: FoldCtx, { db, doc
   const foldable = foldableTextEdit(data.operation);
   if (!foldable) return null;
 
-  const { entity: scopeEntity, id: scopeId } = scopeParts(ctx.scope);
-  const entityName = scopeEntity ?? document.entity.name;
-  const id = scopeId ?? document.documentId;
+  // The Scope handle grammar owns the Entity:id split; an unparsable scope
+  // falls back to the document's own identity, as the old local split did.
+  const scopeHandle = typeof ctx.scope === 'string' ? tryParseScopeKey(ctx.scope) : null;
+  const entityName = scopeHandle?.entity ?? document.entity.name;
+  const id = scopeHandle?.id ?? document.documentId;
 
   // Edited-word field patches (Decision 0025 policy 4) do not fold: the fold
   // envelope carries text operations plus delete/orphan dispositions only. An

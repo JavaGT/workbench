@@ -1,4 +1,5 @@
 import { mayRow } from '../row-grant.ts';
+import { forbidden } from '../outcome.ts';
 import { rawRow } from './query.ts';
 
 export const CASCADE_PREAUTHORIZED: unique symbol = Symbol('workbench.cascade-preauthorized');
@@ -83,7 +84,7 @@ export function installRemovalCascades(entities: Map<string, EntityRecord>): Map
         // enumeration all read the snapshot/rowId captured here.
         const snapshot = { ...row };
         if (authorize && !(await mayRow(entity, 'remove', row, authorize))) {
-          throw Object.assign(new Error('forbidden'), { status: 403 });
+          throw forbidden();
         }
         for (const { entity: child, fieldName } of children.get(entity.name) ?? []) {
           const rows = db.prepare(`SELECT * FROM ${child.name} WHERE ${fieldName} = ? ORDER BY id ASC`).all(rowId);

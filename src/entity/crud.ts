@@ -20,6 +20,7 @@ import '../annotated-text-field.ts';
 import { CASCADE_DESCENDANT, CASCADE_PREAUTHORIZED, CASCADE_PREIMAGE } from './removal-cascade.ts';
 import { admitRowTransition } from '../field-admission.ts';
 import { write } from '../grant.ts';
+import { forbidden } from '../outcome.ts';
 import { admitsInvitationRemoval, admitInvitationAcceptance } from '../auth/invitation-acceptance-authority.ts';
 import { rawRow } from './query.ts';
 import {
@@ -204,7 +205,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
             principal,
             authorization,
           }))) {
-            throw Object.assign(new Error('forbidden'), { status: 403 });
+            throw forbidden();
           }
         }
         return finishCreate();
@@ -261,7 +262,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
               principal,
               authorization,
             }))) {
-              throw Object.assign(new Error('forbidden'), { status: 403 });
+              throw forbidden();
             }
             return historyResult();
           })());
@@ -374,7 +375,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
             principal,
             authorization,
           }))) {
-            throw Object.assign(new Error('forbidden'), { status: 403 });
+            throw forbidden();
           }
           // Field write floor (#192): `.can` fields must grant write on the
           // CURRENT row (before the edit, so it cannot grant itself). With an
@@ -392,7 +393,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
               principal,
               authorization,
             }))) {
-              throw Object.assign(new Error('forbidden'), { status: 403 });
+              throw forbidden();
             }
           }
           return finishUpdate();
@@ -425,7 +426,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
         // the injected authorization adapter); hand it a clone so a mutating
         // grant cannot rewrite the row enumeration below carries through.
         if (!(await admitGeneratedRemoval(record, rootRow ? { ...rootRow } : rootRow, payload.id, principal, authorization))) {
-          throw Object.assign(new Error('forbidden'), { status: 403 });
+          throw forbidden();
         }
         return record.removalCascade(payload.id, principal, db, rootRow)
           .then((rows: any) => {
@@ -446,7 +447,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
       // one governing gate for every generated remove.
       const admissionRow = rawRow(db, name, payload.id);
       if (!(await admitGeneratedRemoval(record, admissionRow ? { ...admissionRow } : admissionRow, payload.id, principal, authorization))) {
-        throw Object.assign(new Error('forbidden'), { status: 403 });
+        throw forbidden();
       }
       const events = [{
         handle: verbs.removed.handle,

@@ -21,6 +21,7 @@ import { randomUUID } from 'node:crypto';
 import { membershipTable, membershipOwnerCol, MEMBER_COLUMN } from './scope-sql.mjs';
 import { scopeOf, tryParseScopeKey } from './scope-handle.mjs';
 
+import { forbidden } from './outcome.mjs';
 
 // ---- Field-plugin operators for `with` templates (P6b Part 1) ----
 
@@ -209,10 +210,7 @@ export function executeEffect(effect                   , { triggerEvent, actionI
       origin,
     });
     if (!admitted) {
-      throw Object.assign(
-        new Error(`effect admission denied: target '${targetName}' rejects effect principal from '${sourceEntityName}'`),
-        { status: 403 },
-      );
+      throw forbidden(`effect admission denied: target '${targetName}' rejects effect principal from '${sourceEntityName}'`);
     }
   }
 

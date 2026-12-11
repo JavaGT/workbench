@@ -15,6 +15,7 @@ import * as eventHandles from './event-handle.ts';
 import { assertUtf16Offset, assertUtf16Range, assertWellFormedText, canonicalTextOp, isTextElementLive, scalarCount } from './annotated-text.ts';
 import { getAnnotatedTextCompiledMetadata, resolveAnnotatedTextOwningScope, resolveDeclarationMeasurementExtension } from './annotated-text-field.ts';
 import { frozenJsonSnapshot } from './frozen-json.ts';
+import { forbidden } from './outcome.ts';
 import { erasureDirectivePreparation } from './erasure-directive.ts';
 import { canonicalStringify } from './canonical-json.ts';
 import {
@@ -893,7 +894,7 @@ export function registerAnnotatedTextCrudHandlers({
     const row = rawRow(db, name, payload.id);
     const owningScope = row && resolveAnnotatedTextOwningScope(annotatedEntries[0][1], fields, row).key;
     if (!row || scope !== owningScope) throw new ValidationError(`${retirementType} requires its declared project scope`);
-    if (!row || principal?.id == null || annotatedEntries.some(([, descriptor]: [string, any]) => String(row[descriptor.owner]) !== String(principal.id))) throw Object.assign(new Error('forbidden'), { status: 403 });
+    if (!row || principal?.id == null || annotatedEntries.some(([, descriptor]: [string, any]) => String(row[descriptor.owner]) !== String(principal.id))) throw forbidden();
     for (const [fieldName] of annotatedEntries) clearAuthoringState(db, `${name}_${fieldName}`, payload.id);
     const targetActionTypes = new Set([`${name}.create`, `${name}.update`, `${name}.remove`, ...annotatedEntries.map(([fieldName]) => `${name}.${fieldName}.operation`)]);
     const targetEventTypes = new Set([verbs.created.type, verbs.updated.type, verbs.removed.type, ...annotatedEntries.map(([fieldName]) => eventHandles.native(name, fieldName, 'operated').type)]);

@@ -12,7 +12,7 @@ import { mayFieldOp } from '../row-grant.mjs';
 
 
 
-import { failure } from '../outcome.mjs';
+import { forbidden } from '../outcome.mjs';
 
 // The generic field-denial reason code from the A2 adapter's closed vocabulary
 // (S5/A3). A rejected field write carries this code; the production HTTP failure
@@ -25,10 +25,8 @@ const FIELD_ACCESS_DENIED_REASON = 'no-field-access';
 // field name) and a WorkbenchFailure so HTTP dispatch maps it to
 // failure('denied', 'forbidden') without echoing anything app-specific.
 function deniedFieldError(reasonCode        )                                                                   {
-  const error = new Error('forbidden')                                                                    ;
-  error.status = 403;
-  error.failure = failure('denied', 'forbidden');
-  error.reasonCode = reasonCode;
+  const error = forbidden()                                                                    ;
+  Object.defineProperty(error, 'reasonCode', { value: reasonCode, enumerable: true });
   return error;
 }
 

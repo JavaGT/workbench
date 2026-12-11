@@ -54,6 +54,7 @@ function openRawWS(port) {
     let buf = Buffer.alloc(0);
     let upgraded = false;
     const inbox = [];
+    const handshakeTimer = setTimeout(() => reject(new Error('websocket handshake timed out')), 5000);
 
     sock.on('connect', () => sock.write(handshake));
     sock.on('data', (chunk) => {
@@ -68,7 +69,8 @@ function openRawWS(port) {
           return;
         }
         upgraded = true;
-        resolve({ send, nextMessage, drainAll, close });
+        clearTimeout(handshakeTimer);
+        resolve({ send, nextMessage, drainAll, collectUntilSeq, close });
       }
       while (buf.length >= 2) {
         const b0 = buf[0];
@@ -117,6 +119,21 @@ function openRawWS(port) {
       return inbox.splice(0, inbox.length).map((raw) => JSON.parse(raw));
     }
 
+    // Poll until a frame with `seq` arrives or the deadline passes; returns
+    // every frame seen meanwhile. Never assumes a frame count: the core may
+    // coalesce a burst to the final seq or deliver each seq in turn.
+    async function collectUntilSeq(seq, timeoutMs = 10000) {
+      const frames = [];
+      const start = Date.now();
+      while (Date.now() - start <= timeoutMs) {
+        frames.push(...drainAll());
+        if (frames.some((f) => f.seq === seq)) return frames;
+        await sleep(25);
+      }
+      frames.push(...drainAll());
+      return frames;
+    }
+
     function close() {
       try { sock.destroy(); } catch { /* ignore */ }
     }
@@ -150,7 +167,13 @@ test('ephemeral .set through real dispatch reaches WS subscribers as resync only
   const port = app.httpServer.address().port;
 
   const passThroughWS = await openRawWS(port);
-  const pacedWS = await openRawWS(port);
+  let pacedWS;
+  try {
+    pacedWS = await openRawWS(port);
+  } catch (err) {
+    passThroughWS.close();
+    throw err;
+  }
   try {
     // Subscriber 1: field interest, pass-through pacing.
     passThroughWS.send(JSON.stringify({
@@ -194,10 +217,10 @@ test('ephemeral .set through real dispatch reaches WS subscribers as resync only
     );
     const finalSeq = setEvents[setEvents.length - 1].seq;
 
-    // Let core delivery settle, then record every frame each subscriber got.
-    await sleep(800);
-    const passThroughFrames = passThroughWS.drainAll();
-    const pacedFrames = pacedWS.drainAll();
+    // Poll (never a fixed settle sleep) until each subscriber has seen the
+    // final committed seq, then record every frame it received.
+    const passThroughFrames = await passThroughWS.collectUntilSeq(finalSeq);
+    const pacedFrames = await pacedWS.collectUntilSeq(finalSeq);
 
     for (const [label, frames] of [['pass-through', passThroughFrames], ['15fps', pacedFrames]]) {
       assert.ok(frames.length >= 1, `${label} subscriber received at least one frame for the ephemeral update`);
@@ -232,6 +255,6 @@ test('ephemeral .set through real dispatch reaches WS subscribers as resync only
     );
   } finally {
     passThroughWS.close();
-    pacedWS.close();
+    pacedWS?.close();
   }
 });

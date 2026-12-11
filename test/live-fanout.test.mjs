@@ -1,12 +1,18 @@
 // Issue #68 prep: lifecycle behaviours that the live-delivery core already
 // proves were moved off the `fanout.emit` seam (they remain proven through
 // core/WS, not deleted):
-//   - no subscribers -> no work/delivery: core (23) unsubscribe-residue +
-//     wake early-return, seam (R1c)
+//   - no subscribers -> no delivery: core (23) unsubscribe-residue + wake
+//     early-return, seam (R1c). (The emit seam's hydration-count no-work
+//     assertion has no core equivalent yet and is dropped, not moved.)
 //   - re-authorization denial blocks delivery: core 'revocation after first
-//     batch prevents second' + adapter test, seam (R1b)
-//   - removed delivered without re-authorization: core 'terminal removal
-//     delivers after its authorization row is deleted'
+//     batch prevents second' + adapter test, seam (R1b). Semantics differ:
+//     the core revokes and removes the subscription on denial, where this
+//     seam skips the subscriber and keeps it registered (that emit-local
+//     behaviour remains pinned in test/live-sync.test.mjs).
+//   - removed delivered after the authorization row is deleted: core
+//     'terminal removal delivers after its authorization row is deleted'
+//     (delivery, not the emit seam's calls==0 packet; the skip-re-auth
+//     emit behaviour remains pinned in test/live-sync.test.mjs)
 // The emit seam keeps only emit-local semantics (pace, annotated-text
 // snapshot control, envelope stripping) until the owner decides the
 // ephemeral-delivery question in issue #68. See

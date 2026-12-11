@@ -78,6 +78,11 @@ test('forbidden creates one typed 403 error for direct and HTTP callers', () => 
   assert.equal(error.message, 'forbidden');
   assert.equal(error.status, 403);
   assert.deepEqual(error.failure, { category: 'denied', message: 'forbidden' });
+  // Intentional contract (#223 item 6): the denial props are read-only so no
+  // caller or transport can rewrite a denial after it is raised.
+  assert.throws(() => { error.status = 404; }, TypeError);
+  assert.throws(() => { error.failure = { category: 'internal', message: 'x' }; }, TypeError);
+  assert.deepEqual(Object.keys(error).sort(), ['failure', 'status']);
 
   const historyError = forbidden('history.forbidden', 'history.forbidden');
   assert.equal(historyError.status, 403);

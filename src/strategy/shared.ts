@@ -12,7 +12,7 @@ import { mayFieldOp } from '../row-grant.ts';
 import type { EntityRecord } from '../row-grant.ts';
 import type { AuthorizationAdapter } from '../authorization-adapter.ts';
 import type { Principal } from '../principal.ts';
-import { failure } from '../outcome.ts';
+import { forbidden } from '../outcome.ts';
 
 // The generic field-denial reason code from the A2 adapter's closed vocabulary
 // (S5/A3). A rejected field write carries this code; the production HTTP failure
@@ -25,10 +25,8 @@ const FIELD_ACCESS_DENIED_REASON = 'no-field-access';
 // field name) and a WorkbenchFailure so HTTP dispatch maps it to
 // failure('denied', 'forbidden') without echoing anything app-specific.
 function deniedFieldError(reasonCode: string): Error & { status: number; failure: unknown; reasonCode: string } {
-  const error = new Error('forbidden') as Error & { status: number; failure: unknown; reasonCode: string };
-  error.status = 403;
-  error.failure = failure('denied', 'forbidden');
-  error.reasonCode = reasonCode;
+  const error = forbidden() as Error & { status: number; failure: unknown; reasonCode: string };
+  Object.defineProperty(error, 'reasonCode', { value: reasonCode, enumerable: true });
   return error;
 }
 

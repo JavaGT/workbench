@@ -658,22 +658,21 @@ export async function mayRow(
 // row grant: the field-readable/writable check falls through to the ROW grant's
 // read/write capability (no second auth path — the SAME `makeIs` + rowCapabilities
 // runs for both, and the field `.can` body receives the same `is` proxy and the
-// row-grant decision as its `defaults`).
-//
-// Principal-present = request path = enforced. Principal-absent (null) = trusted
-// query API = bypassed, mirroring `mayVerb` which also runs only in dispatch
-// (DECISIONLOG #41). A null principal means "not a request path — skip field
-// authz"; the caller is trusted server code (or the trusted query API).
+// row-grant decision as its `defaults`). Principal-absent (null) = trusted
+// query API = bypassed, mirroring `mayVerb` (DECISIONLOG #41).
 export async function fieldCapabilities(
   entityRecord: EntityRecord,
   fieldName: string,
   row: unknown,
   principal: unknown,
 ): Promise<CapabilityDecision> {
-  const { is, ...defaults } = await rowCapabilities(entityRecord, row, principal);
+  const { is: inheritedIs, ...defaults } = await rowCapabilities(entityRecord, row, principal);
   const access = entityRecord.fields?.[fieldName]?.access;
   if (!access) return defaults;                       // strong-inherit row grant
   const accessFn = access as FieldAccessFn;
+  // For an inherit child the row decision's `is` binds the PARENT record/row;
+  // overlay this entity's own checks so child field bodies find child checks.
+  const is = { ...inheritedIs, ...makeIs(entityRecord, row, principal) };
   let decision: GrantDecision | undefined;
   await resolveDecision(
     async () => {

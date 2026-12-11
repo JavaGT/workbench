@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 
-import { annotatedText, createAuthorizationAdapter, durableHistory, entity, everyone, grant, read, ref, scope, subscribe, text, write } from '../build/index.mjs';
+import { annotatedText, createAuthorizationAdapter, durableHistory, entity, everyone, grant, inherit, read, ref, scope, subscribe, text, write } from '../build/index.mjs';
 import workbench, { generateDDL } from '../build/internal.mjs';
 import { projectRowForRecipient } from '../build/entity/projection.mjs';
 import { admitInferenceFields, admitRowTransition, annotatedTextDeniedPlaceholder, mayReadField, readableFieldNames } from '../build/field-admission.mjs';
@@ -538,6 +538,49 @@ test('no-db app: plain generated create/update work in-memory; a .can create is 
   assert.equal(refused.ok, false, JSON.stringify(refused));
   assert.equal(refused.failure.category, 'invalid-input', 'the refusal is a named invalid-input, not internal');
   assert.match(refused.failure.message, /async handler.*durable dispatch path/);
+});
+
+test('end-to-end: create floor on an inherit-child field whose .can uses a child-only check (#192)', async (t) => {
+  // The child's grant inherits the parent's; the field `.can` names a check
+  // declared only on the child. Evaluating it must resolve the child's
+  // check against the child row — not throw (500) on the parent's checks.
+  const Parent = entity('Parent', {
+    title: text(),
+    owner: text(),
+    grant: () => [scope(() => everyone()).can(async () => grant(read, write, subscribe))],
+  });
+  const Child = entity('Child', {
+    parent: ref('Parent', { required: true }),
+    author: text(),
+    body: text().can(async ({ is }) => (await is.mine() ? grant(read, write) : grant())),
+    checks: {
+      mine: ({ entity: row, principal }) => row.author === principal.id,
+    },
+    grant: () => inherit(Parent, { via: 'parent' }),
+  });
+  const db = new DatabaseSync(':memory:');
+  for (const sql of generateDDL(Parent)) db.exec(sql);
+  for (const sql of generateDDL(Child)) db.exec(sql);
+  db.prepare("INSERT INTO Parent (id, title, owner) VALUES ('p1', 'P', 'alice')").run();
+  const app = workbench({ db, entities: [Parent, Child] });
+  app.listen(0);
+  t.after(() => { app.httpServer.close(); db.close(); });
+  await app.ready;
+
+  const denied = await app.dispatch({
+    actionId: 'bob-child-plant', type: 'Child.create',
+    payload: { id: 'c1', parent: 'p1', author: 'alice', body: 'planted' }, principal: bob,
+  });
+  assert.equal(denied.ok, false, JSON.stringify(denied));
+  assert.equal(denied.failure.category, 'denied', 'the child authorship check denies bob by name, not a 500');
+  assert.equal(db.prepare('SELECT id FROM Child WHERE id = ?').get('c1'), undefined, 'the denied child create leaves no row');
+
+  const allowed = await app.dispatch({
+    actionId: 'alice-child-create', type: 'Child.create',
+    payload: { id: 'c1', parent: 'p1', author: 'alice', body: 'mine' }, principal: alice,
+  });
+  assert.equal(allowed.ok, true, JSON.stringify(allowed));
+  assert.equal(db.prepare('SELECT body FROM Child WHERE id = ?').get('c1').body, 'mine');
 });
 
 // ---- HTTP: CRDT checkpoints and catch-up lifecycle data respect field-read admission ----

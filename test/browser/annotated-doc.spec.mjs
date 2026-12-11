@@ -760,7 +760,10 @@ test('an exhausted document surfaces an error and never blocks new documents', a
   await fresh.goto(origin);
   await expect(fresh.locator('.doc', { hasText: exhaustedId })).toBeVisible({ timeout: 15000 });
   await fresh.locator('.doc', { hasText: exhaustedId }).click();
-  await expect(fresh.locator('#status')).toContainText('try again', { timeout: 15000 });
+  // The client bounds snapshot recovery and surfaces that error directly;
+  // the demo's 10s open timeout ('try again') is only the fallback for a
+  // hang. Either way the failure must surface as an error, never a block.
+  await expect(fresh.locator('#status')).toContainText(/snapshot recovery attempt budget exhausted|try again/, { timeout: 15000 });
   await fresh.getByRole('button', { name: 'New document' }).click();
   await expect(fresh.locator('#status')).toContainText('live', { timeout: 15000 });
   await context.close();

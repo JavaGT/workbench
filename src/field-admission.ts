@@ -149,8 +149,8 @@ async function admitTransitionRow(request: RowTransitionRequest, row: unknown): 
     if (authorization) {
       const decision = await authorization.admit({
         category: 'entity',
-        verb: 'update',
-        operation: 'update',
+        verb: request.verb,
+        operation: request.verb,
         principal: principal as Principal,
         entity,
         row,
@@ -158,7 +158,7 @@ async function admitTransitionRow(request: RowTransitionRequest, row: unknown): 
         capability,
         resourceId: rowId(row),
       });
-      return decision.admitted;
+      return decision?.admitted === true;
     }
     return mayFieldOp(entity, request.fieldName, capability, row, principal);
   }
@@ -172,7 +172,7 @@ async function admitTransitionRow(request: RowTransitionRequest, row: unknown): 
       row,
       resourceId: rowId(row),
     });
-    return decision.admitted;
+    return decision?.admitted === true;
   }
   return mayRow(entity, request.verb, row, principal);
 }
@@ -181,14 +181,20 @@ async function admitTransitionRow(request: RowTransitionRequest, row: unknown): 
 // BOTH rows — the current row (so an in-scope principal keeps its grant) AND the
 // proposed after-row (so a transition that moves the row out of scope is
 // rejected). When no after-row is present (delete / revoke) the stable anchor
-// `before` decides alone. Any absent row fails closed.
+// `before` decides alone. Any absent row fails closed. A throwing admission
+// body (a `.can` that throws, a contract-violating adapter) also fails closed:
+// admission faults deny the transition, they never surface as opaque 500s.
 export async function admitRowTransition(request: RowTransitionRequest): Promise<boolean> {
-  const { before, after } = request;
-  if (before == null) return false;
-  if (after !== undefined && after !== null) {
-    return (await admitTransitionRow(request, before)) && (await admitTransitionRow(request, after));
+  try {
+    const { before, after } = request;
+    if (before == null) return false;
+    if (after !== undefined && after !== null) {
+      return (await admitTransitionRow(request, before)) && (await admitTransitionRow(request, after));
+    }
+    return await admitTransitionRow(request, before);
+  } catch {
+    return false;
   }
-  return admitTransitionRow(request, before);
 }
 
 // Inference prevention (S5/A3 spec 3a): a principal must never be able to

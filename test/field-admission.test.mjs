@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 
-import { annotatedText, createAuthorizationAdapter, durableHistory, entity, everyone, grant, read, ref, scope, subscribe, text, write } from '../build/index.mjs';
+import { annotatedText, createAuthorizationAdapter, durableHistory, entity, everyone, grant, inherit, read, ref, scope, subscribe, text, write } from '../build/index.mjs';
 import workbench, { generateDDL } from '../build/internal.mjs';
 import { projectRowForRecipient } from '../build/entity/projection.mjs';
 import { admitInferenceFields, admitRowTransition, annotatedTextDeniedPlaceholder, mayReadField, readableFieldNames } from '../build/field-admission.mjs';
@@ -372,6 +372,255 @@ test('end-to-end: update of a field whose .can denies write is forbidden even wh
   assert.equal(db.prepare('SELECT secret FROM Doc WHERE id = ?').get('d1').secret, 'alice-new-value');
 });
 
+test('end-to-end: create that plants a field whose .can denies write is forbidden even when the row grant allows write (#192 create path)', async (t) => {
+  // Same shape as the update floor above: row grant allows everyone write,
+  // `secret` field .can is owner only. On create there is no current row, so
+  // the floor evaluates against the proposed row being created.
+  const declaration = entity('Doc', {
+    title: text(),
+    owner: text(),
+    secret: text().can(async ({ is }) => (await is.owner() ? grant(read, write) : grant())),
+    checks: {
+      owner: ({ entity: row, principal }) => row.owner === principal.id,
+    },
+    grant: () => [scope(() => everyone()).can(async () => grant(read, write, subscribe))],
+  });
+  const db = new DatabaseSync(':memory:');
+  for (const sql of generateDDL(declaration)) db.exec(sql);
+  const app = workbench({ db, entities: [declaration] });
+  app.listen(0);
+  t.after(() => { app.httpServer.close(); db.close(); });
+  await app.ready;
+
+  // Bob plants a secret on a row owned by alice: the proposed row is not his,
+  // so the secret field .can denies write. No row is created.
+  const denied = await app.dispatch({
+    actionId: 'bob-plant-secret', type: 'Doc.create',
+    payload: { id: 'd2', title: 'Planted', owner: 'alice', secret: 'planted-by-bob' }, principal: bob,
+  });
+  assert.equal(denied.ok, false, 'bob is denied by the secret field .can write floor on create');
+  assert.equal(denied.failure.category, 'denied');
+  assert.equal(denied.failure.message, 'forbidden');
+  assert.equal(db.prepare('SELECT id FROM Doc WHERE id = ?').get('d2'), undefined, 'the denied create leaves no row');
+
+  // Bob may still create a row without touching the protected field...
+  const plain = await app.dispatch({
+    actionId: 'bob-create-plain', type: 'Doc.create',
+    payload: { id: 'd3', title: 'BobDoc', owner: 'alice' }, principal: bob,
+  });
+  assert.equal(plain.ok, true, 'bob may create a row that does not set his denied field');
+
+  // ...and may set the protected field on a row he himself owns.
+  const own = await app.dispatch({
+    actionId: 'bob-create-own', type: 'Doc.create',
+    payload: { id: 'd4', title: 'BobOwn', owner: 'bob', secret: 'bob-own-secret' }, principal: bob,
+  });
+  assert.equal(own.ok, true, 'bob may create his own row with his owner-only field');
+  assert.equal(db.prepare('SELECT secret FROM Doc WHERE id = ?').get('d4').secret, 'bob-own-secret');
+
+  // The field owner passes her own .can floor on create too.
+  const allowed = await app.dispatch({
+    actionId: 'alice-create-secret', type: 'Doc.create',
+    payload: { id: 'd5', title: 'AliceDoc', owner: 'alice', secret: 'alice-secret' }, principal: alice,
+  });
+  assert.equal(allowed.ok, true, 'alice may create a row with her owner-only field');
+  assert.equal(db.prepare('SELECT secret FROM Doc WHERE id = ?').get('d5').secret, 'alice-secret');
+});
+
+test('end-to-end: a framework default for a .can field is not the caller\'s write on create (#192 create path)', async (t) => {
+  const declaration = entity('Doc', {
+    title: text(),
+    owner: text(),
+    secret: text({ default: 'framework-default' }).can(async ({ is }) => (await is.owner() ? grant(read, write) : grant())),
+    checks: {
+      owner: ({ entity: row, principal }) => row.owner === principal.id,
+    },
+    grant: () => [scope(() => everyone()).can(async () => grant(read, write, subscribe))],
+  });
+  const db = new DatabaseSync(':memory:');
+  for (const sql of generateDDL(declaration)) db.exec(sql);
+  const app = workbench({ db, entities: [declaration] });
+  app.listen(0);
+  t.after(() => { app.httpServer.close(); db.close(); });
+  await app.ready;
+
+  // Bob omits `secret`; the declaration default fills it. That is the
+  // framework's write, not bob's, so the floor does not deny the create.
+  const created = await app.dispatch({
+    actionId: 'bob-create-defaulted', type: 'Doc.create',
+    payload: { id: 'd6', title: 'Defaulted', owner: 'alice' }, principal: bob,
+  });
+  assert.equal(created.ok, true, JSON.stringify(created));
+  assert.equal(db.prepare('SELECT secret FROM Doc WHERE id = ?').get('d6').secret, 'framework-default');
+});
+
+test('end-to-end: an injected adapter\'s field veto governs create and update floors even without a field .can (#192)', async (t) => {
+  const declaration = declareDoc();
+  const db = new DatabaseSync(':memory:');
+  for (const sql of generateDDL(declaration)) db.exec(sql);
+  db.prepare("INSERT INTO Doc (id, title, owner, secret) VALUES (?, ?, ?, ?)").run('d1', 'Report', 'alice', 'top-secret-value');
+  const defaultAdapter = createAuthorizationAdapter();
+  let denyTitleField = true;
+  const fieldCalls = [];
+  const adapter = {
+    admit: async (input) => {
+      if (input.category === 'entity' && input.fieldName) {
+        fieldCalls.push({ verb: input.verb, fieldName: input.fieldName });
+        if (denyTitleField && input.fieldName === 'title') {
+          return { admitted: false, reasonCode: 'no-field-access' };
+        }
+      }
+      return defaultAdapter.admit(input);
+    },
+    registerResource: (input) => defaultAdapter.registerResource(input),
+  };
+  const app = workbench({ db, entities: [declaration] });
+  app._authorization = adapter; // what serve.ts listen() stashes from { authorization }
+  t.after(async () => { await app.shutdown(); db.close(); });
+  await app.start();
+
+  // `title` declares no `.can`; with an adapter wired, its field seam decides
+  // on write too — a veto denies the create before any row exists.
+  const deniedCreate = await app.dispatch({
+    actionId: 'adapter-deny-title-create', type: 'Doc.create',
+    payload: { id: 'd2', title: 'Nope', owner: 'bob' }, principal: bob,
+  });
+  assert.equal(deniedCreate.ok, false, JSON.stringify(deniedCreate));
+  assert.equal(deniedCreate.failure.category, 'denied');
+  assert.equal(db.prepare('SELECT id FROM Doc WHERE id = ?').get('d2'), undefined, 'the adapter-denied create leaves no row');
+  assert.ok(fieldCalls.some((c) => c.fieldName === 'title' && c.verb === 'create'), 'the create floor consulted the adapter for title with the create verb');
+
+  // Same veto on the update floor: the row transition passes, the field veto denies.
+  const deniedUpdate = await app.dispatch({
+    actionId: 'adapter-deny-title-update', type: 'Doc.update',
+    payload: { id: 'd1', title: 'Renamed' }, principal: alice,
+  });
+  assert.equal(deniedUpdate.ok, false, JSON.stringify(deniedUpdate));
+  assert.equal(db.prepare('SELECT title FROM Doc WHERE id = ?').get('d1').title, 'Report', 'the adapter-denied update leaves the row unchanged');
+
+  // With the veto lifted the same writes pass through the default adapter.
+  denyTitleField = false;
+  const allowedCreate = await app.dispatch({
+    actionId: 'adapter-allow-title-create', type: 'Doc.create',
+    payload: { id: 'd2', title: 'Nope', owner: 'bob' }, principal: bob,
+  });
+  assert.equal(allowedCreate.ok, true, JSON.stringify(allowedCreate));
+});
+
+test('no-db app: plain generated create/update work in-memory; a .can create is refused by name, never internal (#192)', async (t) => {
+  // The in-memory kernel dispatches synchronously. Generated handlers stay
+  // synchronous when no admission decision needs awaiting (plain create and
+  // update with no current row to admit against), so history-tier entities
+  // remain usable without a database — as they were before the floors. A
+  // create that needs the async field floor cannot be honored synchronously:
+  // the kernel refuses it by name instead of returning an internal error and
+  // orphaning the handler promise.
+  const app = workbench({ entities: [declareDoc()] });
+  t.after(async () => { await app.shutdown(); });
+  await app.start();
+
+  const created = await app.dispatch({
+    actionId: 'nodb-create', type: 'Doc.create',
+    payload: { id: 'n1', title: 'Plain', owner: 'bob' }, principal: bob,
+  });
+  assert.equal(created.ok, true, JSON.stringify(created));
+
+  const updated = await app.dispatch({
+    actionId: 'nodb-update', type: 'Doc.update',
+    payload: { id: 'n1', title: 'Renamed' }, principal: bob,
+  });
+  assert.equal(updated.ok, true, JSON.stringify(updated));
+
+  const refused = await app.dispatch({
+    actionId: 'nodb-create-secret', type: 'Doc.create',
+    payload: { id: 'n2', title: 'Planted', owner: 'alice', secret: 'planted' }, principal: bob,
+  });
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.equal(refused.failure.category, 'invalid-input', 'the refusal is a named invalid-input, not internal');
+  assert.match(refused.failure.message, /async handler.*durable dispatch path/);
+});
+
+test('end-to-end: create floor on an inherit-child field whose .can uses a child-only check (#192)', async (t) => {
+  // The child's grant inherits the parent's; the field `.can` names a check
+  // declared only on the child. Evaluating it must resolve the child's
+  // check against the child row — not throw (500) on the parent's checks.
+  const Parent = entity('Parent', {
+    title: text(),
+    owner: text(),
+    grant: () => [scope(() => everyone()).can(async () => grant(read, write, subscribe))],
+  });
+  const Child = entity('Child', {
+    parent: ref('Parent', { required: true }),
+    author: text(),
+    body: text().can(async ({ is }) => (await is.mine() ? grant(read, write) : grant())),
+    checks: {
+      mine: ({ entity: row, principal }) => row.author === principal.id,
+    },
+    grant: () => inherit(Parent, { via: 'parent' }),
+  });
+  const db = new DatabaseSync(':memory:');
+  for (const sql of generateDDL(Parent)) db.exec(sql);
+  for (const sql of generateDDL(Child)) db.exec(sql);
+  db.prepare("INSERT INTO Parent (id, title, owner) VALUES ('p1', 'P', 'alice')").run();
+  const app = workbench({ db, entities: [Parent, Child] });
+  app.listen(0);
+  t.after(() => { app.httpServer.close(); db.close(); });
+  await app.ready;
+
+  const denied = await app.dispatch({
+    actionId: 'bob-child-plant', type: 'Child.create',
+    payload: { id: 'c1', parent: 'p1', author: 'alice', body: 'planted' }, principal: bob,
+  });
+  assert.equal(denied.ok, false, JSON.stringify(denied));
+  assert.equal(denied.failure.category, 'denied', 'the child authorship check denies bob by name, not a 500');
+  assert.equal(db.prepare('SELECT id FROM Child WHERE id = ?').get('c1'), undefined, 'the denied child create leaves no row');
+
+  const allowed = await app.dispatch({
+    actionId: 'alice-child-create', type: 'Child.create',
+    payload: { id: 'c1', parent: 'p1', author: 'alice', body: 'mine' }, principal: alice,
+  });
+  assert.equal(allowed.ok, true, JSON.stringify(allowed));
+  assert.equal(db.prepare('SELECT body FROM Child WHERE id = ?').get('c1').body, 'mine');
+});
+
+test('a throwing field .can on the before-only admission path fails closed as denied, never a throw (#192)', async (t) => {
+  // The create floor and the update field floor call admitRowTransition
+  // before-only (no after-row). A `.can` body that throws there must deny
+  // (generic 403), not escape as an internal error.
+  const declaration = entity('Doc', {
+    title: text(),
+    owner: text(),
+    secret: text().can(() => { throw new Error('boom-secret'); }),
+    checks: {
+      owner: ({ entity: row, principal }) => row.owner === principal.id,
+    },
+    grant: () => [scope(() => everyone()).can(async () => grant(read, write, subscribe))],
+  });
+  const db = new DatabaseSync(':memory:');
+  for (const sql of generateDDL(declaration)) db.exec(sql);
+  const app = workbench({ db, entities: [declaration] });
+  app.listen(0);
+  t.after(() => { app.httpServer.close(); db.close(); });
+  await app.ready;
+  const Doc = app.entity(declaration);
+
+  const row = Doc.deserializeRow({ id: 'd1', title: 'T', owner: 'alice', secret: 'x' });
+  assert.equal(
+    await admitRowTransition({ entity: Doc, verb: 'create', fieldName: 'secret', capability: write, before: row, principal: bob }),
+    false,
+    'before-only admission resolves false on a throwing field body',
+  );
+
+  const denied = await app.dispatch({
+    actionId: 'bob-create-throwing-secret', type: 'Doc.create',
+    payload: { id: 'd1', title: 'T', owner: 'alice', secret: 'planted' }, principal: bob,
+  });
+  assert.equal(denied.ok, false, JSON.stringify(denied));
+  assert.equal(denied.failure.category, 'denied', 'the create floor denies generically instead of surfacing the throw');
+  assert.equal(denied.failure.message, 'forbidden');
+  assert.equal(db.prepare('SELECT id FROM Doc WHERE id = ?').get('d1'), undefined, 'no row is created');
+});
+
 // ---- HTTP: CRDT checkpoints and catch-up lifecycle data respect field-read admission ----
 
 // A Doc whose `body` (CRDT text) and `secret` (plain text) fields are readable/
@@ -558,8 +807,10 @@ test('an injected authorization adapter governs update transition admission (den
   let adapterDecision = null;
   const adapter = {
     admit: async (input) => {
+      // The adapter decision governs every update call (row transition and
+      // per-field floor); only row-transition calls are counted here.
       if (input.category === 'entity' && input.verb === 'update') {
-        transitionCalls.push({ row: input.row, principal: input.principal?.id });
+        if (!input.fieldName) transitionCalls.push({ row: input.row, principal: input.principal?.id });
         return adapterDecision
           ? { admitted: true, reasonCode: null }
           : { admitted: false, reasonCode: 'no-capability' };
@@ -598,10 +849,11 @@ test('an injected authorization adapter governs update transition admission (den
   });
   assert.equal(admitted.ok, true, JSON.stringify(admitted));
   assert.equal(db.prepare('SELECT owner FROM Doc WHERE id = ?').get('d1').owner, 'bob');
-  // Exactly-once: the generated handler consults the adapter for the current
-  // row AND the proposed after-row — exactly two calls — and the durable
-  // pipeline gate must not re-admit the current row through the adapter on top
-  // of that (no third consultation that could contradict the handler's decision).
+  // Exactly-once per transition row (row-level calls only; the per-field
+  // floor consultation is pinned in the adapter-veto test above): the handler
+  // consults the adapter for the current row AND the proposed after-row —
+  // exactly two calls — and the durable pipeline gate must not re-admit the
+  // current row through the adapter on top of that.
   assert.equal(transitionCalls.length, 2, 'the adapter is consulted exactly once per transition row, with no durable-gate duplicate');
   assert.ok(transitionCalls.every((c) => c.row?.id === 'd1'));
 });
@@ -626,7 +878,7 @@ test('an injected adapter governs conditional-history update admission (admit an
   const adapter = {
     admit: async (input) => {
       if (input.category === 'entity' && input.verb === 'update') {
-        transitionCalls.push({ row: input.row, principal: input.principal?.id });
+        if (!input.fieldName) transitionCalls.push({ row: input.row, principal: input.principal?.id });
         return adapterDecision
           ? { admitted: true, reasonCode: null }
           : { admitted: false, reasonCode: 'no-capability' };

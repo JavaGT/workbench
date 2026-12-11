@@ -415,8 +415,8 @@ export function entity                                                          
       if (typeof verbName !== 'string' || verbName.length === 0) {
         throw new Error(`schedule: verb name must be a non-empty string, got ${verbName}`);
       }
-      if (!['create', 'update', 'remove'].includes(verbName)) {
-        throw new Error(`schedule verb '${verbName}' must be one of create | update | remove (entity '${name}')`);
+      if (!(GENERATED_CRUD_VERBS                     ).includes(verbName)) {
+        throw new Error(`schedule verb '${verbName}' must be one of ${GENERATED_CRUD_VERBS.join(' | ')} (entity '${name}')`);
       }
       const triggers = triggerList(triggerOrTriggers);
       if (triggers.length === 0) {

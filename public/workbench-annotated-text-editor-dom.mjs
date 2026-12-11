@@ -52,6 +52,41 @@ export function pointInSpan(span, node, offset) {
   return local;
 }
 
+/** Resolve a DOM point to its display offset inside the one root span, or null when the point is not in the span. */
+export function displayPoint(element, node, offset) {
+  let span = node.nodeType === 3 ? node.parentElement : node;
+  while (span && span !== element && span.parentElement !== element) span = span.parentElement;
+  if (!span || span.dataset.blockId !== BLOCK_ID) return null;
+  const local = pointInSpan(span, node, offset);
+  if (local === null || local < 0 || local > (span.textContent ?? '').length) return null;
+  return local;
+}
+
+/** Resolve a display offset to the DOM point (node + offset) carrying it, or null outside the root span. */
+export function displayPointFor(element, displayOffset) {
+  const span = rootSpan(element);
+  if (!span) return null;
+  const displayLength = (span.textContent ?? '').length;
+  let target = null;
+  let nodeOffset = 0;
+  let remaining = Math.max(0, Math.min(displayOffset, displayLength));
+  const walker = textWalker(span);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (remaining <= node.data.length) {
+      target = node;
+      nodeOffset = remaining;
+      break;
+    }
+    remaining -= node.data.length;
+  }
+  if (target === null) {
+    target = span;
+    nodeOffset = 0;
+  }
+  return { node: target, offset: nodeOffset };
+}
+
 /**
  * Reconstruct the wire document (text + zero-width markers) from the rendered
  * DOM. Real text nodes concatenate; `[data-restricted]` placeholder spans

@@ -2149,3 +2149,86 @@ test('(35) over-budget subscribe resyncs without decoding the page (#332 gap 3)'
   controller.abort();
   db.close();
 });
+
+test('(36) projected envelopes past the byte budget stop projecting and resync (#332 P1-2)', async () => {
+  const db = makeDb();
+  insertRow(db, 'n1', 'hello');
+  for (let seq = 1; seq <= 50; seq += 1) appendEvent(db, 'Note:n1', seq, 'Note.updated', { title: `t${seq}` });
+
+  // The projector expands every small stored event into fat envelopes (the
+  // full-current-row-per-lifecycle-envelope shape): stored bytes stay well
+  // under the budget while projected bytes cross it after a few events.
+  let projected = 0;
+  const expandingProjector = (ctx) => {
+    projected += 1;
+    return [...simpleProjector(ctx), { type: 'Note.snapshot', seq: ctx.event.seq, row: 'x'.repeat(200) }];
+  };
+  const batches = [];
+  const core = createLiveDeliveryCore({
+    db,
+    entities: new Map([['Note', makeEntityRecord('Note')]]),
+    mayVerb: alwaysAllow,
+    projectRecipient: expandingProjector,
+    maxCatchupEvents: 1000,
+    maxCatchupBytes: 2000,
+  });
+  assert.equal(core.exceedsCatchupBudget('Note:n1', 0), false, 'stored history fits the budget; only the projection expands past it');
+
+  const subscription = await core.subscribe({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1', after: 0, paused: true, signal: null,
+    deliver: async (batch) => { batches.push(batch); },
+  });
+  assert.equal(await subscription.activate(), 0, 'cursor unmoved when the projected batch demotes to resync');
+  assert.deepEqual(batches, [[{ type: 'resync', entity: 'Note', id: 'n1', seq: 0, reason: 'recipient-snapshot-required' }]]);
+  assert.ok(projected > 0 && projected < 50, `projection stops once the byte budget crosses (projected ${projected}/50)`);
+
+  // Under a budget the projection fits, every event still delivers.
+  projected = 0;
+  const delivered = [];
+  const roomy = createLiveDeliveryCore({
+    db,
+    entities: new Map([['Note', makeEntityRecord('Note')]]),
+    mayVerb: alwaysAllow,
+    projectRecipient: expandingProjector,
+    maxCatchupEvents: 1000,
+    maxCatchupBytes: 1000000,
+  });
+  const roomySub = await roomy.subscribe({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1', after: 0, paused: true, signal: null,
+    deliver: async (batch) => { delivered.push(...batch); },
+  });
+  assert.equal(await roomySub.activate(), 50);
+  assert.equal(projected, 50);
+  assert.equal(delivered.length, 100, 'two envelopes per event under budget');
+  core.close(); roomy.close();
+  db.close();
+});
+
+test('(37) an unserializable projected envelope demotes to resync and logs (#332 P1-2)', async () => {
+  const db = makeDb();
+  insertRow(db, 'n1', 'hello');
+  appendEvent(db, 'Note:n1', 1, 'Note.updated', { title: 't1' });
+
+  const errors = [];
+  const batches = [];
+  const core = createLiveDeliveryCore({
+    db,
+    entities: new Map([['Note', makeEntityRecord('Note')]]),
+    mayVerb: alwaysAllow,
+    projectRecipient: (ctx) => { const env = { type: 'Note.updated', seq: ctx.event.seq }; env.self = env; return [env]; },
+    log: { error: (...args) => errors.push(args) },
+    maxCatchupEvents: 1000,
+    maxCatchupBytes: 1000000,
+  });
+  const subscription = await core.subscribe({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1', after: 0, paused: true, signal: null,
+    deliver: async (batch) => { batches.push(batch); },
+  });
+  assert.equal(await subscription.activate(), 0, 'cursor unmoved when the batch cannot serialize');
+  assert.deepEqual(batches, [[{ type: 'resync', entity: 'Note', id: 'n1', seq: 0, reason: 'recipient-snapshot-required' }]]);
+  assert.equal(errors.length, 1, 'the demotion is diagnosable, not silent');
+  assert.match(errors[0][1], /not serializable/);
+  assert.equal(errors[0][2].scope, 'Note:n1');
+  core.close();
+  db.close();
+});

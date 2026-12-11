@@ -65,7 +65,7 @@ export interface LiveDeliveryCoreOptions {
   createProjectRecipient?: () => (ctx: CoreProjectContext) => unknown | Promise<unknown>;
   scopeVisible?: (ctx: { entity: LiveEntityRecord; principal: Principal; scope: ScopeHandle }) => boolean;
   log?: FrameworkLog | null;
-  // Catch-up budgets (#332, package-private): past either budget a replay answers with a resync envelope, never decoded/projected. Defaults: 1000 events / 8 MiB stored.
+  // Catch-up budgets (#332, package-private): past either budget a replay answers with a resync envelope instead of decoding/projection materialization. Defaults: 1000 events / 8 MiB stored (the byte budget also bounds projected envelope bytes, accounted during projection).
   maxCatchupEvents?: number;
   maxCatchupBytes?: number;
 }
@@ -421,7 +421,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
     return Number(db.prepare('SELECT COUNT(*) AS count FROM _Log WHERE scope = :scope AND seq > :after').get({ scope, after })?.count ?? 0) > limit;
   }
 
-  // Bounds stored history materialization only; projected envelope expansion (full current row per lifecycle envelope) is NOT bounded here — the transport 1 MiB check remains the heap backstop; projected-byte accounting is follow-up (#332 P1-2).
+  // Bounds stored history materialization. Projected envelope expansion (full current row per lifecycle envelope) is byte-accounted during projection in catchUp against this same byte budget (#332 P1-2): past it, projection stops and the batch demotes to a resync envelope. The transport 1 MiB frame check remains the per-frame backstop on top.
   function exceedsCatchupBudget(scope: string, after: number): boolean { const b = historyBudget(db as never, scope, after); return b.count > maxCatchupEvents || b.storedBytes > maxCatchupBytes; }
 
   // ---- Wake-burst shared reauthorization row ---------------------------------
@@ -679,22 +679,13 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
             throw new Error(`readSince failed for scope '${sub.scope}'`);
           }
         }
-        // A removal deletes its authorization subject, so it cannot be
-        // re-authorized against a current row. Without that row, only terminal
-        // removals for this entity may be projected; other committed rows in
-        // the catch-up batch stay fail-closed. The terminal subscription is
-        // then removed without acknowledging withheld events.
+        // A removal deletes its authorization subject, so it cannot be re-authorized against a current row; only terminal removals for this entity may project, and that subscription is then removed without acking withheld events.
         const hasMore = events.length > maxCatchupEvents;
         // Fail closed on a truncated page: unseen rows could be non-terminal, so hasMore never classifies terminal-removal-only.
         const terminalRemoval = !auth && !hasMore && events.length > 0 && events.every((event) => isTerminalRemoval(event as { eventType?: unknown; type?: unknown }, sub.entityRec.name));
         const deliverableEvents = auth || terminalRemoval ? events : [];
         if (!auth && !terminalRemoval) {
-          // Reauthorization denied at delivery time: the admission path where a
-          // grant-invalidating mutation manifests. Publish the revocation
-          // exactly once for this observed state (deduped per scope + seq) —
-          // unless this wake already WAS a published revocation — so listeners
-          // hear it and the OTHER affected subscriptions are re-authorized
-          // immediately.
+          // Reauthorization denied: publish the revocation exactly once for this state (unless this wake already was one) so listeners hear it and sibling subscriptions re-authorize immediately.
           if (!revocationDriven) publishRevocationForScope(sub.scope, events.length > 0 ? events[events.length - 1].seq : null);
           removeSub(subId); log?.error?.('live', 'reauth denied', { scope: sub.scope }); return;
         }
@@ -703,15 +694,15 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
           removeSub(subId); log?.error?.('live', 'subscribe denied', { scope: sub.scope }); return;
         }
         if (!sub.active) return;
+        const deliverResyncOnly = async (pendingResync: unknown): Promise<void> => { // the one over-budget recovery (#332): resync envelope only, cursor unmoved
+          const envelope = pendingResync ?? { type: 'resync', entity: handle.entity, id: handle.id, seq: sub.cursor, reason: 'recipient-snapshot-required' };
+          try { await sub.deliver([envelope]); }
+          catch (err) { log?.error?.('live', 'delivery callback threw', { scope: sub.scope, err: String(err) }); removeSub(subId); throw new Error(`delivery callback threw for scope '${sub.scope}'`); }
+          if (pendingResync && sub.resyncEnvelope === pendingResync) sub.resyncEnvelope = null;
+        };
         // Catch-up budget (#332): re-authorized (terminal-removal batches bypass). Over-budget: deliver only the resync envelope, cursor unmoved. The pre-decode arm skips the page read entirely; the post-read arm still catches commits landing during reauthorization.
         if (auth && (overCatchupBudget || (events.length > 0 && (hasMore || exceedsCatchupBudget(sub.scope, sub.cursor))))) {
-          const pendingResync = sub.resyncEnvelope;
-          const envelope = pendingResync ?? { type: 'resync', entity: handle.entity, id: handle.id, seq: sub.cursor, reason: 'recipient-snapshot-required' };
-          try { await sub.deliver([envelope]); } catch (err) {
-            log?.error?.('live', 'delivery callback threw', { scope: sub.scope, err: String(err) }); removeSub(subId);
-            throw new Error(`delivery callback threw for scope '${sub.scope}'`);
-          }
-          if (pendingResync && sub.resyncEnvelope === pendingResync) sub.resyncEnvelope = null;
+          await deliverResyncOnly(sub.resyncEnvelope);
           return;
         }
         const resyncEnvelope = sub.resyncEnvelope;
@@ -721,6 +712,8 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
           return;
         }
         const batch: unknown[] = resyncEnvelope ? [resyncEnvelope] : [];
+        // Projected-byte budget (#332 P1-2): re-authorized batches only (terminal removals bypass, like the stored arms). Each projected envelope is serialized once for accounting — the transport serializes it again on send, but crossing the budget stops projecting the rest instead of materializing the whole expanded batch. An envelope that cannot serialize cannot be transported, so it demotes the same way.
+        let projectedBytes = 0; let projectedOverBudget = false;
         for (const event of deliverableEvents) {
           if (!sub.active) return;
           const ctx = Object.freeze({ entity: sub.entityRec, event: Object.freeze({ ...event }), principal: sub.principal, row: auth?.row, scope: sub.scope, document: sub.document ?? null });
@@ -739,8 +732,17 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
             throw new Error(`projectRecipient must return an array for scope '${sub.scope}' seq ${event.seq}`);
           }
           batch.push(...projected);
+          if (auth && !projectedOverBudget) {
+            for (const envelope of projected) {
+              try { projectedBytes += Buffer.byteLength(JSON.stringify(envelope)); }
+              catch (err) { log?.error?.('live', 'projected envelope is not serializable; demoting batch to resync', { scope: sub.scope, err: String(err) }); projectedOverBudget = true; break; }
+              if (projectedBytes > maxCatchupBytes) { projectedOverBudget = true; break; }
+            }
+            if (projectedOverBudget) break;
+          }
         }
         if (!sub.active) return;
+        if (projectedOverBudget) { await deliverResyncOnly(resyncEnvelope); return; }
         // Cursor advances only after successful delivery. If the deliver callback
         // rejects (e.g. WebSocket closed), the subscription is removed, cursor
         // stays at the previous value, and a resubscribe re-delivers the event.
@@ -779,10 +781,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
         return;
       }
     } catch (err) {
-      // If we're the outermost catchUp (not a re-entrant dirty wake), re-throw.
-      // If this was a re-entrant call from the finally block, we need to make
-      // sure the error is not silently swallowed — the subscriber will learn
-      // about it via the promise from subscribe() or the removal.
+      // Outermost catchUp re-throws; a re-entrant call from finally must not swallow either — the subscriber learns via the promise or the removal below.
       const sub = subs.get(subId);
       if (sub) {
         // The sub is still active but the loop aborted — remove it.

@@ -207,6 +207,16 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
     return { ...rebased, redactions: projectRedactionsOverText(draft.redactions, draft.text, rebased.text, draft.affinity) };
   }
 
+  /** Resolve a DOM point to its display offset inside the one root span, or null when the point is not in the span. */
+  function displayPoint(node, offset) {
+    let span = node.nodeType === 3 ? node.parentElement : node;
+    while (span && span !== element && span.parentElement !== element) span = span.parentElement;
+    if (!span || span.dataset.blockId !== BLOCK_ID) return null;
+    const local = pointInSpan(span, node, offset);
+    if (local === null || local < 0 || local > (span.textContent ?? '').length) return null;
+    return local;
+  }
+
   /** Map a DOM point onto a wire position in the one document text. */
   function endpoint(node, offset, document = session.document) {
     if (!document) return null;
@@ -221,11 +231,8 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
       }
       return null;
     }
-    let span = node.nodeType === 3 ? node.parentElement : node;
-    while (span && span !== element && span.parentElement !== element) span = span.parentElement;
-    if (!span || span.dataset.blockId !== BLOCK_ID) return null;
-    const local = pointInSpan(span, node, offset);
-    if (local === null || local < 0 || local > (span.textContent ?? '').length) return null;
+    const local = displayPoint(node, offset);
+    if (local === null) return null;
     const classified = classifyDisplayOffset(local, redactions);
     if (classified.kind === 'interior') return null;
     const wire = displayToWirePosition({ offset: local, affinity: classified.affinity ?? 'right' }, redactions);
@@ -253,6 +260,26 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
     if (fromDisplay.offset > toDisplay.offset) return { from: { ...to, affinity: 'right' }, to: { ...from, affinity: 'right' } };
     if (fromDisplay.offset !== toDisplay.offset) return { from: { ...from, affinity: 'right' }, to: { ...to, affinity: 'right' } };
     return { from, to };
+  }
+
+  /**
+   * True when the current DOM selection maps to no wire range specifically
+   * because a caret sits inside a redaction placeholder or the selection
+   * crosses one (#59). Structural failures (no selection, points outside the
+   * span) are not redaction-blocked and stay silent, as before.
+   */
+  function selectionBlockedByRedaction() {
+    const redactions = currentRedactions();
+    if (!redactions.length) return false;
+    const selection = element.ownerDocument.defaultView?.getSelection();
+    if (!selection || selection.rangeCount === 0) return false;
+    const range = selection.getRangeAt(0);
+    const from = displayPoint(range.startContainer, range.startOffset);
+    const to = displayPoint(range.endContainer, range.endOffset);
+    if (from === null || to === null) return false;
+    if (classifyDisplayOffset(from, redactions).kind === 'interior'
+      || classifyDisplayOffset(to, redactions).kind === 'interior') return true;
+    return selectionCrossesDisplayRedaction(Math.min(from, to), Math.max(from, to), redactions);
   }
 
   function setCaret(offset, affinity = 'left', redactions = session.document?.redactions ?? []) {
@@ -1163,7 +1190,15 @@ export function bindAnnotatedTextEditor({ element, session, onError = () => {}, 
       return;
     }
     const selected = getSelection();
-    if (!selected) return;
+    if (!selected) {
+      // A keystroke into a redaction placeholder (or over a selection crossing
+      // one) is refused by the offset gate above; say so instead of silently
+      // swallowing the input (#59). Nothing is submitted either way.
+      if (selectionBlockedByRedaction()) {
+        onError(new Error('annotated text placeholder is redacted and not editable'));
+      }
+      return;
+    }
     if (event.inputType === 'insertText' || event.inputType === 'insertFromPaste' || event.inputType === 'insertFromDrop'
       || event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') {
       // Enter creates a paragraph boundary: the LF-delimited run model treats a

@@ -937,6 +937,47 @@ test('annotated editor composes consecutive edge typing through the placeholder 
   right.binding.close();
 });
 
+test('annotated editor reports a caret inside a redacted placeholder instead of silently swallowing input (#59)', async () => {
+  const harness = setup('', redactedDocument());
+  const restricted = harness.element.querySelector('[data-restricted="true"]');
+  const interior = harness.dom.window.document.createRange();
+  interior.setStart(restricted.firstChild, 2);
+  interior.collapse(true);
+  const selection = harness.dom.window.getSelection();
+  selection.removeAllRanges(); selection.addRange(interior);
+  assert.equal(harness.binding.getSelection(), null);
+  harness.beforeinput('insertText', 'X');
+  await flushInput();
+  assert.deepEqual(harness.calls, [], 'typing inside the placeholder submits nothing');
+  assert.equal(harness.errors.length, 1, 'the blocked keystroke says why, instead of vanishing');
+  assert.match(harness.errors[0].message, /redacted/);
+  harness.binding.close();
+});
+
+test('annotated editor submits an end caret in a redacted document as a visible edit (#59, ADR-0008)', async () => {
+  // ADR-0008 lets a redacted recipient edit surrounding visible text: a caret
+  // in plain text after the placeholder is a legitimate visible insert at the
+  // wire end. Only the placeholder itself (and selections crossing it) fail
+  // closed. This pins the end-caret half so the browser flow cannot regress
+  // into submitting mis-translated (display) offsets.
+  const harness = setup('', redactedDocument());
+  harness.displaySelect(24);
+  assert.deepEqual(harness.binding.getSelection(), {
+    from: { offset: 12, affinity: 'right' },
+    to: { offset: 12, affinity: 'right' },
+  });
+  harness.beforeinput('insertText', 'X');
+  assert.equal(harness.element.textContent, 'hello [restricted] worldX');
+  await flushInput();
+  assert.deepEqual(harness.calls[0][1], {
+    from: { offset: 12, affinity: 'right' },
+    to: { offset: 12, affinity: 'right' },
+    text: 'X',
+  });
+  assert.deepEqual(harness.errors, []);
+  harness.binding.close();
+});
+
 test('annotated editor rejects a spanning selection client-side without folding', async () => {
   const harness = setup('', redactedDocument());
   harness.displaySelect(2, 20);
@@ -946,7 +987,10 @@ test('annotated editor rejects a spanning selection client-side without folding'
   harness.beforeinput('deleteContentBackward');
   await flushInput();
   assert.deepEqual(harness.calls, []);
-  assert.deepEqual(harness.errors, []);
+  // The refused delete says why (#59): a selection crossing the placeholder
+  // is redaction-blocked, not structural silence.
+  assert.equal(harness.errors.length, 1);
+  assert.match(harness.errors[0].message, /redacted/);
   harness.binding.close();
 });
 

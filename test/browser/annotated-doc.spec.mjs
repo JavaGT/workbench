@@ -903,22 +903,53 @@ test('a confidential span shows the real text to the owner and a redacted placeh
   await expect(readerRestricted).toHaveText('[restricted]');
   await expect(readerRestricted).toHaveCSS('background-color', 'rgb(17, 17, 17)');
   await expect(readerRestricted).toHaveCSS('color', 'rgb(255, 255, 255)');
-  // A redacted recipient reads display offsets that do not map onto the wire
-  // offsets the session authors; editing fails closed instead of submitting
-  // mis-translated offsets (and never mutates the owner's document).
+  // ADR-0008: a redacted recipient edits surrounding VISIBLE text at wire
+  // offsets (typing attaches to the visible neighbor, never into the hidden
+  // region), while a caret inside the placeholder — or a selection crossing
+  // it — fails closed with a 'redacted' error and submits nothing (#59). The
+  // hidden text itself can never be entered, displaced, or disclosed.
   const readerErrors = [];
   readerPage.on('console', (message) => {
     if (message.type() === 'error') readerErrors.push(message.text());
   });
-  await readerEditor.click();
-  await readerEditor.pressSequentially('X', { delay: 0 });
+  // Caret inside the placeholder: typing is refused at the offset gate.
+  await readerEditor.evaluate((element) => {
+    const restricted = element.querySelector('[data-restricted="true"]');
+    const range = element.ownerDocument.createRange();
+    range.setStart(restricted.firstChild, 2);
+    range.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    element.dispatchEvent(new InputEvent('beforeinput', {
+      bubbles: true, cancelable: true, inputType: 'insertText', data: 'Y',
+    }));
+  });
   await expect(readerEditor).toHaveText('hello [restricted] world');
   await expect.poll(() => readerErrors).toContainEqual(expect.stringContaining('redacted'));
-  // The failed reader edit never submitted an action: the owner still sees the
-  // original text after a fresh load.
+  // Caret at the end of the visible text: a legitimate visible edit. It lands
+  // after 'world' at the wire end — never inside the hidden span.
+  await readerEditor.evaluate((element) => {
+    const walker = element.ownerDocument.createTreeWalker(element.firstElementChild, NodeFilter.SHOW_TEXT);
+    let last = null;
+    let node;
+    while ((node = walker.nextNode())) last = node;
+    const range = document.createRange();
+    range.setStart(last, last.data.length);
+    range.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await readerEditor.pressSequentially('X', { delay: 0 });
+  await expect(readerEditor).toHaveText('hello [restricted] worldX');
+  await expect(readerEditor).toHaveAttribute('aria-busy', 'false');
+  await expect(readerEditor).not.toContainText('secret');
+  // The reader's visible edit committed after 'world'; the hidden span is
+  // intact for the owner after a fresh load.
   await page.reload();
   await openDocument(page, id);
-  await expect(page.locator('#editor')).toHaveText('hello secret world');
+  await expect(page.locator('#editor')).toHaveText('hello secret worldX');
   await context.close();
 });
 

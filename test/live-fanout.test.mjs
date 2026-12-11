@@ -1,3 +1,16 @@
+// Issue #68 prep: lifecycle behaviours that the live-delivery core already
+// proves were moved off the `fanout.emit` seam (they remain proven through
+// core/WS, not deleted):
+//   - no subscribers -> no work/delivery: core (23) unsubscribe-residue +
+//     wake early-return, seam (R1c)
+//   - re-authorization denial blocks delivery: core 'revocation after first
+//     batch prevents second' + adapter test, seam (R1b)
+//   - removed delivered without re-authorization: core 'terminal removal
+//     delivers after its authorization row is deleted'
+// The emit seam keeps only emit-local semantics (pace, annotated-text
+// snapshot control, envelope stripping) until the owner decides the
+// ephemeral-delivery question in issue #68. See
+// test/ephemeral-delivery-pin.test.mjs for the production pin.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -27,20 +40,6 @@ function makeEntity({ fields = {}, row = { id: 'd1', title: 'v1' } } = {}) {
   };
 }
 
-test('live fanout exits before hydration when the event scope has no subscribers', async () => {
-  let hydrations = 0;
-  const entity = makeEntity();
-  entity.findById = () => {
-    hydrations += 1;
-    return entity.fields;
-  };
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-
-  await fanout.emit(entity, 'd1', undefined, { type: 'Doc.updated', seq: 1, data: { id: 'd1' } });
-
-  assert.equal(hydrations, 0);
-});
-
 test('live fanout stores subscriptions and removes them per connection', async () => {
   const fanout = createLiveFanout({ mayVerb: async () => true });
   const conn = makeConn('c1');
@@ -62,35 +61,6 @@ test('live fanout stores subscriptions and removes them per connection', async (
   fanout.removeAll(conn);
   assert.equal(fanout.subscriptionCount(conn), 0);
   assert.equal(fanout.hasSubscription(conn, 'Doc', 'd2'), false);
-});
-
-test('live fanout re-authorizes delivery through the injected mayVerb engine', async () => {
-  const calls = [];
-  const fanout = createLiveFanout({
-    mayVerb: async (entity, verb, row, principal) => {
-      calls.push({ entity: entity.name, verb, row, principal });
-      return principal.id === 'alice';
-    },
-  });
-  const alice = makeConn('c1', 'alice');
-  const bob = makeConn('c2', 'bob');
-  const entity = makeEntity({ row: { id: 'd1', title: 'new' } });
-
-  fanout.addSubscription('Doc', 'd1', alice);
-  fanout.addSubscription('Doc', 'd1', bob);
-
-  await fanout.emit(entity, 'd1', { id: 'd1', title: 'new' }, {
-    type: 'Doc.created', seq: 7, data: { id: 'd1', title: 'new' },
-  });
-
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls.map((call) => call.verb), ['subscribe', 'subscribe']);
-  assert.deepEqual(alice.drain(), [{
-    type: 'event', entity: 'Doc', id: 'd1', seq: 7,
-    seqSpan: [7, 7], event: { type: 'Doc.created', seq: 7, data: { id: 'd1' } },
-  }]);
-  assert.deepEqual(bob.drain(), []);
-  assert.equal(fanout.hasSubscription(bob, 'Doc', 'd1'), true, 'denied subscriber remains registered');
 });
 
 test('live fanout strips framework-only event metadata', async () => {
@@ -179,24 +149,6 @@ test('live fanout drops annotated ephemeral cells with invalid sequence metadata
   });
 
   assert.deepEqual(conn.drain(), []);
-});
-
-test('live fanout delivers removed events without re-authorization', async () => {
-  let calls = 0;
-  const fanout = createLiveFanout({
-    mayVerb: async () => { calls += 1; return false; },
-  });
-  const conn = makeConn('c1', 'revoked');
-  const entity = makeEntity();
-
-  fanout.addSubscription('Doc', 'd1', conn);
-  await fanout.emit(entity, 'd1', undefined, { type: 'Doc.removed', seq: 3 });
-
-  assert.equal(calls, 0, 'remove is the revocation signal, so delivery skips mayVerb');
-  assert.deepEqual(conn.drain(), [{
-    type: 'event', entity: 'Doc', id: 'd1', seq: 3,
-    seqSpan: [3, 3], event: { type: 'Doc.removed', seq: 3 },
-  }]);
 });
 
 test('live fanout re-authorizes paced flush and clears the buffer on denial', async () => {

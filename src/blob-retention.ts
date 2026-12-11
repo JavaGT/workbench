@@ -1,8 +1,8 @@
 // blob-retention.ts — S6/A5 named retention policies, evaluated centrally
-// (workbench#94, epic scope#23). One module owns the five named policies'
+// (workbench#94, epic scope#23). One module owns the four named policies'
 // defaults + evaluation; nothing else hardcodes a blob TTL literal.
 //
-// The five policies (#20/#21):
+// The four policies (#20/#21):
 //   - abandoned-upload: a staged upload never claimed by a committed dispatch
 //     is reaped after this TTL (the blob store's orphan sweep + the
 //     pending-blob claim expiry).
@@ -12,11 +12,10 @@
 //   - deleted-file: how long deleted live bytes wait before the cleanup sweep
 //     removes them. The S1/A6 recycle window (default 7 days) protects the
 //     backup-held copies; the live bytes are the framework's sweep, scheduled
-//     here. 0 = immediate, the default.
-//   - privacy-erasure: the erasure-class deletion wait. Delete is ONE concept
-//     (owner decision #4) — erasure flows through the same recycling-bin path,
-//     so this policy exists as a named, configurable knob (default 0, the
-//     erasure takes the recycle bin's recoverable window for backup copies).
+//     here. 0 = immediate, the default. Every purge class waits under this
+//     single policy: erasure is the same delete path (owner decision #4) and
+//     takes the recycle bin's recoverable window for backup copies, so there
+//     is no separate erasure wait.
 //   - backup-retention: how long retained backups hold generation copies
 //     before the backup manager trims them. The backup manager (S1/A3) is
 //     app-owned; this module declares the policy's default centrally so a
@@ -26,14 +25,12 @@ export type BlobRetentionPolicyName =
   | 'abandoned-upload'
   | 'replaced-generation'
   | 'deleted-file'
-  | 'privacy-erasure'
   | 'backup-retention';
 
 export const BLOB_RETENTION_POLICY_NAMES: readonly BlobRetentionPolicyName[] = Object.freeze([
   'abandoned-upload',
   'replaced-generation',
   'deleted-file',
-  'privacy-erasure',
   'backup-retention',
 ]);
 
@@ -44,7 +41,6 @@ const POLICY_KEY: Record<BlobRetentionPolicyName, keyof BlobRetentionPolicies> =
   'abandoned-upload': 'abandonedUploadTtlMs',
   'replaced-generation': 'replacedGenerationRetentionMs',
   'deleted-file': 'deletedFileCleanupMs',
-  'privacy-erasure': 'privacyErasureMs',
   'backup-retention': 'backupRetentionMs',
 };
 
@@ -55,8 +51,6 @@ export interface BlobRetentionPolicies {
   replacedGenerationRetentionMs: number;
   /** Deleted-file cleanup (ms): the deleted live-bytes sweep delay (0 = immediate). */
   deletedFileCleanupMs: number;
-  /** Privacy-erasure (ms): the erasure-class deletion sweep delay (0 = immediate). */
-  privacyErasureMs: number;
   /** Backup-retention (ms): how long retained backups hold generation copies before trim. */
   backupRetentionMs: number;
 }
@@ -70,8 +64,6 @@ export const blobRetentionDefaults: Readonly<BlobRetentionPolicies> = Object.fre
   // Deleted live bytes are swept immediately; backup copies get the recycle
   // bin's recoverable window, not a second live-store wait.
   deletedFileCleanupMs: 0,
-  // Erasure is the same delete path (owner decision #4); no separate live wait.
-  privacyErasureMs: 0,
   // 30d — declared centrally so the app-owned backup manager can read it.
   backupRetentionMs: 30 * 86_400_000,
 });
@@ -107,7 +99,6 @@ export function validateBlobRetentionPolicies(
     abandonedUploadTtlMs: policies.abandonedUploadTtlMs ?? blobRetentionDefaults.abandonedUploadTtlMs,
     replacedGenerationRetentionMs: policies.replacedGenerationRetentionMs ?? blobRetentionDefaults.replacedGenerationRetentionMs,
     deletedFileCleanupMs: policies.deletedFileCleanupMs ?? blobRetentionDefaults.deletedFileCleanupMs,
-    privacyErasureMs: policies.privacyErasureMs ?? blobRetentionDefaults.privacyErasureMs,
     backupRetentionMs: policies.backupRetentionMs ?? blobRetentionDefaults.backupRetentionMs,
   });
 }

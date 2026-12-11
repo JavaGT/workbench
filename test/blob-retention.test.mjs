@@ -1,5 +1,5 @@
 // blob-retention.test.mjs — S6/A5 named retention policies (workbench#94):
-// the five policies are centrally configurable with defaults, evaluated by
+// the four policies are centrally configurable with defaults, evaluated by
 // name, and reject malformed overrides. No scattered TTL literals.
 
 import { test } from 'node:test';
@@ -14,19 +14,17 @@ import {
 import { maintenanceDefaults } from '../build/application-runtime.mjs';
 import workbench from '../build/index.mjs';
 
-test('the five named retention policies ship with frozen defaults', () => {
+test('the four named retention policies ship with frozen defaults', () => {
   assert.deepStrictEqual(BLOB_RETENTION_POLICY_NAMES, [
     'abandoned-upload',
     'replaced-generation',
     'deleted-file',
-    'privacy-erasure',
     'backup-retention',
   ]);
   assert.deepStrictEqual(blobRetentionDefaults, {
     abandonedUploadTtlMs: 60 * 60_000,
     replacedGenerationRetentionMs: 7 * 86_400_000,
     deletedFileCleanupMs: 0,
-    privacyErasureMs: 0,
     backupRetentionMs: 30 * 86_400_000,
   });
   assert.ok(Object.isFrozen(blobRetentionDefaults), 'the defaults are frozen');
@@ -48,6 +46,10 @@ test('malformed policy overrides are rejected', () => {
   assert.throws(() => validateBlobRetentionPolicies({ replacedGenerationRetentionMs: Number.NaN }), /replacedGenerationRetentionMs/);
   assert.throws(() => validateBlobRetentionPolicies({ abandonedUploadTtlMs: '1h' }), /abandonedUploadTtlMs/);
   assert.throws(() => validateBlobRetentionPolicies({ unknownPolicyMs: 1000 }), /unknown blob retention policy 'unknownPolicyMs'/);
+  // The removed split erasure wait is fail-closed on stale config, never
+  // silently ignored: an app still setting it fails loudly at startup.
+  assert.throws(() => validateBlobRetentionPolicies({ privacyErasureMs: 1000 }), /unknown blob retention policy 'privacyErasureMs'/);
+  assert.throws(() => workbench({ blobRetention: { privacyErasureMs: 1000 } }), /unknown blob retention policy 'privacyErasureMs'/);
 });
 
 test('retentionMs evaluates a policy by name and fails closed on a malformed value', () => {

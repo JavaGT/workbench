@@ -15,6 +15,7 @@ export interface AuthPlugin {
   frameworkEntities: readonly any[];
   /** Entity name the invitation admission hooks govern. */
   invitationEntityName: string;
+  sessionEntityName: string;
   /** Mount auth routes + register auth entities on the app (app.auth() body minus the db check). */
   engageAuth(app: any, options: any): void;
   /** Session-cookie principal resolver factory for an app. */
@@ -58,6 +59,10 @@ export function frameworkEntities(): readonly any[] {
 
 export function invitationEntityName(): string | undefined {
   return authPluginState?.invitationEntityName;
+}
+
+export function sessionEntityName(): string | undefined {
+  return authPluginState?.sessionEntityName;
 }
 
 /** Engage auth on the app via the plugin. Throws when unengaged (fail closed). */

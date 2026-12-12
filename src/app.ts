@@ -72,10 +72,9 @@ import { createPrincipalSnapshotTransaction } from './principal-snapshot-transac
 import { prepareGracefulShutdown } from './lifecycle.ts';
 import { createLog, withLog } from './log.ts';
 import { serveStatic, type ServeStaticOptions } from './views.ts';
-import { authRoutes } from './auth/routes.ts';
 import { attachApplicationLiveDelivery } from './application-live-delivery.ts';
-import { User, Session, Inbox, Credential, Invitation, ApiKey, TwoFactor } from './auth/entities.ts';
-import { config, resolveConfig } from './config.ts';
+import { engageAuthViaPlugin, frameworkEntities } from './auth-seam.ts';
+import { resolveConfig } from './config.ts';
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { makeMountable } from './router.ts';
@@ -335,7 +334,7 @@ export default function workbench({
       return app;
     };
     app.register(entities);
-    for (const frameworkEntity of [User, Session, Inbox, Credential, Invitation, ApiKey, TwoFactor]) {
+    for (const frameworkEntity of frameworkEntities()) {
       if (!declarationsByName.has(frameworkEntity.name)) runtime.entityOf(frameworkEntity);
     }
     app.entities = bindingsByName;
@@ -842,34 +841,8 @@ export default function workbench({
       if (!app.db) {
         throw new Error('app.auth() requires a db — registration writes a User row, authentication mints a Session, and the session principal source has nothing to look a token up in without one (fail closed).');
       }
+      engageAuthViaPlugin(app, options);
       app._authEngaged = true;
-      // `secure` follows THIS app's env, not the process-wide singleton — an app
-      // that opts into production cookie behavior does so through `workbench({
-      // env: 'production' })`, the one config surface.
-      //
-      // `identifyBy` declares which User field(s) a login credential matches
-      // (in order). Defaults to `['username']`. Pass `['email', 'username']` for
-      // email-based login. See `authRoutes` for the full contract.
-      const authEntities = Object.fromEntries(
-        [User, Session, Credential, Invitation, ApiKey, TwoFactor]
-          .map((declaration) => [declaration.name, app.entity(declaration)]),
-      );
-      app.mount('/auth', authRoutes({
-        secure: app.config.env === 'production',
-        identifyBy: options.identifyBy,
-        minimumPasswordLength: options.minimumPasswordLength,
-        entities: authEntities,
-        db: app.db,
-      } as any));
-      // Per-app session duration changes only the schedule metadata. The kernel
-      // applies it to the app-bound Session facade, preserving its database-bound
-      // query and mutation closures.
-      if (app.config.sessionDurationMs !== config.sessionDurationMs) {
-        app._sessionSchedule = Object.freeze({
-          ...Session.schedule,
-          remove: Object.freeze({ ...Session.schedule.remove, delay: app.config.sessionDurationMs }),
-        });
-      }
       return app;
     };
     if (installPendingDb) {

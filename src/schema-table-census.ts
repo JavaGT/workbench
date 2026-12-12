@@ -5,9 +5,7 @@
 // entities. No DB, no mutable registry, no Scope nouns, no workbench/internal.
 
 import { generateDDL } from './ddl.ts';
-import {
-  User, Session, Inbox, Credential, Invitation, ApiKey, TwoFactor,
-} from './auth/entities.ts';
+import { frameworkEntities } from './auth-seam.ts';
 import {
   collectTableNamesFromDdl as collectNames,
   collectObjectNamesFromDdl,
@@ -20,7 +18,6 @@ import {
   type OwnedObjectSet,
 } from './framework-table-names.ts';
 
-const AUTH_ENTITIES = [User, Session, Inbox, Credential, Invitation, ApiKey, TwoFactor];
 const TABLE_REF_KEYWORD = /(?:\bFROM|\bJOIN|\bINTO|\bUPDATE|\bTABLE|\bUSING)\s+/iy;
 const TABLE_IDENTIFIER = /("(?:""|[^"])+"|`(?:``|[^`])+`|\[(?:]]|[^\]])+]|[A-Za-z_][A-Za-z0-9_]*)/y;
 
@@ -77,7 +74,7 @@ export function collectTableNamesFromDdl(entries: DdlEntry[]): readonly string[]
 function collectFrameworkTableNames(): readonly string[] {
   const entries: DdlEntry[] = frameworkDeclarationEntries().map((entry) => ({ source: entry.source, sql: entry.sql }));
 
-  for (const entity of AUTH_ENTITIES) {
+  for (const entity of frameworkEntities()) {
     for (const sql of generateDDL(entity)) {
       entries.push({ source: `auth entity ${entity.name}`, sql });
     }
@@ -164,7 +161,7 @@ function collectFrameworkObjectsList(): readonly FrameworkOwnedObject[] {
   // are named from that declaration, never from a hand-mirrored list.
   for (const name of FRAMEWORK_CURSOR_TABLE_NAMES) push('table', name, 'framework');
 
-  for (const entity of AUTH_ENTITIES) {
+  for (const entity of frameworkEntities()) {
     const entries: DdlEntry[] = [];
     for (const sql of generateDDL(entity)) {
       entries.push({ source: `auth entity ${entity.name}`, sql });

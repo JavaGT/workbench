@@ -17,6 +17,7 @@ import { admitInvitationCreation, isInvitationCreationAuthority } from './invita
 registerAuthPlugin({
   frameworkEntities: [User, Session, Inbox, Credential, Invitation, ApiKey, TwoFactor],
   invitationEntityName: Invitation.name,
+  sessionEntityName: Session.name,
 
   engageAuth(app: any, options: any) {
     const authEntities = Object.fromEntries(

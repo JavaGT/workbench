@@ -65,6 +65,13 @@ export type Migration = {
 };
 
 export type MigrationRunOptions = {
+  /**
+   * Explicit opt-out of the downgrade guard: boot even when the database
+   * ledger records a higher version in a declared namespace than this code
+   * declares (D-F2). Off by default — an older binary must not silently run
+   * against a schema a newer binary wrote.
+   */
+  allowNewerSchema?: boolean;
   now?: () => string;
   /** Default `suppliedBy` recorded for migrations that declare none. */
   suppliedBy?: string;
@@ -439,9 +446,43 @@ export function runLedgerMigrations(
   options: LedgerRunnerOptions = {},
 ): void {
   validateMigrations(migrations, { allowReserved: options.allowReserved ?? false });
-  ensureMigrationTable(db);
 
-  const appliedRows = ledgerRows(db);
+  // Read the applied ledger WITHOUT creating the table: the downgrade guard
+  // must refuse a newer database before anything mutates it (D-F2). A fresh
+  // database has no ledger rows and always passes.
+  const hasLedgerTable = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(MIGRATION_LEDGER_TABLE),
+  );
+  const appliedRows = hasLedgerTable ? ledgerRows(db) : [];
+
+  // Downgrade guard (D-F2): when the applied ledger records a version beyond
+  // what this run declares for a namespace, the database was written by newer
+  // code than the code now booting. Refuse before running or recording
+  // anything unless the caller explicitly opted in with `allowNewerSchema`.
+  // Namespaces this run does not declare are owned by another lane (the
+  // package lane and the app lane run separately) and are not judged here.
+  if (!options.allowNewerSchema) {
+    const declaredMaxByNamespace = new Map<string, number>();
+    for (const migration of migrations) {
+      const namespace = foldedMigrationNamespace(migration.namespace);
+      declaredMaxByNamespace.set(namespace, Math.max(declaredMaxByNamespace.get(namespace) ?? 0, migration.version));
+    }
+    const appliedMaxNowByNamespace = new Map<string, number>();
+    for (const row of appliedRows) {
+      const namespace = foldedMigrationNamespace(row.namespace);
+      appliedMaxNowByNamespace.set(namespace, Math.max(appliedMaxNowByNamespace.get(namespace) ?? 0, row.version));
+    }
+    for (const [namespace, appliedMax] of appliedMaxNowByNamespace) {
+      const declaredMax = declaredMaxByNamespace.get(namespace);
+      if (declaredMax !== undefined && appliedMax > declaredMax) {
+        throw new Error(
+          `database schema in namespace "${namespace}" is newer than this code declares (applied version ${appliedMax} > declared version ${declaredMax}) — refusing to boot against a newer schema; pass allowNewerSchema to override`,
+        );
+      }
+    }
+  }
+
+  ensureMigrationTable(db);
   const appliedByKey = new Map<string, AppliedLedgerRow>();
   for (const row of appliedRows) appliedByKey.set(migrationIdentityKey(row.namespace, row.version), row);
 

@@ -344,12 +344,14 @@ test('ledger: monotonic/gap policy — a new migration at or below an applied ve
       { namespace: 'alpha', name: 'v2', version: 2, up: (d) => d.exec('CREATE TABLE IF NOT EXISTS T (id TEXT PRIMARY KEY)') },
     ]);
     // A fresh namespace starts at any positive version, but a NEW migration must
-    // sit ABOVE the already-applied versions of its namespace.
+    // sit ABOVE the already-applied versions of its namespace. Declaring only
+    // v1 against a database already at v2 is a downgrade: the D-F2 guard
+    // refuses it as a newer schema before the gap policy is consulted.
     assert.throws(
       () => runMigrations(db, [
         { namespace: 'alpha', name: 'v1', version: 1, up: () => {} },
       ]),
-      /versions must be contiguous per namespace/,
+      /newer than this code declares/,
     );
     // An incremental declaration ABOVE the applied max is fine.
     runMigrations(db, [
@@ -391,6 +393,41 @@ test('ledger: DDL declares the single namespaced table and the census captures i
       assert.deepEqual(migrationLedgerStateOf(empty), { table: MIGRATION_LEDGER_TABLE, appliedVersions: [], maxVersion: 0 });
     } finally {
       empty.close();
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('ledger: downgrade guard refuses a newer database before any mutation, and allowNewerSchema overrides (D-F2)', () => {
+  const db = freshDb();
+  try {
+    const v1 = { namespace: 'alpha', name: 'v1', version: 1, up: (d) => d.exec('CREATE TABLE IF NOT EXISTS T1 (id TEXT PRIMARY KEY)') };
+    const v2 = { namespace: 'alpha', name: 'v2', version: 2, up: (d) => d.exec('CREATE TABLE IF NOT EXISTS T2 (id TEXT PRIMARY KEY)') };
+    const v3 = { namespace: 'alpha', name: 'v3', version: 3, up: (d) => d.exec('CREATE TABLE IF NOT EXISTS T3 (id TEXT PRIMARY KEY)') };
+    // A newer binary wrote versions 1-3.
+    runMigrations(db, [v1, v2, v3]);
+    assert.deepEqual(seq(db), ['alpha@1', 'alpha@2', 'alpha@3']);
+    // An older binary declaring only up to v2 must refuse before mutation:
+    // a pending v2-variant up must not run and a sentinel table must not appear.
+    let ran = false;
+    const olderV2 = { namespace: 'alpha', name: 'v2', version: 2, up: (d) => { ran = true; d.exec('CREATE TABLE IF NOT EXISTS SENTINEL (id TEXT PRIMARY KEY)'); } };
+    assert.throws(() => runMigrations(db, [v1, olderV2]), /newer than this code declares.*applied version 3 > declared version 2/);
+    assert.equal(ran, false);
+    assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='SENTINEL'").get(), undefined);
+    assert.deepEqual(seq(db), ['alpha@1', 'alpha@2', 'alpha@3']);
+    // The explicit opt-out boots (no pending work remains to run).
+    runMigrations(db, [v1, v2], { allowNewerSchema: true });
+    assert.deepEqual(seq(db), ['alpha@1', 'alpha@2', 'alpha@3']);
+    // Fresh and legacy-supported databases still boot normally.
+    const fresh = freshDb();
+    try {
+      runMigrations(fresh, [v1, v2]);
+      assert.deepEqual(seq(fresh), ['alpha@1', 'alpha@2']);
+      runMigrations(fresh, [v1, v2, v3]);
+      assert.deepEqual(seq(fresh), ['alpha@1', 'alpha@2', 'alpha@3']);
+    } finally {
+      fresh.close();
     }
   } finally {
     db.close();

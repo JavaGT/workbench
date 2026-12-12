@@ -12,7 +12,7 @@ import {
 
 } from './field-strategy.mjs';
 import * as eventHandles from './event-handle.mjs';
-import { assertUtf16Offset, assertUtf16Range, assertWellFormedText, canonicalTextOp, isTextElementLive, scalarCount } from './annotated-text.mjs';
+import { assertUtf16Offset, assertUtf16Range, assertWellFormedText, canonicalTextOp, compareCodepoints, isTextElementLive, scalarCount } from './annotated-text.mjs';
 import { getAnnotatedTextCompiledMetadata, resolveAnnotatedTextOwningScope, resolveDeclarationMeasurementExtension } from './annotated-text-field.mjs';
 import { frozenJsonSnapshot } from './frozen-json.mjs';
 import { forbidden } from './outcome.mjs';
@@ -273,8 +273,8 @@ function textAnnotationTransition({
   }
   if (changed.size === 0) return undefined;
   return Object.freeze({
-    before: Object.freeze([...beforePrepared].filter((image) => changed.has(image.id)).sort((left, right) => left.id.localeCompare(right.id))),
-    after: Object.freeze([...afterPrepared].filter((image) => changed.has(image.id)).sort((left, right) => left.id.localeCompare(right.id))),
+    before: Object.freeze([...beforePrepared].filter((image) => changed.has(image.id)).sort((left, right) => compareCodepoints(left.id, right.id))),
+    after: Object.freeze([...afterPrepared].filter((image) => changed.has(image.id)).sort((left, right) => compareCodepoints(left.id, right.id))),
   });
 }
 

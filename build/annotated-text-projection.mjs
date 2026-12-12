@@ -1,12 +1,9 @@
-// Annotated-text projection handlers — extracted from src/entity/projection.ts
-// so entity projection stays focused on generic row materialization while
-// annotatedText owns its initialization, imported-range seeding, operated-event
-// reducers (text.apply/replace, annotation apply/update/remove, region.edit),
-// retirement, and removal cleanup.
+// Annotated-text projection handlers (extracted from src/entity/projection.ts): annotatedText owns
+// initialization, imported-range seeding, operated-event reducers, retirement, and removal cleanup.
 
 import { serializeField, resolveStrategy } from './field-strategy.mjs';
 import * as eventHandle from './event-handle.mjs';
-import { assertWellFormedText, canonicalTextOp } from './annotated-text.mjs';
+import { assertWellFormedText, canonicalTextOp, sameFrontier } from './annotated-text.mjs';
 import {
   applyTextOperation as applyContinuousTextOperation,
   compactTextFamilyCheckpoint,
@@ -23,8 +20,8 @@ import {
   computeAffectedClosure,
   digestAffectedClosure,
   reduceRegionPostimage,
-  regionDeclarationFingerprint,
   regionImageFromStored,
+  regionOrderingForStoredFingerprint,
   REGION_POSTIMAGE_DISAGREES,
 
 
@@ -339,10 +336,7 @@ async function seedImportedAnnotationRangesAsync(args                           
   }
 }
 
-/**
- * Handle annotatedText native events (`retired` and `operated`). Returns true
- * when the event was handled by an annotatedText field, false otherwise.
- */
+/** Handle annotatedText native events (`retired`/`operated`); true when handled. */
 export function applyAnnotatedTextNativeEvent({ name, fields, handle, event, db }
 
 
@@ -470,13 +464,13 @@ function projectBlocklessTextApply({ name, handle, db, descriptor, data }       
   if (!currentRow) throw new Error(`${name}.${handle.field}.operated v14 document does not exist`);
   const current = restoreTextFamilySerialized(currentRow.family_checkpoint          );
   if (currentRow.structure_version !== data.before.structuralRevision ||
-      JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
+      !sameFrontier(current.checkpoint.frontier, data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
   let canonical;
   try { canonical = canonicalTextOp(operation.operation); } catch { throw new Error(`${name}.${handle.field}.operated v14 text operation is invalid`); }
-  if (JSON.stringify(canonical) !== JSON.stringify(operation.operation) || JSON.stringify(canonical[4]) !== JSON.stringify(data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 text operation is not canonical or has the wrong frontier`);
+  if (JSON.stringify(canonical) !== JSON.stringify(operation.operation) || !sameFrontier(canonical[4], data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 text operation is not canonical or has the wrong frontier`); // canonical-form byte check stays (P-F4)
   let next;
   try { next = applyContinuousTextOperation(current, canonical); } catch { throw new Error(`${name}.${handle.field}.operated v14 text operation is not applicable to prior state`); }
-  if (JSON.stringify(data.after.frontier) !== JSON.stringify(next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v${data.version} family does not match the operation`);
+  if (!sameFrontier(data.after.frontier, next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v${data.version} family does not match the operation`);
   db.prepare(`UPDATE ${prefix}_state SET structure_version = ?, family_checkpoint = ? WHERE document_id = ?`).run(data.after.structuralRevision, serializeCompactTextFamilyCheckpoint(next), data.id);
   applyEmptiedAnnotationDispositions({ name, handle, db, prefix, data });
   applyAnnotationUpdateFacts({ name, handle, db, prefix, descriptor, data });
@@ -511,15 +505,15 @@ function projectBlocklessTextReplace({ name, handle, db, descriptor, data }     
   if (!currentRow) throw new Error(`${name}.${handle.field}.operated v14 document does not exist`);
   const current = restoreTextFamilySerialized(currentRow.family_checkpoint          );
   if (currentRow.structure_version !== data.before.structuralRevision ||
-      JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
+      !sameFrontier(current.checkpoint.frontier, data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
   let next = current;
   for (const raw of operation.operations) {
     let canonical;
     try { canonical = canonicalTextOp(raw); } catch { throw new Error(`${name}.${handle.field}.operated v14 replace operation is invalid`); }
-    if (JSON.stringify(canonical[4]) !== JSON.stringify(next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v14 replace operation has the wrong frontier`);
+    if (!sameFrontier(canonical[4], next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v14 replace operation has the wrong frontier`);
     try { next = applyContinuousTextOperation(next, canonical); } catch { throw new Error(`${name}.${handle.field}.operated v14 replace operation is not applicable to prior state`); }
   }
-  if (JSON.stringify(data.after.frontier) !== JSON.stringify(next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v${data.version} family does not match the replace`);
+  if (!sameFrontier(data.after.frontier, next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v${data.version} family does not match the replace`);
   db.prepare(`UPDATE ${prefix}_state SET structure_version = ?, family_checkpoint = ? WHERE document_id = ?`).run(data.after.structuralRevision, serializeCompactTextFamilyCheckpoint(next), data.id);
   applyEmptiedAnnotationDispositions({ name, handle, db, prefix, data });
   applyAnnotationUpdateFacts({ name, handle, db, prefix, descriptor, data });
@@ -663,8 +657,8 @@ function projectBlocklessAnnotationApplyRange({ name, handle, db, descriptor, da
   if (!currentRow) throw new Error(`${name}.${handle.field}.operated v14 document does not exist`);
   const current = restoreTextFamilySerialized(currentRow.family_checkpoint          );
   if (currentRow.structure_version !== data.before.structuralRevision ||
-      JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
-  if (JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.after.frontier) ||
+      !sameFrontier(current.checkpoint.frontier, data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
+  if (!sameFrontier(current.checkpoint.frontier, data.after.frontier) ||
       data.after.structuralRevision !== data.before.structuralRevision) throw new Error(`${name}.${handle.field}.operated v14 annotation apply must not change the text family`);
   const row = rawRow(db, name, data.id);
   if (!row) throw new Error(`${name}.${handle.field}.operated v14 document row is missing`);
@@ -815,8 +809,8 @@ function projectBlocklessAnnotationUpdate({ name, handle, db, descriptor, data }
   if (!currentRow) throw new Error(`${name}.${handle.field}.operated v14 document does not exist`);
   const current = restoreTextFamilySerialized(currentRow.family_checkpoint          );
   if (currentRow.structure_version !== data.before.structuralRevision ||
-      JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
-  if (JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.after.frontier) ||
+      !sameFrontier(current.checkpoint.frontier, data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
+  if (!sameFrontier(current.checkpoint.frontier, data.after.frontier) ||
       data.after.structuralRevision !== data.before.structuralRevision) throw new Error(`${name}.${handle.field}.operated v14 annotation update must not change the text family`);
   const row = rawRow(db, name, data.id);
   if (!row) throw new Error(`${name}.${handle.field}.operated v14 document row is missing`);
@@ -949,8 +943,8 @@ function projectBlocklessAnnotationRemove({ name, handle, db, data }            
   if (!currentRow) throw new Error(`${name}.${handle.field}.operated v14 document does not exist`);
   const current = restoreTextFamilySerialized(currentRow.family_checkpoint          );
   if (currentRow.structure_version !== data.before.structuralRevision ||
-      JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
-  if (JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.after.frontier) ||
+      !sameFrontier(current.checkpoint.frontier, data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
+  if (!sameFrontier(current.checkpoint.frontier, data.after.frontier) ||
       data.after.structuralRevision !== data.before.structuralRevision) throw new Error(`${name}.${handle.field}.operated v14 annotation remove must not change the text family`);
   const annotation = db.prepare(`SELECT id FROM ${prefix}_annotation WHERE id = ? AND document_id = ?`).get(operation.annotationId, data.id);
   if (!annotation) throw new Error(`${name}.${handle.field}.operated v14 annotation to remove does not exist`);
@@ -1012,13 +1006,18 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }
   if (!currentRow) throw new Error(`${name}.${handle.field}.operated v16 document does not exist`);
   const current = restoreTextFamilySerialized(currentRow.family_checkpoint          );
   if (currentRow.structure_version !== canonical.before.structuralRevision
-    || JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(canonical.before.frontier)) {
+    || !sameFrontier(current.checkpoint.frontier, canonical.before.frontier)) {
     throw new Error(`${name}.${handle.field}.operated v16 event conflicts with projection state`);
   }
   const declarations = regionDeclarations(descriptor);
+  // Replay ordering is fixed by the stored fingerprint (v2 codepoint for new writes,
+  // v1 locale for older stored events); matching neither fails closed here.
+  const storedFingerprint = canonical.declarationFingerprint;
+  const ordering = regionOrderingForStoredFingerprint(declarations, storedFingerprint);
+  if (ordering === null || storedFingerprint === null) throw new Error('region witness disagrees with operated event');
   const stored = loadAnnotationImages(db, { prefix, documentId: canonical.id, declarations });
   const images                          = stored.map((image) => (
-    regionImageFromStored(image, declarations.find((entry) => entry.annotationName === image.family))
+    regionImageFromStored(image, declarations.find((entry) => entry.annotationName === image.family), ordering)
   ));
   const namedIds = canonical.transitions.map((transition) => (
     transition.kind === 'create' ? transition.annotation.id : transition.annotationId
@@ -1030,12 +1029,11 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }
     to: canonical.to,
     namedIds,
   });
-  if (digestAffectedClosure(closure) !== canonical.beforeDigest
+  if (digestAffectedClosure(closure, undefined, ordering) !== canonical.beforeDigest
     || JSON.stringify(closure.map((image) => image.id)) !== JSON.stringify(canonical.affectedIds)) {
     throw new Error(REGION_POSTIMAGE_DISAGREES);
   }
-  if (canonical.declarationFingerprint !== regionDeclarationFingerprint(declarations)
-    || JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {
+  if (JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {
     throw new Error('region witness disagrees with operated event');
   }
   let afterFamily;
@@ -1044,7 +1042,7 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }
   } catch {
     throw new Error(`${name}.${handle.field}.operated v16 text operation is not applicable to prior state`);
   }
-  if (JSON.stringify(afterFamily.checkpoint.frontier) !== JSON.stringify(canonical.after.frontier)) {
+  if (!sameFrontier(afterFamily.checkpoint.frontier, canonical.after.frontier)) {
     throw new Error(`${name}.${handle.field}.operated v16 family does not match the operation`);
   }
   let postimage;
@@ -1057,7 +1055,7 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }
       transitions: canonical.transitions,
       declarations,
       expectedBeforeDigest: canonical.beforeDigest,
-      declarationFingerprint: regionDeclarationFingerprint(declarations),
+      declarationFingerprint: storedFingerprint, ordering,
     });
   } catch {
     throw new Error(REGION_POSTIMAGE_DISAGREES);

@@ -303,6 +303,16 @@ export function eventsFromReceipt(db          , receipt               , parseEve
   return events;
 }
 
+/**
+ * Advance the global `_CommittedRevision` token in the caller's transaction
+ * (D-F3): the "changed since R" snapshot signal, so every mutation lane
+ * (durable receipt, live/no-history, effective retention prune) bumps it.
+ */
+export function bumpCommittedRevision(db          )       {
+  prepareCached(db, "INSERT OR IGNORE INTO _CommittedRevision (name, revision) VALUES ('actions', 0)").run();
+  prepareCached(db, "UPDATE _CommittedRevision SET revision = revision + 1 WHERE name = 'actions'").run();
+}
+
 // insertReceipt — record the owning-stream action receipt inside the caller's
 // open transaction, immediately after the same action's events (if any) are
 // appended to _Log. Atomic with the append: both land in the same commit, or
@@ -329,7 +339,7 @@ export function insertReceipt(db          , scope        , actionId        , com
   });
   // This survives receipt erasure and is transactionally paired with every
   // committed action, unlike SQLite's reusable implicit rowid.
-  prepareCached(db, "UPDATE _CommittedRevision SET revision = revision + 1 WHERE name = 'actions'").run();
+  bumpCommittedRevision(db);
   return historyOrder;
 }
 
@@ -659,8 +669,8 @@ export function retentionPrune(db          , cutoffIso        ) {
       });
       update.run(JSON.stringify(filter(cursor.past          )), JSON.stringify(filter(cursor.future          )), cursor.principalKey, cursor.sessionId, cursor.scope);
     }
-    db.prepare('UPDATE _ActionReceipt SET actionData = NULL WHERE committedAt < :cutoff').run({ cutoff: cutoffIso });
-    db.prepare('DELETE FROM _PrivateActionFact WHERE committedAt < :cutoff').run({ cutoff: cutoffIso });
+    const nulledReceipts = Number(db.prepare('UPDATE _ActionReceipt SET actionData = NULL WHERE committedAt < :cutoff AND actionData IS NOT NULL').run({ cutoff: cutoffIso }).changes);
+    const deletedFacts = Number(db.prepare('DELETE FROM _PrivateActionFact WHERE committedAt < :cutoff').run({ cutoff: cutoffIso }).changes);
     // Keep the erasure prerequisite index exactly aligned with the surviving
     // facts — this sweep runs outside any cascade guarantee (design §5).
     sweepFactDependencies(db);
@@ -678,12 +688,19 @@ export function retentionPrune(db          , cutoffIso        ) {
              WHERE cursor.scope = _Log.scope AND _Log.seq > cursor.lastSeq
            )`
       : 'DELETE FROM _Log WHERE committedAt < :cutoff';
-    db.prepare(logDelete).run({ cutoff: cutoffIso });
+    const deletedLogRows = Number(db.prepare(logDelete).run({ cutoff: cutoffIso }).changes);
     // The composite journal falls back to snapshot recovery together with the
     // _Log it indexes (#122 design §14, Retention).
-    pruneCompositeChanges(db, cutoffIso);
+    const deletedCompositeChanges = pruneCompositeChanges(db, cutoffIso);
     // Bounds the one-shot v16 nonce table in step with the log rows it guards.
-    pruneObsoleteV16Claims(db);
+    const deletedClaims = pruneObsoleteV16Claims(db);
+    // D-F3: pruning deletes history under snapshot readers. When anything
+    // actually changed, advance the committed-revision token in this same
+    // transaction so no reader can keep validating a stale snapshot at the
+    // old revision; a no-op prune leaves the token (and caches) alone.
+    if (nulledReceipts + deletedFacts + deletedLogRows + deletedCompositeChanges + deletedClaims > 0) {
+      bumpCommittedRevision(db);
+    }
   });
 }
 

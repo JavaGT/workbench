@@ -95,6 +95,23 @@ function fail(message        )        {
   throw new Error(`invalid annotated-text value: ${message}`);
 }
 
+/**
+ * Typed pending-overflow signal (R-F6): the operation was not dropped
+ * silently and the caller's state is untouched; the caller must
+ * rebootstrap from a checkpoint instead of folding past the gap.
+ */
+export class TextRebootstrapRequiredError extends Error {
+           opId      ;
+           maxPending        ;
+
+  constructor(opId      , maxPending        ) {
+    super(`annotated-text pending registry overflow at operation ${opId[0]}:${opId[1]} (maxPending ${maxPending}) — rebootstrap from a checkpoint is required`);
+    this.name = 'TextRebootstrapRequiredError';
+    this.opId = Object.freeze([...opId]                   );
+    this.maxPending = maxPending;
+  }
+}
+
 const SMALL_INDEX_KEYS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15'];
 
 function assertClosedArray(value         , length        , name        ) {
@@ -208,6 +225,40 @@ export function compareOpIdValidated(left      , right      )         {
   const [leftActor, leftCounter] = left;
   const [rightActor, rightCounter] = right;
   return leftActor === rightActor ? leftCounter - rightCounter : leftActor < rightActor ? -1 : 1;
+}
+
+/**
+ * Codepoint-order comparator (R-F3): localeCompare depends on the runtime
+ * default locale, so hashes/fingerprints/checkpoint bytes ordered by it
+ * differ across machines. Use wherever string order feeds a digest.
+ */
+export function compareCodepoints(left        , right        )         {
+  let leftIndex = 0;
+  let rightIndex = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    const leftPoint = left.codePointAt(leftIndex) ;
+    const rightPoint = right.codePointAt(rightIndex) ;
+    if (leftPoint !== rightPoint) return leftPoint - rightPoint;
+    leftIndex += leftPoint > 0xffff ? 2 : 1;
+    rightIndex += rightPoint > 0xffff ? 2 : 1;
+  }
+  return (left.length - leftIndex) - (right.length - rightIndex);
+}
+
+/**
+ * Frontier equality without serializing either side (P-F4): elementwise
+ * OpId equality over canonical sorted pairs, identity fast path for the
+ * repeated before/after checks, malformed shapes compare unequal.
+ */
+export function sameFrontier(left         , right         )          {
+  if (left === right) return true;
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]        ;
+    const b = right[index]        ;
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== 2 || b.length !== 2 || a[0] !== b[0] || a[1] !== b[1]) return false;
+  }
+  return true;
 }
 
 export function assertFrontier(value         )           {
@@ -1093,11 +1144,11 @@ function restoreCompactTextCheckpoint(raw                                )      
 
 export function textCheckpoint(state           )            {
   assertState(state);
-  const sortedElements = Object.fromEntries(Object.entries(state.elements).sort(([left], [right]) => left.localeCompare(right)).map(([key, element]) => [key, {
+  const sortedElements = Object.fromEntries(Object.entries(state.elements).sort(([left], [right]) => compareCodepoints(left, right)).map(([key, element]) => [key, {
     op: [...element.op]        , ordinal: element.ordinal, scalar: element.scalar, parent: element.parent,
     lamport: element.lamport, deletedBy: [...element.deletedBy].sort(),
   }]));
-  const registry = (entries                                   ) => Object.fromEntries(Object.entries(entries).sort(([left], [right]) => left.localeCompare(right)).map(([key, entry]) => [key, { digest: entry.digest, op: entry.op }]));
+  const registry = (entries                                   ) => Object.fromEntries(Object.entries(entries).sort(([left], [right]) => compareCodepoints(left, right)).map(([key, entry]) => [key, { digest: entry.digest, op: entry.op }]));
   const frozen = Object.freeze({
     version: 1         ,
     frontier: canonicalFrontier(state.frontier),
@@ -1122,7 +1173,7 @@ export function textCheckpoint(state           )            {
 export function compactTextCheckpoint(state           )                        {
   assertState(state);
   const registry = (entries                                   ) => Object.fromEntries(
-    Object.entries(entries).sort(([left], [right]) => left.localeCompare(right)).map(([key, entry]) => [key, { digest: entry.digest, op: entry.op }]),
+    Object.entries(entries).sort(([left], [right]) => compareCodepoints(left, right)).map(([key, entry]) => [key, { digest: entry.digest, op: entry.op }]),
   );
   return Object.freeze({
     version: 2,
@@ -1319,13 +1370,12 @@ export function materializeText(state           )         {
 }
 
 // Applies one immutable operation. It is deliberately atomic: an operation is
-// either fully reduced, retained intact in the bounded pending registry, or the
-// replica fails closed and must rebootstrap from a checkpoint.
+// either fully reduced, retained intact in the bounded pending registry, or
+// the apply fails closed with TextRebootstrapRequiredError (R-F6) and the
+// caller's state is left untouched — the operation is never silently dropped
+// into a poisoned replica the caller might keep folding.
 export function applyTextOp(current           , value         )            {
   const validated = assertState(current);
-  // A failed-closed replica freezes in place; cloning the registries before the
-  // early return spent the full per-apply copy for an unchanged result.
-  if (validated.rebootstrapRequired) return Object.freeze(validated);
   const { op, digest } = canonicalTextOpDigest(value);
   const key = opKey(op[2]);
   const known = validated.operations[key] ?? validated.pending[key];
@@ -1333,6 +1383,9 @@ export function applyTextOp(current           , value         )            {
     if (known.digest !== digest) throw new Error('annotated-text operation ID was reused with different content');
     return Object.freeze(validated);
   }
+  // A restored terminal checkpoint (rebootstrapRequired) rejects new work
+  // with the same typed signal instead of silently ignoring the operation.
+  if (validated.rebootstrapRequired) throw new TextRebootstrapRequiredError(op[2], validated.maxPending);
   // A contiguous frontier also makes a counter at or behind it equivocal even
   // if a damaged checkpoint omitted its operation registry entry.
   if (stateFrontierCounter(validated, op[2][0]) >= op[2][1]) throw new Error('annotated-text operation ID is behind the applied frontier');
@@ -1343,7 +1396,10 @@ export function applyTextOp(current           , value         )            {
     else applyReadyToPlainState(state, op, digest);
     drainPending(state, hasRuns ? runs : null);
   } else if (Object.keys(state.pending).length >= state.maxPending) {
-    state.rebootstrapRequired = true;
+    // Pending overflow (R-F6): throw the typed signal and discard the clone.
+    // The caller's state keeps no flag and loses no operation silently; it
+    // must rebootstrap rather than fold past the missing causal history.
+    throw new TextRebootstrapRequiredError(op[2], state.maxPending);
   } else {
     state.pending[key] = Object.freeze({ digest, op });
   }

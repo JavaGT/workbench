@@ -1,9 +1,8 @@
-// Deterministic region postimage reducer (scope#992 rev 2 Finding 2).
-// One pure function used by both planning and replay. The affected closure is
-// a complete, sorted image — never a sparse caller-supplied list. Forged
-// events cannot choose an interpretation: replay recomputes this reducer and
-// requires the event's afterDigest to match before the first side-table write.
+// Deterministic region postimage reducer (scope#992 Finding 2): one pure function for planning and replay.
+// The closure is complete and sorted, never a sparse caller list; replay recomputes this reducer
+// and requires the event's afterDigest to match before the first side-table write.
 
+import { compareCodepoints } from './annotated-text.mjs';
 import { canonicalEndpointJSON } from './annotated-text-delete-history-shared.mjs';
 
 import {
@@ -55,8 +54,6 @@ export const REGION_POSTIMAGE_DISAGREES = 'region postimage disagrees with opera
 
 
 
-
-                                  
 
 
 
@@ -127,26 +124,25 @@ function annotationDigestFields(image                       )           {
   return fields;
 }
 
-// Nested identity sets are canonicalized here so planner and replay hashes do
-// not depend on SQLite row order or caller-provided array order.
-function canonicalImage(image                       )                        {
+/** Canonical nested-identity ordering: new writes use 'codepoint'; 'legacy-locale' replays v1 stored events. */
+
+
+// Canonicalized here so planner/replay hashes ignore SQLite and caller row order.
+function canonicalImage(image                       , ordering                          = 'codepoint')                        {
   return deepFreeze({
     ...image,
     protectedTargetIds: Object.freeze([...image.protectedTargetIds].sort()),
-    prerequisites: Object.freeze([...image.prerequisites].sort((left, right) => (
-      left.entity === right.entity
-        ? left.id.localeCompare(right.id)
-        : left.entity.localeCompare(right.entity)
-    ))),
+    prerequisites: Object.freeze([...image.prerequisites].sort((left, right) => ordering === 'legacy-locale'
+      ? (left.entity === right.entity ? left.id.localeCompare(right.id) : left.entity.localeCompare(right.entity))
+      : compareCodepoints(left.entity, right.entity) || compareCodepoints(left.id, right.id))),
   });
 }
 
-export function digestAffectedClosure(annotations                                  , declarationFingerprint         )         {
-  const sorted = sortAnnotations(annotations.map(canonicalImage));
+export function digestAffectedClosure(annotations                                  , declarationFingerprint         , ordering                          = 'codepoint')         {
+  const sorted = sortAnnotations(annotations.map((image) => canonicalImage(image, ordering)));
   const fields           = [String(sorted.length)];
   if (declarationFingerprint !== undefined) {
-    // Side digest covers the declaration fingerprint (Finding 4): the witness
-    // images are only meaningful under the compiled declarations.
+    // Side digest covers the declaration fingerprint (Finding 4).
     fields.push(declarationFingerprint);
   }
   for (const image of sorted) fields.push(...annotationDigestFields(image));
@@ -167,9 +163,8 @@ function membershipsIntersectRegion(memberships                             , fa
 }
 
 /**
- * Complete affected closure: intersecting memberships, explicitly named IDs,
- * and the protecting/protected transitive fixed point. Cycles are retained
- * once each. Result is sorted by annotation ID; memberships stay in ordinal order.
+ * Complete affected closure: intersecting memberships, named IDs, and the protecting/protected
+ * fixed point (cycles retained once). Sorted by annotation ID; memberships stay in ordinal order.
  */
 export function computeAffectedClosure({
   annotations,
@@ -241,17 +236,16 @@ function declarationOf(declarations                              , family       
   return declared;
 }
 
-// A surviving image must never keep an edge naming a removed annotation: the
-// projection's deletion cascade removes both edge directions, so the durable
-// postimage has to agree or replay would diverge (and the after-side closure
-// would reference a nonexistent target). Pruning happens BEFORE digesting.
-function pruneRemovedTargets(images                         , removedIds                     )                          {
+// A surviving image must never keep an edge naming a removed annotation: the projection's
+// deletion cascade removes both directions, so the postimage must agree or replay diverges.
+// Pruning happens BEFORE digesting.
+function pruneRemovedTargets(images                         , removedIds                     , ordering                          = 'codepoint')                          {
   return images.map((image) => {
     if (!image.protectedTargetIds.some((targetId) => removedIds.has(targetId))) return image;
     return canonicalImage({
       ...image,
       protectedTargetIds: image.protectedTargetIds.filter((targetId) => !removedIds.has(targetId)),
-    });
+    }, ordering);
   });
 }
 
@@ -359,6 +353,7 @@ export function reduceRegionPostimage({
   declarations,
   expectedBeforeDigest,
   declarationFingerprint,
+  ordering = 'codepoint',
 }
 
 
@@ -369,19 +364,20 @@ export function reduceRegionPostimage({
 
 
 
+
+
  )                  {
-  const before = sortAnnotations(beforeAnnotations.map(canonicalImage));
+  const before = sortAnnotations(beforeAnnotations.map((image) => canonicalImage(image, ordering)));
   assertRegionClosureLimits(before);
-  // The v10 descriptor contract compares the plain closure digest; the
-  // declaration-fingerprint-covered digest is a separate WITNESS digest
-  // carried alongside it (Finding 4).
-  const beforeDigest = digestAffectedClosure(before);
+  // The v10 descriptor contract compares the plain digest; the fingerprint-covered
+  // digest is a separate WITNESS digest carried alongside it (Finding 4).
+  const beforeDigest = digestAffectedClosure(before, undefined, ordering);
   if (expectedBeforeDigest !== undefined && expectedBeforeDigest !== beforeDigest) {
     throw regionStaleError('affected closure digest does not match the live document');
   }
   const witnessBeforeDigest = declarationFingerprint === undefined
     ? undefined
-    : digestAffectedClosure(before, declarationFingerprint);
+    : digestAffectedClosure(before, declarationFingerprint, ordering);
 
   const byId = new Map(before.map((image) => [image.id, image]));
   const named = new Map                              ();
@@ -439,11 +435,9 @@ export function reduceRegionPostimage({
     const declared = declarationOf(declarations, image.family);
     const empty = declared.empty === 'orphan' ? 'orphan' : 'delete';
     if (empty === 'orphan') {
-      // Complete-membership orphan witness (Finding 6): the saved quote spans
-      // the FULL pre-edit extent of every membership in ordinal order (not
-      // just the first), and lastRange records the LAST membership's resolved
-      // pre-edit offsets. Snapshot projection coerces a null lastRange to
-      // [0,0], so recording the real range preserves exact historical state.
+      // Complete-membership orphan witness (Finding 6): savedQuote spans the FULL
+      // pre-edit extent of every membership; lastRange is the LAST membership's
+      // resolved offsets (snapshot coercion of null to [0,0] would lose them).
       const quote = materializeText(beforeFamily);
       let savedQuote = '';
       let lastRange                                   = null;
@@ -509,7 +503,7 @@ export function reduceRegionPostimage({
       empty: declared.empty === 'orphan' ? 'orphan' : 'delete',
        cardinality,
       prerequisites: Object.freeze([]),
-    }));
+    }, ordering));
   }
 
   const annotations = sortAnnotations([...next.values()]);
@@ -518,17 +512,16 @@ export function reduceRegionPostimage({
     emptied.filter((entry) => entry.disposition.kind === 'deleted').map((entry) => entry.annotationId),
   );
   return deepFreeze({
-    annotations: pruneRemovedTargets(annotations, removedIds),
+    annotations: pruneRemovedTargets(annotations, removedIds, ordering),
     beforeAnnotations: before,
     affectedIds: Object.freeze(before.map((image) => image.id)),
     emptied: Object.freeze(emptied),
     beforeDigest,
-    afterDigest: digestAffectedClosure(pruneRemovedTargets([...annotations], removedIds)),
-    // Fingerprint-covered witness digests (Finding 4) — present only when the
-    // caller supplies the compiled declaration fingerprint.
+    afterDigest: digestAffectedClosure(pruneRemovedTargets([...annotations], removedIds, ordering), undefined, ordering),
+    // Fingerprint-covered witness digests — present only with a fingerprint.
     ...(declarationFingerprint === undefined ? {} : {
       witnessBeforeDigest,
-      witnessAfterDigest: digestAffectedClosure(pruneRemovedTargets([...annotations], removedIds), declarationFingerprint),
+      witnessAfterDigest: digestAffectedClosure(pruneRemovedTargets([...annotations], removedIds, ordering), declarationFingerprint, ordering),
     }),
   });
 }
@@ -537,6 +530,7 @@ export function reduceRegionPostimage({
 export function regionImageFromStored(
   image                                                                                                     ,
   declaration                    ,
+  ordering                          = 'codepoint',
 )                        {
   return canonicalImage({
     id: image.id,
@@ -548,7 +542,7 @@ export function regionImageFromStored(
     empty: (declaration?.empty ?? image.empty) === 'orphan' ? 'orphan' : 'delete',
     cardinality: (declaration?.cardinality ?? image.cardinality) === 'one' ? 'one' : 'many',
     prerequisites: image.prerequisites,
-  });
+  }, ordering);
 }
 
 export function namedTransitionIds(descriptor                      )           {
@@ -557,16 +551,15 @@ export function namedTransitionIds(descriptor                      )           {
   ));
 }
 
-// ---- V16 complete bounded witness (#148 rev 2 "Witness completeness") ----
-// One completeness predicate for planning AND replay. `assertCompleteRegionWitness`
-// is the sole gate between a computed postimage and a v16 event; it proves both
-// sides complete, bounded, and reducer-derived before any bytes are written.
+// ---- V16 complete bounded witness (#148 rev 2) ----
+// `assertCompleteRegionWitness` is the sole gate between a computed postimage and a v16
+// event; it proves both sides complete, bounded, and reducer-derived before any write.
 
-const REGION_V16_DECLARATION_FINGERPRINT_VERSION = 1;
+// v2 orders family names by codepoint; v1 (stored events) used localeCompare.
+const REGION_V16_DECLARATION_FINGERPRINT_VERSION = 2;
 
-// Field descriptors contain executable framework helpers (`can`, `validate`)
-// and may point at an entity object. Fingerprints cover their declaration
-// contract, not those per-compile objects or runtime-only callbacks.
+// Field descriptors contain executable helpers (`can`, `validate`); fingerprints cover
+// the declaration contract, not per-compile objects or runtime-only callbacks.
 function declarationFieldShape(value         , stack = new Set        ())          {
   if (value === undefined) return null;
   if (typeof value === 'function') return `function:${Function.prototype.toString.call(value)}`;
@@ -592,14 +585,15 @@ function declarationFieldShape(value         , stack = new Set        ())       
  * policy, protecting relation, placeholder declaration, and the named
  * authorization-policy handle. Replay requires the currently compiled value.
  */
-export function regionDeclarationFingerprint(declarations                              )         {
-  const sorted = [...declarations].sort((left, right) => left.annotationName.localeCompare(right.annotationName));
-  const fields = [REGION_V16_DECLARATION_FINGERPRINT_VERSION === 1 ? 'v1' : 'v?', String(sorted.length)];
+export function regionDeclarationFingerprint(declarations                              , ordering                          = 'codepoint')         {
+  const sorted = [...declarations].sort((left, right) => ordering === 'legacy-locale'
+    ? left.annotationName.localeCompare(right.annotationName)
+    : compareCodepoints(left.annotationName, right.annotationName));
+  const fields = [ordering === 'legacy-locale' ? 'v1' : `v${REGION_V16_DECLARATION_FINGERPRINT_VERSION}`, String(sorted.length)];
   for (const declaration of sorted) {
     const names = Object.keys(declaration.fields ?? {}).sort();
-    // Fail closed: a protecting declaration without its placeholder or
-    // authorization-policy identity cannot be fingerprinted — the v16
-    // witness contract requires both (#148 rev 2).
+    // Fail closed: a protecting declaration without placeholder/policy identity
+    // cannot be fingerprinted — the v16 witness contract requires both.
     const isProtecting = typeof declaration.protects === 'string' || (declaration.kind === 'protectingAnnotation');
     const placeholder = declaration.placeholder ?? null;
     const policy = declaration.accessPolicySource ?? null;
@@ -618,6 +612,17 @@ export function regionDeclarationFingerprint(declarations                       
     );
   }
   return lengthPrefixedUtf8Digest(fields);
+}
+
+/** The v1 fingerprint, for replay verification only — new writes never emit it. */
+export function legacyRegionDeclarationFingerprint(declarations                              )         {
+  return regionDeclarationFingerprint(declarations, 'legacy-locale');
+}
+
+/** Ordering a stored fingerprint was issued under, or null when it matches neither. */
+export function regionOrderingForStoredFingerprint(declarations                              , storedFingerprint               )                                 {
+  if (storedFingerprint === regionDeclarationFingerprint(declarations)) return 'codepoint';
+  return storedFingerprint === legacyRegionDeclarationFingerprint(declarations) ? 'legacy-locale' : null;
 }
 
 function assertWitnessImage(image                       )       {
@@ -648,14 +653,10 @@ function assertWitnessSide(images                                  , label      
 }
 
 /**
- * The one completeness predicate. Given the planner/reducer-computed postimage
- * plus the live pre-image annotations, prove:
- * - before side equals the complete affected closure of the pre-image;
- * - after side equals the fresh reducer-derived postimage closure;
- * - created/removed IDs explain the set difference exactly;
- * - every edge resolves inside its own side's ID set (no dangling targets).
- * Throws ValidationError (`annotated-text-region-limit`) on overflow and
- * `region witness disagrees with operated event` on incompleteness.
+ * The one completeness predicate: before side equals the complete pre-image closure,
+ * after side equals the reducer-derived postimage, created/removed IDs explain the set
+ * difference exactly, and every edge resolves inside its own side. Throws
+ * `annotated-text-region-limit` on overflow, witness-disagreement on incompleteness.
  */
 export function assertCompleteRegionWitness({
   postimage,
@@ -676,14 +677,13 @@ export function assertCompleteRegionWitness({
   assertWitnessSide(postimage.annotations, 'after');
 
   const expectedBefore = computeAffectedClosure({
-    annotations: liveAnnotations.map(canonicalImage),
+    annotations: liveAnnotations.map((image) => canonicalImage(image)),
     family,
     from,
     to,
     namedIds,
   });
-  // digestAffectedClosure sorts and hashes every canonical field, so digest
-  // equality here IS exact before-closure equality (content and order).
+  // Digest equality here IS exact before-closure equality (content and order).
   if (digestAffectedClosure(expectedBefore) !== postimage.beforeDigest
     || JSON.stringify(postimage.beforeAnnotations.map((image) => image.id))
       !== JSON.stringify(postimage.affectedIds)) {
@@ -695,8 +695,7 @@ export function assertCompleteRegionWitness({
   for (const id of postimage.affectedIds) {
     if (!beforeIds.has(id)) throw new Error('region witness disagrees with operated event');
   }
-  // Orphan-policy empties keep a (membership-free) image in the after side;
-  // only 'deleted' dispositions must vanish from it entirely.
+  // Orphan-policy empties keep a membership-free after image; only 'deleted' vanish.
   for (const emptied of postimage.emptied) {
     if (!beforeIds.has(emptied.annotationId)) {
       throw new Error('region witness disagrees with operated event');

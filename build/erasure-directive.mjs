@@ -384,6 +384,77 @@ export function prepareErasureDirective(db          , input         , { excludeA
   });
 }
 
+function tableColumns(db          , table        )              {
+  return new Set(db.prepare(`PRAGMA table_info(${identifier(table)})`).all().map((row) => String((row                     ).name)));
+}
+
+function deleteWhereIn(db          , table        , column        , values                   )         {
+  let removed = 0;
+  for (let index = 0; index < values.length; index += 500) {
+    const chunk = values.slice(index, index + 500);
+    removed += Number(db.prepare(`DELETE FROM ${identifier(table)} WHERE ${identifier(column)} IN (${chunk.map(() => '?').join(', ')})`).run(...chunk).changes);
+  }
+  return removed;
+}
+
+/**
+ * Purge annotated-text checkpoint state for one erased entity (D-F4): the
+ * family checkpoint is a second durable copy of the text that survived
+ * log tombstoning whenever the FK cascade did not fire. Discovers the
+ * entity's `_state` tables from the live schema and deletes the erased
+ * document's rows across the field's table family. Other documents and
+ * entities are untouched; runs in the caller's erasure transaction.
+ */
+export function purgeErasedAnnotatedTextState(db          , erased                                          )         {
+  const subject = validateErasureSubject(erased, 'erased');
+  const existing = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all().map((row) => String((row                     ).name)),
+  );
+  const deleteByDocument = (table        )         => (
+    existing.has(table) && tableColumns(db, table).has('document_id')
+      ? Number(db.prepare(`DELETE FROM ${identifier(table)} WHERE ${identifier('document_id')} = ?`).run(subject.id).changes)
+      : 0
+  );
+  let removed = 0;
+  for (const table of existing) {
+    if (!table.startsWith(`${subject.entity}_`) || !table.endsWith('_state')) continue;
+    const columns = tableColumns(db, table);
+    if (!columns.has('document_id') || !columns.has('family_checkpoint')) continue;
+    const prefix = table.slice(0, -'_state'.length);
+    const annotationTable = `${prefix}_annotation`;
+    let annotationIds           = [];
+    if (existing.has(annotationTable) && tableColumns(db, annotationTable).has('document_id')) {
+      annotationIds = db.prepare(`SELECT id FROM ${identifier(annotationTable)} WHERE ${identifier('document_id')} = ?`)
+        .all(subject.id).map((row) => String((row                   ).id));
+    }
+    if (annotationIds.length > 0) {
+      const orphanTable = `${prefix}_annotation_orphan_state`;
+      if (existing.has(orphanTable) && tableColumns(db, orphanTable).has('annotation_id')) {
+        removed += deleteWhereIn(db, orphanTable, 'annotation_id', annotationIds);
+      }
+      const protectedTable = `${prefix}_annotation_protected_target`;
+      if (existing.has(protectedTable)) {
+        const protectedColumns = tableColumns(db, protectedTable);
+        if (protectedColumns.has('annotation_id')) removed += deleteWhereIn(db, protectedTable, 'annotation_id', annotationIds);
+        if (protectedColumns.has('target_annotation_id')) removed += deleteWhereIn(db, protectedTable, 'target_annotation_id', annotationIds);
+      }
+      for (const candidate of existing) {
+        if (!candidate.startsWith(`${annotationTable}_`) || candidate === orphanTable || candidate === protectedTable) continue;
+        if (tableColumns(db, candidate).has('annotation_id')) {
+          removed += deleteWhereIn(db, candidate, 'annotation_id', annotationIds);
+        }
+      }
+    }
+    removed += deleteByDocument(`${prefix}_membership`);
+    removed += deleteByDocument(`${prefix}_range`);
+    removed += deleteByDocument(`${prefix}_measurement`);
+    removed += deleteByDocument(annotationTable);
+    removed += deleteByDocument(table);
+  }
+  return removed;
+}
+
 /** Apply a validated directive inside an already-open durable transaction. */
 export async function applyErasureDirective(db          , directive                  , {
   scope, actionId, actionContext, prepare, tables = [], readTables = [],
@@ -465,6 +536,14 @@ export async function applyErasureDirective(db          , directive             
     deleteReceipt.run(scope, id);
     deletePrivateFact.run(scope, id);
   }
+
+  // D-F4: tombstoning the log is not erasure while the annotated-text family
+  // checkpoint still holds the erased document's operations and text. Purge
+  // the typed subject's per-document checkpoint state (and its annotation
+  // rows) in this same transaction; preparation may already have deleted
+  // the entity row, but explicit purge also covers connections running with
+  // foreign_keys off and rows preparation deliberately retained.
+  if (directive.erased !== undefined) purgeErasedAnnotatedTextState(db, directive.erased);
 
   // Directive-time prerequisite invalidation (design §5): when the directive
   // carries a v2 typed subject, dependent private facts die BEFORE tombstoning

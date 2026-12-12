@@ -4,7 +4,7 @@ import {
   applyTextOp, assertAnchor, assertFrontier, assertOpId, assertStructuralPoint,
   assertTextOp, assertUtf16Offset, assertUtf16Range, assertWellFormedText,
   canonicalTextOp, compareInsertOrder, compareOpId, frontierDominates, frontierDominatesValidated, scalarCount,
-  createTextState, materializeText, restoreTextCheckpoint, textCheckpoint,
+  compactTextCheckpoint, createTextState, materializeText, restoreTextCheckpoint, sameFrontier, TextRebootstrapRequiredError, textCheckpoint,
 } from '../build/annotated-text.mjs';
 
 const A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -26,6 +26,27 @@ test('frontiers are sorted, unique contiguous-counter summaries', () => {
   assert.throws(() => assertFrontier([[A, 0]]), /positive/);
   assert.equal(frontierDominates([[A, 2], [B, 1]], [[A, 1]]), true);
   assert.equal(frontierDominates([[A, 1]], [[A, 1], [B, 1]]), false);
+});
+
+test('sameFrontier matches JSON equality on well-formed frontiers and rejects malformed shapes (P-F4)', () => {
+  const cases = [
+    [[], []],
+    [[[A, 1]], [[A, 1]]],
+    [[[A, 1], [B, 4]], [[A, 1], [B, 4]]],
+    [[[A, 1]], [[A, 2]]],
+    [[[A, 1]], [[B, 1]]],
+    [[[A, 1], [B, 4]], [[B, 4], [A, 1]]],
+    [[[A, 1]], [[A, 1], [B, 1]]],
+    [[], [[A, 1]]],
+  ];
+  for (const [left, right] of cases) {
+    assert.equal(sameFrontier(left, right), JSON.stringify(left) === JSON.stringify(right), JSON.stringify([left, right]));
+    assert.equal(sameFrontier(left, left), true, 'identity fast path');
+  }
+  for (const malformed of [null, undefined, 'x', 3, {}, [[A]], [[A, 1, 2]], [['a']]]) {
+    assert.equal(sameFrontier(malformed, [[A, 1]]), false, String(malformed));
+    assert.equal(sameFrontier([[A, 1]], malformed), false, String(malformed));
+  }
 });
 
 test('indexed frontier dominance stays identical to the retired linear scan', () => {
@@ -189,9 +210,21 @@ test('pending readiness is atomic, duplicate IDs are digest-checked, and overflo
   assert.equal(materializeText(state), 'ab');
   assert.throws(() => applyTextOp(state, ['workbench.text', 1, [A, 1], 1, [], ['insert', ROOT, 'z']]), /reused/);
   const overflow = applyTextOp(createTextState({ maxPending: 1 }), dependent);
-  const failed = applyTextOp(overflow, ['workbench.text', 1, [B, 2], 3, [[B, 1]], ['insert', ROOT, 'x']]);
-  assert.equal(textCheckpoint(failed).rebootstrapRequired, true);
-  assert.equal(materializeText(applyTextOp(failed, first)), '');
+  // R-F6: pending overflow throws the typed signal instead of silently
+  // dropping the edit into a flagged replica. The caller's state is
+  // untouched (no flag flip, pending intact) and stays usable.
+  let caught;
+  try {
+    applyTextOp(overflow, ['workbench.text', 1, [B, 2], 3, [[B, 1]], ['insert', ROOT, 'x']]);
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof TextRebootstrapRequiredError);
+  assert.deepEqual(caught.opId, [B, 2]);
+  assert.equal(caught.maxPending, 1);
+  assert.equal(textCheckpoint(overflow).rebootstrapRequired, false);
+  assert.equal(Object.keys(textCheckpoint(overflow).pending).length, 1);
+  assert.equal(materializeText(applyTextOp(overflow, first)), 'ab');
 });
 
 test('canonical behavior-preserving checkpoints restore the exact reducer state', () => {
@@ -201,6 +234,40 @@ test('canonical behavior-preserving checkpoints restore the exact reducer state'
   const restored = restoreTextCheckpoint(checkpoint);
   assert.deepEqual(textCheckpoint(restored), checkpoint);
   assert.equal(materializeText(restored), '😀');
+});
+
+test('checkpoint serialization ignores localeCompare (R-F3)', () => {
+  const first = ['workbench.text', 1, [A, 1], 1, [], ['insert', ROOT, 'a']];
+  const second = ['workbench.text', 1, [B, 1], 2, [[A, 1]], ['insert', ['element', [[A, 1], 0]], 'b']];
+  const third = ['workbench.text', 1, [A, 2], 3, [[A, 1], [B, 1]], ['insert', ROOT, 'c']];
+  const state = [first, second, third].reduce(applyTextOp, createTextState());
+  const expectedCompact = JSON.stringify(compactTextCheckpoint(state));
+  const expectedFull = JSON.stringify(textCheckpoint(state));
+  const original = String.prototype.localeCompare;
+  String.prototype.localeCompare = function (other) { return this < other ? 1 : this > other ? -1 : 0; };
+  try {
+    assert.equal(JSON.stringify(compactTextCheckpoint(state)), expectedCompact);
+    assert.equal(JSON.stringify(textCheckpoint(state)), expectedFull);
+  } finally {
+    String.prototype.localeCompare = original;
+  }
+  // And the checkpoint still restores the exact state afterwards.
+  assert.equal(materializeText(restoreTextCheckpoint(JSON.parse(expectedFull))), 'cab');
+});
+
+test('checkpoint restore is key-order independent (pre-codepoint checkpoints)', () => {
+  const first = ['workbench.text', 1, [A, 1], 1, [], ['insert', ROOT, 'a']];
+  const second = ['workbench.text', 1, [B, 1], 2, [[A, 1]], ['insert', ['element', [[A, 1], 0]], 'b']];
+  const third = ['workbench.text', 1, [A, 2], 3, [[A, 1], [B, 1]], ['insert', ROOT, 'c']];
+  const state = [first, second, third].reduce(applyTextOp, createTextState());
+  const reversed = (record) => Object.fromEntries(Object.entries(record).reverse());
+  const full = textCheckpoint(state);
+  const oldFull = { ...full, elements: reversed(full.elements), operations: reversed(full.operations), pending: reversed(full.pending) };
+  assert.equal(materializeText(restoreTextCheckpoint(oldFull)), 'cab');
+  assert.deepEqual(textCheckpoint(restoreTextCheckpoint(oldFull)), full);
+  const compact = compactTextCheckpoint(state);
+  const oldCompact = { ...compact, operations: reversed(compact.operations), pending: reversed(compact.pending) };
+  assert.equal(materializeText(restoreTextCheckpoint(oldCompact)), 'cab');
 });
 
 test('checkpoint restore rejects topology or readiness that disagrees with its operations', () => {
@@ -226,9 +293,12 @@ test('checkpoint restore reduces operations causally and preserves terminal rebo
   assert.deepEqual(textCheckpoint(restoreTextCheckpoint(textCheckpoint(complete))), textCheckpoint(complete));
 
   const dependent = ['workbench.text', 1, [low, 1], 2, [[high, 1]], ['insert', ['element', [[high, 1], 0]], 'b']];
-  const terminal = applyTextOp(
-    applyTextOp(createTextState({ maxPending: 1 }), dependent),
-    ['workbench.text', 1, [low, 2], 3, [[low, 1], [high, 1]], ['insert', ROOT, 'c']],
-  );
+  // A durable terminal checkpoint (flag set) round-trips through restore,
+  // and applying new work to it throws the typed signal (R-F6) rather than
+  // silently ignoring the operation.
+  const terminalCheckpoint = structuredClone(textCheckpoint(applyTextOp(createTextState({ maxPending: 1 }), dependent)));
+  terminalCheckpoint.rebootstrapRequired = true;
+  const terminal = restoreTextCheckpoint(terminalCheckpoint);
   assert.equal(textCheckpoint(restoreTextCheckpoint(textCheckpoint(terminal))).rebootstrapRequired, true);
+  assert.throws(() => applyTextOp(terminal, first), TextRebootstrapRequiredError);
 });

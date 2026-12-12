@@ -816,6 +816,6 @@ function parseChangeRow(row                         )                        {
  * either journal, so both must fall back to snapshot recovery together
  * (design §14, Retention).
  */
-export function pruneCompositeChanges(db          , cutoffIso        )       {
-  db.prepare('DELETE FROM _CompositeChange WHERE committedAt < :cutoff').run({ cutoff: cutoffIso });
+export function pruneCompositeChanges(db          , cutoffIso        )         {
+  return Number(db.prepare('DELETE FROM _CompositeChange WHERE committedAt < :cutoff').run({ cutoff: cutoffIso }).changes);
 }

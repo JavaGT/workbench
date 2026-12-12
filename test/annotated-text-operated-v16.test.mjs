@@ -21,12 +21,14 @@ import {
   textFamilyBasis,
 } from '../build/annotated-text-continuous.mjs';
 import { attachAnnotationRange } from '../build/annotated-text-storage.mjs';
-import { constructV16RegionEvent } from '../build/annotated-text-operated-event.mjs';
+import { constructV16RegionEvent, parseStoredV16OperatedEvent, serializeV16OperatedEvent } from '../build/annotated-text-operated-event.mjs';
 import {
   computeAffectedClosure,
   digestAffectedClosure,
+  legacyRegionDeclarationFingerprint,
   reduceRegionPostimage as _reduceRegionPostimage,
   regionDeclarationFingerprint,
+  regionOrderingForStoredFingerprint,
 } from '../build/annotated-text-region-reducer.mjs';
 import { planRegionEdit } from '../build/annotated-text-region-plan.mjs';
 import {
@@ -152,6 +154,62 @@ test('declaration fingerprint is stable under reordering and sensitive to policy
   );
 });
 
+test('declaration fingerprint and closure digest ignore localeCompare (R-F3)', () => {
+  const base = [
+    { annotationName: 'Note', fields: {}, empty: 'delete', cardinality: 'many' },
+    { annotationName: 'timing-2', fields: { source: {} }, empty: 'orphan', cardinality: 'one' },
+    { annotationName: 'alpha_Z', fields: {}, empty: 'delete', cardinality: 'one' },
+  ];
+  const image = {
+    id: 'ann-1', family: 'Note', fields: {}, protectedTargetIds: [], memberships: [],
+    orphan: null, empty: 'delete', cardinality: 'many',
+    prerequisites: [
+      { entity: 'Zeta', id: 'z-2' },
+      { entity: 'alpha', id: 'a-10' },
+      { entity: 'alpha', id: 'a-2' },
+    ],
+  };
+  const expectedFingerprint = regionDeclarationFingerprint(base);
+  const expectedDigest = digestAffectedClosure([image]);
+  const original = String.prototype.localeCompare;
+  // Hostile stub: reverse codepoint order. Any remaining localeCompare use on
+  // these paths would flip the sort and change both digests.
+  String.prototype.localeCompare = function (other) { return this < other ? 1 : this > other ? -1 : 0; };
+  try {
+    assert.equal(regionDeclarationFingerprint(base), expectedFingerprint);
+    assert.equal(regionDeclarationFingerprint([...base].reverse()), expectedFingerprint);
+    assert.equal(digestAffectedClosure([image]), expectedDigest);
+  } finally {
+    String.prototype.localeCompare = original;
+  }
+});
+
+// Pre-codepoint (v1) writers sorted by localeCompare: 'Zulu'/'Zeta' order AFTER
+// 'alpha'/'apple' there, but BEFORE them in codepoint order. The hex digests
+// below were produced by that old writer (origin/main) and pin the legacy
+// verification algorithm byte-for-byte.
+test('legacy v1 fingerprint and closure digest match pre-codepoint writers', () => {
+  const declarations = [
+    { annotationName: 'Zulu', fields: {}, empty: 'delete', cardinality: 'many' },
+    { annotationName: 'alpha', fields: { firstRef: { kind: 'ref' }, secondRef: { kind: 'ref' } }, empty: 'delete', cardinality: 'many' },
+  ];
+  const legacyFingerprint = '34989304f4b4b5a861544964e2566d2848897ee162468a3307cbc3c557113b9a';
+  assert.equal(legacyRegionDeclarationFingerprint(declarations), legacyFingerprint);
+  assert.notEqual(regionDeclarationFingerprint(declarations), legacyFingerprint, 'new writes must not emit the v1 fingerprint');
+  assert.equal(regionOrderingForStoredFingerprint(declarations, legacyFingerprint), 'legacy-locale');
+  assert.equal(regionOrderingForStoredFingerprint(declarations, regionDeclarationFingerprint(declarations)), 'codepoint');
+  assert.equal(regionOrderingForStoredFingerprint(declarations, '9'.repeat(64)), null);
+  assert.equal(regionOrderingForStoredFingerprint(declarations, null), null);
+  const image = {
+    id: 'ann-1', family: 'alpha', fields: { firstRef: 'z1', secondRef: 'a1' },
+    protectedTargetIds: [], memberships: [], orphan: null,
+    empty: 'delete', cardinality: 'many',
+    prerequisites: [{ entity: 'Zeta', id: 'z1' }, { entity: 'apple', id: 'a1' }],
+  };
+  assert.equal(digestAffectedClosure([image], undefined, 'legacy-locale'), '40af5e8675a36dbc59ad8c0bdd2ae7c18977af572630ff164fde8310539528c5');
+  assert.notEqual(digestAffectedClosure([image]), '40af5e8675a36dbc59ad8c0bdd2ae7c18977af572630ff164fde8310539528c5');
+});
+
 test('declaration fingerprint accepts compiled annotation field descriptors', () => {
   const timing = annotation('timing', {
     fields: {
@@ -260,6 +318,154 @@ test('v16 witness round-trips through the production projector (planner/replay e
   const state = db.prepare('SELECT structure_version FROM ReplayDoc_body_state WHERE document_id = ?').get('doc-1');
   assert.equal(state.structure_version, 2);
   db.close();
+});
+
+// ---------- pre-codepoint (v1) stored-event replay ----------
+// 'Zulu' vs 'alpha' and prerequisite entities 'Zeta' vs 'apple' order
+// differently under localeCompare (v1) and codepoint (v2), so an event stored
+// by a pre-codepoint writer diverges from current recomputation on the
+// fingerprint, both digests, and both witness sides at once.
+
+function legacyDeclaredEntity() {
+  return entity('LegacyDoc', {
+    project: ref('Project'),
+    owner: ref('User', { role: 'owner' }),
+    body: annotatedText({
+      project: 'project',
+      owner: 'owner',
+      annotations: [
+        annotation('Zulu', { fields: {} }),
+        annotation('alpha', { fields: { firstRef: ref('Zeta'), secondRef: ref('apple') } }),
+      ],
+    }),
+    grant: [scope(() => everyone()).can(() => grant(read, write))],
+  });
+}
+
+const LEGACY_DECLARATIONS = [
+  { annotationName: 'Zulu', fields: {}, empty: 'delete', cardinality: 'many' },
+  { annotationName: 'alpha', fields: { firstRef: ref('Zeta'), secondRef: ref('apple') }, empty: 'delete', cardinality: 'many' },
+];
+
+function installLegacySchema(db) {
+  const Project = entity('Project', {
+    owner: ref('User', { role: 'owner' }),
+    grant: [scope(() => everyone()).can(() => grant(read, write))],
+  });
+  executeFrameworkDDL(db);
+  db.exec("CREATE TABLE User (id TEXT PRIMARY KEY)");
+  db.exec("INSERT INTO User (id) VALUES ('u1')");
+  db.exec("CREATE TABLE Zeta (id TEXT PRIMARY KEY)");
+  db.exec("INSERT INTO Zeta (id) VALUES ('z1')");
+  db.exec("CREATE TABLE apple (id TEXT PRIMARY KEY)");
+  db.exec("INSERT INTO apple (id) VALUES ('a1')");
+  executeDDL(Project, db);
+  db.exec("INSERT INTO Project (id, owner) VALUES ('p1', 'u1')");
+  executeDDL(legacyDeclaredEntity(), db);
+}
+
+function seedLegacyPreimage(db, family, annotation) {
+  db.prepare('INSERT INTO LegacyDoc (id, project, owner) VALUES (?, ?, ?)').run('doc-1', 'p1', 'u1');
+  db.prepare('INSERT INTO LegacyDoc_body_state (document_id, structure_version, family_checkpoint) VALUES (?, 1, ?)')
+    .run('doc-1', serializeCompactTextFamilyCheckpoint(family));
+  db.prepare('INSERT INTO LegacyDoc_body_annotation (id, document_id, project_id, owner_id, family) VALUES (?, ?, ?, ?, ?)')
+    .run(annotation.id, 'doc-1', 'p1', 'u1', annotation.family);
+  db.prepare('INSERT INTO LegacyDoc_body_annotation_alpha (annotation_id, firstRef, secondRef) VALUES (?, ?, ?)')
+    .run(annotation.id, annotation.fields.firstRef, annotation.fields.secondRef);
+  attachAnnotationRange(db, 'LegacyDoc_body', 'doc-1', annotation.id, annotation.memberships[0].start, annotation.memberships[0].end, 0);
+}
+
+function applyLegacyOperated(db, event) {
+  const projection = workbench({ db, entities: [legacyDeclaredEntity()] }).entities.get('LegacyDoc').projection;
+  projection.apply({
+    handle: parseEventType('LegacyDoc.body.operated'),
+    type: 'LegacyDoc.body.operated',
+    data: event,
+  }, db);
+}
+
+function legacyDump(db) {
+  const state = {};
+  for (const table of ['LegacyDoc_body_state', 'LegacyDoc_body_annotation']) {
+    state[table] = JSON.stringify(db.prepare(`SELECT * FROM ${table}`).all()
+      .map((row) => Object.entries(row).sort(([a], [b]) => a.localeCompare(b)))
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+  }
+  return state;
+}
+
+// Re-issue a current event exactly as a pre-codepoint writer stored it: v1
+// fingerprint, locale-ordered prerequisites, and digests over that order.
+function asOldOrderEvent(event, declarations) {
+  const old = structuredClone(event);
+  old.operation.declarationFingerprint = legacyRegionDeclarationFingerprint(declarations);
+  const byLegacyPrerequisite = (left, right) => (
+    left.entity === right.entity ? left.id.localeCompare(right.id) : left.entity.localeCompare(right.entity)
+  );
+  for (const side of ['witnessBefore', 'witnessAfter']) {
+    for (const image of old.operation[side]) {
+      image.prerequisites = [...image.prerequisites].sort(byLegacyPrerequisite);
+    }
+  }
+  old.operation.beforeDigest = digestAffectedClosure(old.operation.witnessBefore, undefined, 'legacy-locale');
+  old.operation.afterDigest = digestAffectedClosure(old.operation.witnessAfter, undefined, 'legacy-locale');
+  return old;
+}
+
+test('stored v1 (locale-ordered) v16 event replays; tampering still fails closed', () => {
+  const family = importTextToFamily('doc-1', ACTOR, 'hello world');
+  const annotations = [{
+    id: 'note-1', family: 'alpha',
+    fields: { firstRef: 'z1', secondRef: 'a1' },
+    protectedTargetIds: [],
+    memberships: [membership(family, 0, 5)],
+    prerequisites: [{ entity: 'Zeta', id: 'z1' }, { entity: 'apple', id: 'a1' }],
+    empty: 'delete', cardinality: 'many',
+  }];
+  const plan = planOf(family, annotations, {
+    from: 0,
+    to: 5,
+    replacement: 'hallo',
+    transitions: [{ kind: 'range.set', annotationId: 'note-1', ranges: [{ start: 0, end: 5 }] }],
+  }, LEGACY_DECLARATIONS);
+  const currentEvent = constructV16RegionEvent(plan).event;
+  const oldEvent = asOldOrderEvent(currentEvent, LEGACY_DECLARATIONS);
+  // The fixture diverges from current ordering on fingerprint, digests, and
+  // witness prerequisite order — a current-only replay would reject it.
+  assert.notEqual(oldEvent.operation.declarationFingerprint, currentEvent.operation.declarationFingerprint);
+  assert.notEqual(oldEvent.operation.beforeDigest, currentEvent.operation.beforeDigest);
+  assert.deepEqual(oldEvent.operation.witnessBefore[0].prerequisites.map((entry) => entry.entity), ['apple', 'Zeta']);
+  assert.deepEqual(currentEvent.operation.witnessBefore[0].prerequisites.map((entry) => entry.entity), ['Zeta', 'apple']);
+  // The stored bytes parse back with the v1 fingerprint and order intact.
+  const parsed = parseStoredV16OperatedEvent(serializeV16OperatedEvent(oldEvent), { entity: 'LegacyDoc', field: 'body' });
+  assert.equal(parsed.declarationFingerprint, oldEvent.operation.declarationFingerprint);
+  assert.deepEqual(parsed.witnessBefore[0].prerequisites.map((entry) => entry.entity), ['apple', 'Zeta']);
+
+  for (const [name, event] of [['current-order event', currentEvent], ['pre-codepoint event', oldEvent]]) {
+    const db = new DatabaseSync(':memory:');
+    installLegacySchema(db);
+    seedLegacyPreimage(db, family, annotations[0]);
+    applyLegacyOperated(db, event);
+    assert.equal(
+      db.prepare('SELECT structure_version FROM LegacyDoc_body_state WHERE document_id = ?').get('doc-1').structure_version,
+      2, name,
+    );
+    db.close();
+  }
+
+  const tamperedWitness = structuredClone(oldEvent);
+  tamperedWitness.operation.witnessAfter[0].fields.firstRef = 'ghost';
+  const mixedOrdering = structuredClone(oldEvent);
+  mixedOrdering.operation.afterDigest = currentEvent.operation.afterDigest;
+  for (const [name, event] of [['tampered pre-codepoint witness', tamperedWitness], ['mixed-ordering digests', mixedOrdering]]) {
+    const db = new DatabaseSync(':memory:');
+    installLegacySchema(db);
+    seedLegacyPreimage(db, family, annotations[0]);
+    const before = legacyDump(db);
+    assert.throws(() => applyLegacyOperated(db, event), /disagrees with operated event/, name);
+    assert.deepEqual(legacyDump(db), before, `${name} performed a write`);
+    db.close();
+  }
 });
 
 test('tampered witness fields reject with zero writes', () => {

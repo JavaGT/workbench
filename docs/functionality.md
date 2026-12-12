@@ -20,7 +20,7 @@ Package entrypoints (`package.json` `exports`):
 | `./annotated-text-coords` (`workbench/annotated-text-coords`) | `public/workbench-annotated-text-coords.mjs` |
 | `./annotated-text-authoring` (`workbench/annotated-text-authoring`) | `build/annotated-text-authoring-public.mjs` |
 
-Status: **implemented** (green `node --test` suite). Prefer this guide and running
+Status: **implemented** (green `bun test` suite). Prefer this guide and running
 samples over historical roadmap wording in older SPEC sections.
 
 ---

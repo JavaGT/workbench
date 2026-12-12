@@ -1,21 +1,21 @@
 # Quickstart
 
-Get a workbench app running in minutes. No npm install of runtime dependencies —
-Node’s built-ins only.
+Get a workbench app running in minutes. Bun is the only runtime —
+no Node required.
 
 ## Prerequisites
 
 | Requirement | Notes |
 | --- | --- |
-| **Node.js 22+** (26 recommended) | Uses `node:http`, `node:sqlite`, `node:crypto`, `node:fs` |
+| **Bun 1.4.5+** | Uses node-compatible built-ins (`node:http`, `node:crypto`, `node:fs`) and native `bun:sqlite` |
 | This repository | Clone or open the workbench monorepo; the package name is `workbench` |
 
-From the **repository root**, Node resolves `import … from 'workbench'` to
+From the **repository root**, Bun resolves `import … from 'workbench'` to
 `build/index.mjs` via `package.json` `exports`.
 
 ```sh
 cd /path/to/workbench
-node --test    # optional: confirm the suite is green
+pnpm test      # optional: confirm the suite is green
 ```
 
 ## Option A — Minimal Note API (curl)
@@ -23,7 +23,7 @@ node --test    # optional: confirm the suite is green
 A self-contained file: **`examples/minimal-note.mjs`**.
 
 ```sh
-node examples/minimal-note.mjs
+bun examples/minimal-note.mjs
 ```
 
 You should see:
@@ -47,7 +47,7 @@ curl -s -X POST http://127.0.0.1:3456/notes \
 curl -s http://127.0.0.1:3456/health
 ```
 
-Override the port with `PORT=4000 node examples/minimal-note.mjs`.
+Override the port with `PORT=4000 bun examples/minimal-note.mjs`.
 
 What you just used:
 
@@ -69,7 +69,7 @@ Stop the server with **Ctrl-C**.
 The floor demo from the product design:
 
 ```sh
-node projects/chat/server.mjs
+bun projects/chat/server.mjs
 ```
 
 Open **http://localhost:3000** in two tabs:
@@ -108,6 +108,6 @@ What this shows beyond Option A:
 ## Tests
 
 ```sh
-npm test                 # full suite
-npm run test:coverage    # suite + Node experimental coverage report
+pnpm test                # full suite (Bun)
+pnpm test:coverage       # suite + coverage gate (85%)
 ```

@@ -96,12 +96,9 @@ function fail(message        )        {
 }
 
 /**
- * Typed signal that an operation could not be reduced because the pending
- * registry is full (R-F6), or because the state already carries the
- * terminal `rebootstrapRequired` flag from a restored checkpoint. The
- * rejected operation is NOT dropped silently and the caller's state is
- * left untouched: the caller must rebootstrap from a checkpoint (or
- * otherwise handle the overflow) instead of folding on past the gap.
+ * Typed pending-overflow signal (R-F6): the operation was not dropped
+ * silently and the caller's state is untouched; the caller must
+ * rebootstrap from a checkpoint instead of folding past the gap.
  */
 export class TextRebootstrapRequiredError extends Error {
            opId      ;
@@ -231,12 +228,9 @@ export function compareOpIdValidated(left      , right      )         {
 }
 
 /**
- * Codepoint-order string comparator (R-F3). `localeCompare` ordering depends
- * on the runtime's default locale, so any hash, fingerprint, or serialized
- * checkpoint bytes ordered by it differ across machines and runtimes.
- * This comparator is locale-free: it orders by successive Unicode code
- * points, then by remaining length. Use it wherever string order feeds a
- * digest or durable bytes.
+ * Codepoint-order comparator (R-F3): localeCompare depends on the runtime
+ * default locale, so hashes/fingerprints/checkpoint bytes ordered by it
+ * differ across machines. Use wherever string order feeds a digest.
  */
 export function compareCodepoints(left        , right        )         {
   let leftIndex = 0;
@@ -252,13 +246,9 @@ export function compareCodepoints(left        , right        )         {
 }
 
 /**
- * Frontier equality without serializing either side (P-F4). Frontiers are
- * canonical sorted [actor, counter] pairs, so elementwise OpId equality is
- * exactly the old JSON.stringify comparison for every well-formed frontier;
- * the identity fast path covers the repeated before/after checks a single
- * operated handler makes against the same checkpoint frontier. Non-array
- * inputs (unvalidated wire values at fold boundaries) compare unequal
- * instead of throwing, matching the stringify behavior they replace.
+ * Frontier equality without serializing either side (P-F4): elementwise
+ * OpId equality over canonical sorted pairs, identity fast path for the
+ * repeated before/after checks, malformed shapes compare unequal.
  */
 export function sameFrontier(left         , right         )          {
   if (left === right) return true;

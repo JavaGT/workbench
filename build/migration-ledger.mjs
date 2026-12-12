@@ -68,11 +68,6 @@ export const MIGRATION_DDL = `CREATE TABLE IF NOT EXISTS ${MIGRATION_LEDGER_TABL
 
 
 
-                                      
-
-
-
-
 
 
 
@@ -447,20 +442,17 @@ export function runLedgerMigrations(
 )       {
   validateMigrations(migrations, { allowReserved: options.allowReserved ?? false });
 
-  // Read the applied ledger WITHOUT creating the table: the downgrade guard
-  // must refuse a newer database before anything mutates it (D-F2). A fresh
-  // database has no ledger rows and always passes.
+  // Read the applied ledger without creating the table, so the downgrade
+  // guard refuses a newer database before anything mutates it (D-F2).
   const hasLedgerTable = Boolean(
     db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(MIGRATION_LEDGER_TABLE),
   );
   const appliedRows = hasLedgerTable ? ledgerRows(db) : [];
 
-  // Downgrade guard (D-F2): when the applied ledger records a version beyond
-  // what this run declares for a namespace, the database was written by newer
-  // code than the code now booting. Refuse before running or recording
-  // anything unless the caller explicitly opted in with `allowNewerSchema`.
-  // Namespaces this run does not declare are owned by another lane (the
-  // package lane and the app lane run separately) and are not judged here.
+  // Downgrade guard (D-F2): applied version beyond the declared maximum for
+  // a namespace means newer code wrote this database — refuse before any
+  // mutation unless allowNewerSchema. Undeclared namespaces belong to the
+  // other lane and are not judged here.
   if (!options.allowNewerSchema) {
     const declaredMaxByNamespace = new Map                ();
     for (const migration of migrations) {

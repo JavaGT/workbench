@@ -473,10 +473,7 @@ function projectBlocklessTextApply({ name, handle, db, descriptor, data }       
       !sameFrontier(current.checkpoint.frontier, data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
   let canonical;
   try { canonical = canonicalTextOp(operation.operation); } catch { throw new Error(`${name}.${handle.field}.operated v14 text operation is invalid`); }
-  // Canonical-form check stays a byte comparison: the event must carry the
-  // operation in canonical form, not merely an equivalent one (P-F4 replaces
-  // only the frontier deep-equality, which is the per-event hot check).
-  if (JSON.stringify(canonical) !== JSON.stringify(operation.operation) || !sameFrontier(canonical[4], data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 text operation is not canonical or has the wrong frontier`);
+  if (JSON.stringify(canonical) !== JSON.stringify(operation.operation) || !sameFrontier(canonical[4], data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 text operation is not canonical or has the wrong frontier`); // canonical-form byte check stays (P-F4)
   let next;
   try { next = applyContinuousTextOperation(current, canonical); } catch { throw new Error(`${name}.${handle.field}.operated v14 text operation is not applicable to prior state`); }
   if (!sameFrontier(data.after.frontier, next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v${data.version} family does not match the operation`);

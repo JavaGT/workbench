@@ -398,21 +398,12 @@ function deleteWhereIn(db          , table        , column        , values      
 }
 
 /**
- * Purge annotated-text checkpoint state for one erased entity (D-F4).
- *
- * Erasure tombstones `_Log` rows and deletes receipts, but the annotated-text
- * family checkpoint in `<entity>_<field>_state.family_checkpoint` is a
- * second durable copy of the document's text (operation registry included).
- * It previously survived erasure indefinitely whenever the entity row was
- * already gone, `foreign_keys` was off for the connection, or the row
- * itself survived preparation — retaining erased text in checkpoint bytes
- * long after the log copy died. This purge discovers the erased entity's
- * annotated-text state tables from the live schema (a `_state` table with
- * `document_id` + `family_checkpoint` columns), and deletes every
- * per-document row of that field's table family — state checkpoint,
- * annotations, orphan saved-quotes, ranges, memberships, measurements, and
- * annotation extension rows. Other documents and other entities are
- * untouched. Runs inside the caller's erasure transaction.
+ * Purge annotated-text checkpoint state for one erased entity (D-F4): the
+ * family checkpoint is a second durable copy of the text that survived
+ * log tombstoning whenever the FK cascade did not fire. Discovers the
+ * entity's `_state` tables from the live schema and deletes the erased
+ * document's rows across the field's table family. Other documents and
+ * entities are untouched; runs in the caller's erasure transaction.
  */
 export function purgeErasedAnnotatedTextState(db          , erased                                          )         {
   const subject = validateErasureSubject(erased, 'erased');

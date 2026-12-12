@@ -63,6 +63,8 @@ import {
   type AnnotatedTextFieldHandle, type AnnotatedTextOptions,
   type AnnotatedTextCanonicalDocument, type AnnotatedTextRecipientDocument,
   type AnnotatedTextRecipientWireDocument, type AnnotatedTextRecipientMaterializedDocument,
+  type AnnotatedTextRecipientWireV1Document, type AnnotatedTextRecipientWireV3Document,
+  type AnnotatedTextRecipientCompactRange, type AnnotatedTextStructuralPoint, type AnnotatedTextFrontier,
 } from 'workbench/annotated-text';
 import {
   changedRange, classifyDisplayOffset, displayToWirePosition, placeholderDisplayWidth,
@@ -293,6 +295,41 @@ const materializedCapabilities: readonly string[] | null = materializedDoc.capab
 // @ts-expect-error the materialized document carries capabilities, never capabilityHints
 materializedDoc.capabilityHints;
 void [canonicalText, canonicalRanges, recipientText, recipientRanges, wireHints, materializedCapabilities];
+
+// A-F2: the wire type represents actual producer output — v1 offset ranges
+// (redacted/restricted) and v3 anchored ranges with interned point/frontier
+// tables and compact tuple ranges (fully-visible). Narrow on `version`.
+const producerV1Wire: AnnotatedTextRecipientWireV1Document = {
+  kind: 'workbench.annotatedText.recipient', version: 1, text: 'visible',
+  ranges: [{ annotationId: 'a1', start: 0, end: 7 }],
+  annotations: [{ id: 'a1', family: 'coding', fields: {} }],
+  measurements: [], orphans: [], capabilityHints: [],
+};
+const producerPoint: AnnotatedTextStructuralPoint = ['point', ['root'], 'left'];
+const producerFrontier: AnnotatedTextFrontier = [['actor-1', 1]];
+const producerV3Wire: AnnotatedTextRecipientWireV3Document = {
+  kind: 'workbench.annotatedText.recipient', version: 3, text: 'visible',
+  ranges: [['a1', 0, 0, 1, 0] satisfies AnnotatedTextRecipientCompactRange],
+  points: [producerPoint, ['point', ['element', [['actor-1', 1], 0]], 'right']],
+  frontiers: [producerFrontier],
+  annotations: [{ id: 'a1', family: 'coding', fields: {} }],
+  measurements: [], orphans: [], capabilityHints: [],
+};
+declare const producerWire: AnnotatedTextRecipientWireDocument;
+if (producerWire.version === 3) {
+  const v3Points: readonly AnnotatedTextStructuralPoint[] = producerWire.points;
+  const v3Ranges: readonly AnnotatedTextRecipientCompactRange[] = producerWire.ranges;
+  void [v3Points, v3Ranges];
+}
+if (producerWire.version === 1) {
+  const v1Start: number = producerWire.ranges[0]?.start ?? 0;
+  void v1Start;
+}
+// @ts-expect-error v3 wire ranges are compact tuples, not offset objects
+const misShapeV3Wire: AnnotatedTextRecipientWireDocument = { kind: 'workbench.annotatedText.recipient', version: 3, text: 'x', ranges: [{ annotationId: 'a1', start: 0, end: 1 }], points: [], frontiers: [], annotations: [], capabilityHints: [] };
+// @ts-expect-error points/frontiers exist only on the v3 member; narrow on version first
+producerV1Wire.points;
+void [producerV1Wire, producerV3Wire, misShapeV3Wire];
 
 declare const projectedAnnotatedTextSnapshot: Record<string, unknown>;
 declare const compiledAnnotatedTextHandle: AnnotatedTextFieldHandle;

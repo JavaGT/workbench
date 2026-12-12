@@ -1158,10 +1158,16 @@ export interface AnnotatedTextStructuralEndpoint {
   readonly point: readonly ['point', readonly ['root'] | readonly ['element', readonly [readonly [string, number], number]], 'left' | 'right'];
   readonly basisFrontier: readonly (readonly [string, number])[];
 }
-/** Wire range: offsets on the v1 (redacted) envelope, endpoints on the v2 (fully-visible) envelope. */
+/** Object-form range: offsets on the v1 (redacted) envelope, structural endpoints on the v2 (fully-visible, read-legacy) envelope and on materialized documents. The v3 wire envelope instead carries compact tuple ranges (below). */
 export type AnnotatedTextRecipientRange =
   | { readonly annotationId: string; readonly start: number; readonly end: number }
   | { readonly annotationId: string; readonly start: AnnotatedTextStructuralEndpoint; readonly end: AnnotatedTextStructuralEndpoint };
+/** One interned structural point in a v3 wire `points` table. */
+export type AnnotatedTextStructuralPoint = AnnotatedTextStructuralEndpoint['point'];
+/** One interned basis frontier in a v3 wire `frontiers` table: sorted `[actor, counter]` op ids. */
+export type AnnotatedTextFrontier = readonly (readonly [string, number])[];
+/** Compact v3 wire range: `[annotationId, startPointIndex, startFrontierIndex, endPointIndex, endFrontierIndex]` indexing the document's `points`/`frontiers` tables. */
+export type AnnotatedTextRecipientCompactRange = readonly [annotationId: string, startPoint: number, startFrontier: number, endPoint: number, endFrontier: number];
 /**
  * The materialized (client-side) blockless recipient document: one continuous
  * text frame plus document-scoped annotation ranges, as produced by
@@ -1228,14 +1234,49 @@ interface AnnotatedTextRecipientDocumentBase {
   readonly redactions?: readonly { readonly start: number; readonly end: number; readonly placeholder: string }[];
   readonly restricted?: boolean;
 }
-/**
- * Server-to-client wire envelope emitted by the recipient projection
- * (`projectAnnotatedTextRecipient`): granted capability names travel as
- * `capabilityHints`; there is no `capabilities` field on the wire.
- */
-export interface AnnotatedTextRecipientWireDocument extends AnnotatedTextRecipientDocumentBase {
+/** Fields shared by every server-to-client wire envelope version. */
+interface AnnotatedTextRecipientWireDocumentBase extends Omit<AnnotatedTextRecipientDocumentBase, 'version' | 'ranges'> {
   readonly capabilityHints: readonly string[];
 }
+/**
+ * v1 wire envelope (the only redacted/restricted form the producer emits):
+ * offset object ranges, no `points`/`frontiers` tables.
+ */
+export interface AnnotatedTextRecipientWireV1Document extends AnnotatedTextRecipientWireDocumentBase {
+  readonly version: 1;
+  readonly ranges: readonly { readonly annotationId: string; readonly start: number; readonly end: number }[];
+}
+/**
+ * v2 wire envelope: fully-visible structural-endpoint object ranges.
+ * Read-legacy only — the current producer emits v1 or v3, never v2; the
+ * client materializer still accepts v2 input.
+ */
+export interface AnnotatedTextRecipientWireV2Document extends AnnotatedTextRecipientWireDocumentBase {
+  readonly version: 2;
+  readonly ranges: readonly { readonly annotationId: string; readonly start: AnnotatedTextStructuralEndpoint; readonly end: AnnotatedTextStructuralEndpoint }[];
+}
+/**
+ * v3 wire envelope (fully-visible, anchored; the only form carrying
+ * structural endpoints): compact tuple ranges indexing deduplicated
+ * `points`/`frontiers` tables interned in first-use order.
+ */
+export interface AnnotatedTextRecipientWireV3Document extends AnnotatedTextRecipientWireDocumentBase {
+  readonly version: 3;
+  readonly ranges: readonly AnnotatedTextRecipientCompactRange[];
+  readonly points: readonly AnnotatedTextStructuralPoint[];
+  readonly frontiers: readonly AnnotatedTextFrontier[];
+}
+/**
+ * Server-to-client wire envelope emitted by the recipient projection
+ * (`readAnnotatedTextForRecipient`): granted capability names travel as
+ * `capabilityHints`; there is no `capabilities` field on the wire. Narrow
+ * on `version` before reading version-specific fields (`points`/`frontiers`
+ * and tuple ranges exist only on v3).
+ */
+export type AnnotatedTextRecipientWireDocument =
+  | AnnotatedTextRecipientWireV1Document
+  | AnnotatedTextRecipientWireV2Document
+  | AnnotatedTextRecipientWireV3Document;
 /**
  * Client materialized document returned by `materializeAnnotatedTextSnapshot`:
  * validated wire hints project into `capabilities` (`null` for restricted,

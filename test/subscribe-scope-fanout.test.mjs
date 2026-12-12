@@ -1,4 +1,7 @@
-// W5 slice 2: scope-keyed fan-out + scope-level snapshot/events-since routes.
+// W5 slice 2: scope-keyed fan-out REGISTRY + scope-level snapshot/events-since
+// routes. (Delivery assertions that ran through the retired emit loop moved
+// to the core suites in #68; the core reads _Log by exact scope, so a
+// wrong-scope event is never read for a subscriber.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -20,61 +23,33 @@ function makeConn(id, principalId = id) {
 
 // --- Fan-out: scope-keyed registry ---
 
-test('scope-keyed fanout: add by scope string delivers to that scope', async () => {
+test('scope-keyed fanout: add by scope string registers that scope', () => {
   const fanout = createLiveFanout({ mayVerb: async () => true });
   const conn = makeConn('c1');
-  const entity = { name: 'Doc', fields: {}, grant: () => [scope(() => true)], findById(id) { return { id, title: 'v1' }; } };
-
   fanout.addSubscription('Doc:d1', conn);
   assert.equal(fanout.subscriptionCount(conn), 1);
   assert.equal(fanout.hasSubscription(conn, 'Doc:d1'), true);
 
-  await fanout.emit(entity, 'd1', { id: 'd1', title: 'new' }, { type: 'Doc.created', scope: 'Doc:d1', seq: 3, data: { id: 'd1' } });
-  const msgs = conn.drain();
-  assert.equal(msgs.length, 1);
-  assert.equal(msgs[0].entity, 'Doc');
-  assert.equal(msgs[0].id, 'd1');
-  assert.equal(msgs[0].seq, 3);
 });
 
-test('scope-keyed fanout: legacy addSubscription(entity, id, conn) still works', async () => {
+test('scope-keyed fanout: legacy addSubscription(entity, id, conn) still works', () => {
   const fanout = createLiveFanout({ mayVerb: async () => true });
   const conn = makeConn('c1');
-  const entity = { name: 'Note', fields: {}, grant: () => [scope(() => true)], findById(id) { return { id, title: 'v1' }; } };
-
   fanout.addSubscription('Note', 'n1', conn);
   assert.equal(fanout.subscriptionCount(conn), 1);
   assert.equal(fanout.hasSubscription(conn, 'Note', 'n1'), true);
 
-  await fanout.emit(entity, 'n1', { id: 'n1', title: 'new' }, { type: 'Note.created', scope: 'Note:n1', seq: 5, data: { id: 'n1' } });
-  assert.equal(conn.drain().length, 1);
 });
 
-test('scope-keyed fanout: coarse scope subscription receives all events for that scope', async () => {
+test('scope-keyed fanout: coarse scope string is a registry key like any other', () => {
   const fanout = createLiveFanout({ mayVerb: async () => true });
   const conn = makeConn('c1');
-  const entity = { name: 'Card', fields: {}, grant: () => [scope(() => true)], findById(id) { return { id, title: 'v1' }; } };
-
   fanout.addSubscription('project:p1', conn);
-
-  await fanout.emit(entity, 'card1', { id: 'card1', title: 'c1' }, { type: 'Card.created', scope: 'project:p1', seq: 1, data: { id: 'card1' } });
-  await fanout.emit(entity, 'card2', { id: 'card2', title: 'c2' }, { type: 'Card.updated', scope: 'project:p1', seq: 2, data: { id: 'card2' } });
-
-  const msgs = conn.drain();
-  assert.equal(msgs.length, 2);
-  assert.equal(msgs[0].seq, 1);
-  assert.equal(msgs[1].seq, 2);
-});
-
-test('scope-keyed fanout: event with wrong scope does not deliver', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1');
-  const entity = { name: 'Doc', fields: {}, grant: () => [scope(() => true)], findById(id) { return { id, title: 'v1' }; } };
-
-  fanout.addSubscription('Doc:d1', conn);
-
-  await fanout.emit(entity, 'd1', { id: 'd1', title: 'v1' }, { type: 'Doc.created', scope: 'Doc:d2', seq: 1, data: { id: 'd1' } });
-  assert.equal(conn.drain().length, 0, 'event with different scope not delivered');
+  assert.equal(fanout.subscriptionCount(conn), 1);
+  assert.equal(fanout.hasSubscription(conn, 'project:p1'), true);
+  assert.equal(fanout.hasSubscription(conn, 'project:p2'), false, 'a different scope key does not match');
+  fanout.removeSubscription('project:p1', conn);
+  assert.equal(fanout.hasSubscription(conn, 'project:p1'), false);
 });
 
 test('scope-keyed fanout: removeSubscription removes by scope', () => {

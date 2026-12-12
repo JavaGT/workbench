@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import workbench, { entity } from '../build/internal.mjs';
+// Fanout-emit pace coverage moved to test/ephemeral-delivery-pin.test.mjs (#68).
 import { LiveChannel } from '../public/workbench-client.mjs';
-import { createLiveFanout } from '../build/live-fanout.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -53,29 +53,6 @@ async function patchDoc(origin, id, title) {
   assert.equal(r.status, 200);
   return r.json();
 }
-
-// Minimal fake conn for package-private fanout tests.
-function makeConn(id) {
-  const messages = [];
-  return {
-    id,
-    closed: false,
-    principal: { type: 'user', id: 'test' },
-    send(msg) { messages.push(msg); },
-    drain() { const out = [...messages]; messages.length = 0; return out; },
-  };
-}
-
-function makeEntity({ fields = {} } = {}) {
-  return {
-    name: 'Doc',
-    fields,
-    grant: () => [scope(() => everyone()).can(() => grant(read, write, subscribe))],
-    findById() { return { id: 'd1', title: 'drawing' }; },
-  };
-}
-
-// --- Tests ---
 
 test('subscribe ack + currentSeq', async () => {
   const { app, origin, db } = await bootApp();
@@ -234,32 +211,6 @@ test('reconnect after socket drop — re-subscribes and resumes receiving', asyn
     app.httpServer.close();
     db.close();
   }
-});
-
-test('subscribe sends field interest and pace to server fanout', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1');
-  const entity = makeEntity({ fields: { cursor: { kind: 'ephemeral' } } });
-
-  fanout.addSubscription('Doc', 'd1', conn, { cursor: true }, { window: 20, by: 'latest-wins' });
-
-  await fanout.emit(entity, 'd1', { id: 'd1', title: 'drawing' }, {
-    type: 'Doc.cursor.set', seq: 1,
-    data: { owner: 'd1', client: 'test', cells: { x: 1, y: 1 } },
-  });
-  await fanout.emit(entity, 'd1', { id: 'd1', title: 'drawing' }, {
-    type: 'Doc.cursor.set', seq: 2,
-    data: { owner: 'd1', client: 'test', cells: { x: 2, y: 2 } },
-  });
-
-  await sleep(250);
-
-  const received = conn.drain();
-  assert.equal(received.length, 1);
-  assert.equal(received[0].event.type, 'Doc.cursor.set');
-  assert.equal(received[0].seq, 2);
-  assert.deepEqual(received[0].seqSpan, [1, 2]);
-  fanout.close();
 });
 
 test('close() cleanup — no further deliveries or reconnects', async () => {

@@ -172,6 +172,20 @@ _applyFieldOp(field, op, event) {
         }
         break;
       }
+
+      case 'set': {
+        // Ephemeral field cells (named ephemeral-cells delivery variant,
+        // issue #68): event.data carries the recipient-projected cells under
+        // the field key, e.g. { id, client, activeStroke: { points, color } }.
+        // Only a plain object is lawful cell state; anything else folds to no
+        // state change (the Replay decision already accounted the seq).
+        const cells = data?.[field];
+        if (!cells || typeof cells !== 'object' || Array.isArray(cells)) break;
+        this._writableState();
+        this._state[field] = { ...cells };
+        this._emitChange('patch', { fields: [field] });
+        break;
+      }
     }
   },
 _applyOrderedOp(field, op, data) {

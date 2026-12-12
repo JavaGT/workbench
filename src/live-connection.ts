@@ -6,7 +6,7 @@
 // (WebSocket upgrade, CSWSH check, principalOf, heartbeat timer) stays in
 // live-delivery-websocket.mjs.
 
-import { DEFAULT_WS_MAX_PAYLOAD, type RawData, type ServerWebSocket } from './websocket.ts';
+import { DEFAULT_WS_MAX_PAYLOAD, rawDataToUtf8, type RawData, type ServerWebSocket } from './websocket.ts';
 import { authorizeSubscription, parseSubscribeMsg } from './live-admission.ts';
 import { failure, isWorkbenchFailure, sanitizeUnexpectedFailure } from './outcome.ts';
 import { anonymous } from './principal.ts';
@@ -24,13 +24,6 @@ function requestIdOf(msg: { requestId?: unknown }): number | string | undefined 
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
   if (typeof value === 'string' && value.length > 0 && value.length <= 128) return value;
   return undefined;
-}
-
-function rawDataToUtf8(data: RawData): string {
-  if (typeof data === 'string') return data;
-  if (Buffer.isBuffer(data)) return data.toString('utf-8');
-  if (Array.isArray(data)) return Buffer.concat(data).toString('utf-8');
-  return Buffer.from(data).toString('utf-8');
 }
 
 // Keep a stalled peer from turning the socket write buffer into an unbounded
@@ -396,6 +389,10 @@ export class LiveConnection {
           scope,
           after: this.#currentSeq(scope),
           rule: result.interest.rule as never,
+          // Named ephemeral-cells variant (#68): the admission-validated field
+          // interest + pace ride the ONE core subscription; absent interest
+          // still selects the variant (cells gated out + span-accounted).
+          ephemeralDelivery: { fields: result.fields, pace: result.pace },
           signal: ac.signal,
           paused: true,
           deliver: async (batch) => {

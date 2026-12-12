@@ -42,10 +42,11 @@ const CORE_MODULES = [
     path: 'src/entity-snapshot-projection.ts',
     seam: ['fieldKindContribution', 'hasFieldKindFeature'],
   },
-  {
-    path: 'src/live-fanout.ts',
-    seam: ['hasFieldKindFeature', 'isFieldKindOperationEvent', 'suppressesFieldKindDelta'],
-  },
+  // src/live-fanout.ts left this list in #68: its emit loop (the only SPI
+  // consumer there) retired with fanout.emit; the module is now the
+  // subscription registry only and queries no contribution hooks. Live
+  // snapshot-control reasons come from the envelope builder (pinned in
+  // test/live-delivery-seam.test.mjs), snapshot projection stays above.
 ];
 
 const HARDCODED_KIND = /\.kind\s*(?:!==|===|!=|==)\s*['"]annotatedText['"]/g;

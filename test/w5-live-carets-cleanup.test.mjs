@@ -13,12 +13,10 @@ import {
 import { registerAnnotatedTextStructuralExtension, scope } from '../build/internal.mjs';
 import { createAnnotatedTextCaretLive } from '../build/annotated-text-caret-live.mjs';
 import { createLiveDeliveryCore } from '../build/live-delivery-core.mjs';
-import { createLiveFanout } from '../build/live-fanout.mjs';
 import { isProtectorActive } from '../build/annotated-text-recipient-projection.mjs';
 import { executeDDL, executeFrameworkDDL } from '../build/ddl.mjs';
 import { importTextToFamily, textFamilyCheckpoint } from '../build/annotated-text-continuous.mjs';
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 
 // ── caret broadcast: one document-row load, concurrent recipients ──────────
@@ -260,80 +258,17 @@ test('many revoked scopes do not suppress later revocations or break the core', 
   db.close();
 });
 
-// ── single subscribe-admission seam in fan-out ─────────────────────────────
-
-function fanoutConn(id) {
-  const messages = [];
-  return {
-    id, closed: false, principal: { type: 'user', id },
-    send(frame) { messages.push(frame); },
-    drain() { const out = [...messages]; messages.length = 0; return out; },
-  };
-}
-
-function fanoutEntity(fields = {}) {
-  return {
-    name: 'Doc', fields,
-    grant: () => [scope(() => true).can(() => true)],
-    findById() { return { id: 'd1', title: 'v1' }; },
-  };
-}
-
-function denySubscribeAdapter(calls) {
-  return {
-    admit: async (input) => {
-      calls.push({ fieldName: input.fieldName, verb: input.verb, operation: input.operation });
-      return {
-        admitted: input.fieldName !== undefined ? true : false,
-        operation: input.operation ?? null,
-        resourceCategory: input.category,
-        resourceId: input.resourceId ?? null,
-        reasonCode: input.fieldName === undefined ? 'no-capability' : null,
-        capabilities: [],
-        trace: null,
-      };
-    },
-    registerResource() {},
-  };
-}
-
-test('fan-out emit re-checks subscribe through the injected authorization adapter', async () => {
-  const calls = [];
-  const fanout = createLiveFanout({
-    mayVerb: async () => true,
-    authorization: denySubscribeAdapter(calls),
-  });
-  const conn = fanoutConn('alice');
-  fanout.addSubscription('Doc', 'd1', conn);
-  await fanout.emit(fanoutEntity(), 'd1', { id: 'd1', title: 'v1' }, {
-    type: 'Doc.updated', seq: 1, data: { id: 'd1', title: 'v2' },
-  });
-
-  assert.deepEqual(conn.drain(), [], 'a policy-adapter denial at emit time delivers nothing');
-  assert.ok(calls.some((call) => call.verb === 'subscribe' && call.operation === 'subscribe'
-    && call.fieldName === undefined), 'the row subscribe decision went through the adapter');
-  fanout.close();
-});
-
-test('fan-out paced flush re-checks subscribe through the injected authorization adapter', async () => {
-  const calls = [];
-  const fanout = createLiveFanout({
-    mayVerb: async () => true,
-    authorization: denySubscribeAdapter(calls),
-  });
-  const conn = fanoutConn('alice');
-  const entityRecord = fanoutEntity({ cursor: { kind: 'ephemeral' } });
-  fanout.addSubscription('Doc', 'd1', conn, { cursor: true }, { window: 15, by: 'latest-wins' });
-  await fanout.emit(entityRecord, 'd1', { id: 'd1' }, {
-    type: 'Doc.cursor.set', seq: 1, data: { x: 1 },
-  });
-  await sleep(60);
-
-  assert.deepEqual(conn.drain(), [], 'a policy-adapter denial at flush time delivers nothing');
-  assert.ok(calls.some((call) => call.verb === 'subscribe' && call.fieldName === undefined),
-    'the flush re-check went through the adapter, not bare mayVerb');
-  fanout.close();
-});
+// ── single subscribe-admission seam ─────────────────────────────────────────
+//
+// The two fan-out emit adapter pins that lived here retired with fanout.emit
+// (#68); their assertions now run through the ONE core admission seam:
+//   - adapter denial blocks subscribe + delivery-time re-authorization runs
+//     through the same adapter: test/live-delivery-seam.test.mjs
+//     ('live subscription admission + re-authorization run through the
+//     injected adapter', 'an injected adapter denial blocks...');
+//   - adapter denial at paced flush drops buffered ephemeral cells:
+//     test/live-delivery-seam.test.mjs ('ephemeral pace flush re-checks
+//     subscribe through the injected adapter').
 
 // ── one shared protector-activation policy ─────────────────────────────────
 

@@ -153,6 +153,9 @@ export class ClientClosedError extends Error {
 export const HANDLED_CRUD_VERBS = new Set(['created', 'updated', 'removed']);
 export const HANDLED_FIELD_OPS = new Set([
   'applied', 'inserted', 'moved', 'reordered', 'appended', 'added', 'changed', 'removed',
+  // Ephemeral field-set cells (named ephemeral-cells variant, issue #68):
+  // `Entity.field.set` folds projected cells into row state.
+  'set',
 ]);
 // Bounded resync escalation: at most one forced snapshot per unresolved gap,
 // then capped backoff instead of an unbounded microtask/fetch loop.

@@ -1,30 +1,15 @@
-// Issue #68 prep: lifecycle behaviours that the live-delivery core already
-// proves were moved off the `fanout.emit` seam (they remain proven through
-// core/WS, not deleted):
-//   - no subscribers -> no delivery: core (23) unsubscribe-residue + wake
-//     early-return, seam (R1c). (The emit seam's hydration-count no-work
-//     assertion has no core equivalent yet and is dropped, not moved.)
-//   - re-authorization denial blocks delivery: core 'revocation after first
-//     batch prevents second' + adapter test, seam (R1b). Semantics differ:
-//     the core revokes and removes the subscription on denial, where this
-//     seam skips the subscriber and keeps it registered (that emit-local
-//     behaviour remains pinned in test/live-sync.test.mjs).
-//   - removed delivered after the authorization row is deleted: core
-//     'terminal removal delivers after its authorization row is deleted'
-//     (delivery, not the emit seam's calls==0 packet; the skip-re-auth
-//     emit behaviour remains pinned in test/live-sync.test.mjs)
-// The emit seam keeps only emit-local semantics (pace, annotated-text
-// snapshot control, envelope stripping) until the owner decides the
-// ephemeral-delivery question in issue #68. See
-// test/ephemeral-delivery-pin.test.mjs for the production pin.
+// Registry behaviour of createLiveFanout after issue #68 retired fanout.emit:
+// subscription bookkeeping stays here; DELIVERY (including the former
+// emit-local semantics: __workbench stripping, annotated-text snapshot
+// control, paced flush re-authorization) is pinned through the shared core
+// in test/live-delivery-seam.test.mjs (envelope grammar) and
+// test/ephemeral-delivery-pin.test.mjs (pace/revoke-at-flush). The emit-local
+// burst snapshot-control coalescing is deleted with the loop: the core now
+// emits one resync per operated event (pinned in the seam file).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createLiveFanout } from '../build/live-fanout.mjs';
-import { scope } from '../build/internal.mjs';
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 
 function makeConn(id, principalId = id) {
   const messages = [];
@@ -37,19 +22,9 @@ function makeConn(id, principalId = id) {
   };
 }
 
-function makeEntity({ fields = {}, row = { id: 'd1', title: 'v1' } } = {}) {
-  return {
-    name: 'Doc',
-    fields,
-    grant: () => [scope().can(() => true)],
-    findById() { return row; },
-  };
-}
-
 test('live fanout stores subscriptions and removes them per connection', async () => {
   const fanout = createLiveFanout({ mayVerb: async () => true });
   const conn = makeConn('c1');
-  const entity = makeEntity();
 
   fanout.addSubscription('Doc', 'd1', conn);
   fanout.addSubscription('Doc', 'd2', conn);
@@ -61,164 +36,18 @@ test('live fanout stores subscriptions and removes them per connection', async (
   assert.equal(fanout.subscriptionCount(conn), 1);
   assert.equal(fanout.hasSubscription(conn, 'Doc', 'd1'), false);
 
-  await fanout.emit(entity, 'd1', { id: 'd1', title: 'ignored' }, { type: 'Doc.created', seq: 1, data: { id: 'd1' } });
-  assert.deepEqual(conn.drain(), []);
 
   fanout.removeAll(conn);
   assert.equal(fanout.subscriptionCount(conn), 0);
   assert.equal(fanout.hasSubscription(conn, 'Doc', 'd2'), false);
 });
 
-test('live fanout strips framework-only event metadata', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1');
-  fanout.addSubscription('Doc', 'd1', conn);
-  await fanout.emit(makeEntity(), 'd1', { id: 'd1' }, {
-    type: 'Doc.created', seq: 1,
-    data: { id: 'd1', __workbench: { annotatedText: { body: { initialBlockId: 'secret' } } } },
-  });
-  assert.deepEqual(conn.drain()[0].event.data, { id: 'd1' });
-});
-
-test('live fanout invalidates annotated-text operations without serializing their facts', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1');
-  const entity = makeEntity({ fields: { body: { kind: 'annotatedText' } } });
-  fanout.addSubscription('Doc', 'd1', conn);
-
-  await fanout.emit(entity, 'd1', { id: 'd1' }, {
-    type: 'Doc.body.operated', seq: 7,
-    data: {
-      operation: ['secret operation'], family: { text: 'secret body' },
-      memberships: ['secret-membership'], protectedTargetIds: ['secret-target'],
-    },
-  });
-  await nextTurn();
-
-  const messages = conn.drain();
-  assert.deepEqual(messages, [{
-    type: 'resync', entity: 'Doc', id: 'd1', seq: 7,
-    reason: 'annotated-text-snapshot-required',
-  }]);
-  assert.equal(JSON.stringify(messages).includes('secret'), false);
-});
-
-test('live fanout drops annotated-text operations with invalid sequence metadata', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1');
-  const entity = makeEntity({ fields: { body: { kind: 'annotatedText' } } });
-  fanout.addSubscription('Doc', 'd1', conn);
-
-  await fanout.emit(entity, 'd1', { id: 'd1' }, {
-    type: 'Doc.body.operated', seq: Number.MAX_SAFE_INTEGER + 1,
-    data: { operation: ['secret operation'], family: { text: 'secret body' } },
-  });
-
-  assert.deepEqual(conn.drain(), []);
-});
-
-test('live fanout invalidates generic ephemeral cells on annotated-text entities without buffering them', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1');
-  const entity = makeEntity({
-    fields: { body: { kind: 'annotatedText' }, cursor: { kind: 'ephemeral' } },
-  });
-  fanout.addSubscription('Doc', 'd1', conn, { cursor: true }, { window: 20, by: 'latest-wins' });
-
-  await fanout.emit(entity, 'd1', { id: 'd1' }, {
-    type: 'Doc.cursor.set', seq: 8,
-    data: { owner: 'd1', client: 'secret-client', cells: { offset: 42, selectedText: 'secret body' } },
-  });
-  await nextTurn();
-
-  const messages = conn.drain();
-  assert.deepEqual(messages, [{
-    type: 'resync', entity: 'Doc', id: 'd1', seq: 8,
-    reason: 'annotated-text-snapshot-required',
-  }]);
-  assert.equal(JSON.stringify(messages).includes('secret'), false);
-  await sleep(40);
-  assert.deepEqual(conn.drain(), [], 'forbidden cells never enter a paced buffer');
-});
-
-test('live fanout drops annotated ephemeral cells with invalid sequence metadata', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1');
-  const entity = makeEntity({
-    fields: { body: { kind: 'annotatedText' }, cursor: { kind: 'ephemeral' } },
-  });
-  fanout.addSubscription('Doc', 'd1', conn, { cursor: true });
-
-  await fanout.emit(entity, 'd1', { id: 'd1' }, {
-    type: 'Doc.cursor.set', seq: Number.MAX_SAFE_INTEGER + 1,
-    data: { cells: { offset: 42 } },
-  });
-
-  assert.deepEqual(conn.drain(), []);
-});
-
-test('live fanout re-authorizes paced flush and clears the buffer on denial', async () => {
-  let allowed = true;
-  const fanout = createLiveFanout({ mayVerb: async () => allowed });
-  const conn = makeConn('c1', 'alice');
-  const entity = makeEntity({
-    fields: { cursor: { kind: 'ephemeral' } },
-    row: { id: 'd1', title: 'drawing' },
-  });
-
-  fanout.addSubscription('Doc', 'd1', conn, { cursor: true }, { window: 20, by: 'latest-wins' });
-  await fanout.emit(entity, 'd1', { id: 'd1', title: 'drawing' }, {
-    type: 'Doc.cursor.set', seq: 1, data: { x: 1 },
-  });
-  await fanout.emit(entity, 'd1', { id: 'd1', title: 'drawing' }, {
-    type: 'Doc.cursor.set', seq: 2, data: { x: 2 },
-  });
-
-  allowed = false;
-  await sleep(60);
-
-  assert.deepEqual(conn.drain(), [], 'revoked subscriber receives nothing at flush time');
-
-  allowed = true;
-  await sleep(30);
-  assert.deepEqual(conn.drain(), [], 'denied flush clears the buffer instead of retrying stale events');
-});
-
-test('live fanout close clears paced timers before they emit', async () => {
+test('live fanout close clears the registry', async () => {
   const fanout = createLiveFanout({ mayVerb: async () => true });
   const conn = makeConn('c1', 'alice');
-  const entity = makeEntity({
-    fields: { cursor: { kind: 'ephemeral' } },
-    row: { id: 'd1', title: 'drawing' },
-  });
-
   fanout.addSubscription('Doc', 'd1', conn, { cursor: true }, { window: 20, by: 'latest-wins' });
-  await fanout.emit(entity, 'd1', { id: 'd1', title: 'drawing' }, {
-    type: 'Doc.cursor.set', seq: 1, data: { x: 1 },
-  });
-
+  assert.equal(fanout.subscriptionCount(conn), 1);
   fanout.close();
-  await sleep(60);
-
-  assert.deepEqual(conn.drain(), []);
   assert.equal(fanout.subscriptionCount(conn), 0);
-});
-
-test('live fanout coalesces a burst of annotated-text controls to one high-water resync', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1');
-  const entity = makeEntity({ fields: { body: { kind: 'annotatedText' } } });
-  fanout.addSubscription('Doc', 'd1', conn);
-
-  // Start the burst in one turn. Sequential `await emit()` would yield after
-  // each authorization and flush the previous control before the next queues.
-  await Promise.all(Array.from({ length: 50 }, (_, index) => fanout.emit(entity, 'd1', { id: 'd1' }, {
-    type: 'Doc.body.operated', seq: index + 1,
-    data: { operation: ['secret'], family: { text: 'secret' } },
-  })));
-  await nextTurn();
-  assert.deepEqual(conn.drain(), [{
-    type: 'resync', entity: 'Doc', id: 'd1', seq: 50,
-    reason: 'annotated-text-snapshot-required',
-  }], 'a 50-control burst collapses to one high-water resync');
+  assert.equal(fanout.hasSubscription(conn, 'Doc', 'd1'), false);
 });

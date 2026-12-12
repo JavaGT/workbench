@@ -121,6 +121,36 @@ describe('LiveList', () => {
     await list.close();
   });
 
+  it('live ephemeral field-set event folds projected cells into state (#68)', async () => {
+    const channel = makeFakeChannel();
+    channel._setAck({ currentSeq: 1 });
+    const fetch = makeFakeFetch([
+      { match: '/snapshot', response: { snapshot: { title: 'hello' }, seq: 1 } },
+    ]);
+
+    const list = new LiveList({
+      entity: 'ticket', id: '1', channel, fetchImpl: fetch,
+      snapshotUrl, eventsSinceUrl,
+      fields: { cursor: true },
+      pace: { profile: '15fps' },
+    });
+    await list.subscribe();
+
+    channel.emit({
+      type: 'event', entity: 'ticket', id: '1',
+      seq: 2, seqSpan: [2, 2],
+      event: {
+        type: 'ticket.cursor.set', scope: 'ticket:1', seq: 2,
+        data: { id: '1', client: 'alice', cursor: { x: 1, y: 2 } },
+      },
+    });
+
+    assert.equal(list.cursor, 2);
+    assert.deepEqual(list.state.cursor, { x: 1, y: 2 });
+    assert.equal(list.state.title, 'hello');
+    await list.close();
+  });
+
   // --- 3. Queued-before-ready (deferred ack) ---
   it('queued-before-ready: deferred ack, emit before resolve, queue applied after ready', async () => {
     const subs = new Map();

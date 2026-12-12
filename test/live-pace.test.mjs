@@ -1,6 +1,7 @@
-// Ephemeral pacing belongs to the package-private fanout. Durable delivery is
-// covered by live-delivery tests through the committed log and never uses this
-// test seam.
+// Ephemeral pace BEHAVIOUR (pass-through per-seq delivery, 15fps coalescing,
+// revoke-at-flush, span accounting) is pinned through the real core/WS path in
+// test/ephemeral-delivery-pin.test.mjs since issue #68 retired fanout.emit.
+// What remains here is subscribe-time pace VALIDATION over a real socket.
 
 import { text, ephemeral, grant, read, write, subscribe, scope, everyone } from '../build/index.mjs';
 import { test } from 'node:test';
@@ -10,7 +11,6 @@ import { connect as tcpConnect } from 'node:net';
 import { randomBytes } from 'node:crypto';
 
 import workbench, { entity, generateDDL } from '../build/internal.mjs';
-import { createLiveFanout } from '../build/live-fanout.mjs';
 
 const Canvas = entity('Canvas', {
   title: text(),
@@ -20,37 +20,6 @@ const Canvas = entity('Canvas', {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function makeConn(id, principalId = id) {
-  const messages = [];
-  return {
-    id,
-    closed: false,
-    principal: { type: 'user', id: principalId },
-    send(message) { messages.push(message); },
-    drain() { const out = [...messages]; messages.length = 0; return out; },
-  };
-}
-
-function makeCanvasRecord() {
-  const row = { id: 'c1', title: 'Drawing' };
-  return {
-    name: 'Canvas',
-    fields: { activeStroke: { kind: 'ephemeral' } },
-    grant: () => [scope().can(() => grant(read, write, subscribe))],
-    findById: () => row,
-  };
-}
-
-function stroke(seq, cells = {}) {
-  return {
-    type: 'Canvas.activeStroke.set',
-    seq,
-    data: { owner: 'alice', client: 'alice', cells },
-  };
-}
-
-// Raw WebSocket coverage is limited to protocol validation. Emission itself is
-// intentionally exercised through createLiveFanout above, not app.live.
 function openRawWS(port) {
   return new Promise((resolve, reject) => {
     const sock = tcpConnect(port, '127.0.0.1');
@@ -111,107 +80,6 @@ function bootCanvas() {
   app.listen(0, { principalOf: () => ({ type: 'user', id: 'alice' }) });
   return app;
 }
-
-test('ephemeral no-pace delivery is immediate and preserves each sequence span', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1', 'alice');
-  const entity = makeCanvasRecord();
-  fanout.addSubscription('Canvas', 'c1', conn, { activeStroke: true });
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, stroke(1, { points: [{ x: 0, y: 0 }] }));
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, stroke(2, { points: [{ x: 1, y: 1 }] }));
-  assert.deepEqual(conn.drain().map(({ seq, seqSpan }) => ({ seq, seqSpan })), [{ seq: 1, seqSpan: [1, 1] }, { seq: 2, seqSpan: [2, 2] }]);
-  fanout.close();
-});
-
-test('ephemeral 15fps delivery coalesces a burst into one span', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1', 'alice');
-  const entity = makeCanvasRecord();
-  fanout.addSubscription('Canvas', 'c1', conn, { activeStroke: true }, { window: 30, by: 'latest-wins' });
-  for (let seq = 1; seq <= 10; seq++) await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, stroke(seq));
-  await sleep(60);
-  assert.deepEqual(conn.drain().map(({ seq, seqSpan }) => ({ seq, seqSpan })), [{ seq: 10, seqSpan: [1, 10] }]);
-  fanout.close();
-});
-
-test('pass-through profile is the same immediate fanout path', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1', 'alice');
-  const entity = makeCanvasRecord();
-  fanout.addSubscription('Canvas', 'c1', conn, { activeStroke: true }, { window: 0, by: null });
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, stroke(1));
-  assert.deepEqual(conn.drain()[0].seqSpan, [1, 1]);
-  fanout.close();
-});
-
-test('removal bypasses an ephemeral pace buffer', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1', 'alice');
-  const entity = makeCanvasRecord();
-  fanout.addSubscription('Canvas', 'c1', conn, { activeStroke: true }, { window: 100, by: 'latest-wins' });
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, stroke(1));
-  await fanout.emit(entity, 'c1', undefined, { type: 'Canvas.removed', seq: 2 });
-  assert.deepEqual(conn.drain()[0].seqSpan, [2, 2]);
-  fanout.close();
-});
-
-test('events buffered before unsubscribe are not drained after removal', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1', 'alice');
-  const entity = makeCanvasRecord();
-  fanout.addSubscription('Canvas', 'c1', conn, { activeStroke: true }, { window: 100, by: 'latest-wins' });
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, stroke(1));
-  fanout.removeSubscription('Canvas', 'c1', conn);
-  assert.equal(fanout.hasSubscription(conn, 'Canvas', 'c1'), false, 'subscription removed');
-  await sleep(150);
-  assert.deepEqual(conn.drain(), [], 'buffered event is dropped with the subscription');
-  fanout.close();
-});
-
-test('removal discards only the removed subscriber\'s pace buffer, others still drain', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1', 'alice');
-  const other = makeConn('c2', 'bob');
-  const entity = makeCanvasRecord();
-  fanout.addSubscription('Canvas', 'c1', conn, { activeStroke: true }, { window: 30, by: 'latest-wins' });
-  fanout.addSubscription('Canvas', 'c1', other, { activeStroke: true }, { window: 30, by: 'latest-wins' });
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, stroke(1));
-  fanout.removeSubscription('Canvas', 'c1', conn);
-  await sleep(60);
-  assert.deepEqual(conn.drain(), []);
-  assert.equal(other.drain().length, 1, 'remaining subscriber still receives the drained cell');
-  fanout.close();
-});
-
-test('revocation at flush time drops buffered ephemeral events', async () => {
-  let allowed = true;
-  const fanout = createLiveFanout({ mayVerb: async () => allowed });
-  const conn = makeConn('c1', 'alice');
-  const entity = makeCanvasRecord();
-  fanout.addSubscription('Canvas', 'c1', conn, { activeStroke: true }, { window: 30, by: 'latest-wins' });
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, stroke(1));
-  allowed = false;
-  await sleep(60);
-  assert.deepEqual(conn.drain(), []);
-  fanout.close();
-});
-
-test('ephemeral pace buffers are isolated per entity scope and discarded on disconnect', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1', 'alice');
-  const entity = makeCanvasRecord();
-  fanout.addSubscription('Canvas', 'c1', conn, { activeStroke: true }, { window: 30, by: 'latest-wins' });
-  fanout.addSubscription('Canvas', 'c2', conn, { activeStroke: true }, { window: 30, by: 'latest-wins' });
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, stroke(1));
-  await fanout.emit(entity, 'c2', { id: 'c2', title: 'Drawing' }, stroke(1));
-  await sleep(60);
-  assert.deepEqual(conn.drain().map((event) => event.id).sort(), ['c1', 'c2']);
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, stroke(2));
-  fanout.removeAll(conn);
-  await sleep(60);
-  assert.deepEqual(conn.drain(), []);
-  fanout.close();
-});
 
 test('WebSocket subscription rejects invalid pace profiles and accepts valid fields', async () => {
   const app = bootCanvas();

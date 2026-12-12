@@ -1,17 +1,11 @@
 // P6e-1b (Slice B1): field-interest narrowing for ephemeral events.
 //
-// A subscriber declares which fields it wants via `fields: {...}` in the
-// subscribe message. Ephemeral field events (<Entity>.<field>.set) are delivered
-// ONLY to subscribers whose interest includes the field (fields[field] === true).
-// Pass-through events (created/updated/removed/collection) are delivered to ALL
-// subscribers (unchanged from P6e-1a firehose).
-//
-// The `pace` param is deferred (Slice B2) -- reject with error if present.
-// Coordinate narrowing is deferred (P6e-3) -- reject range/in/is shapes.
-//
-// Ephemeral delivery assertions use the package-private createLiveFanout seam
-// (see also live-pace.test.mjs, live-fanout.test.mjs). Subscription input
-// validation is exercised through raw WebSocket connections.
+// Interest/pace DELIVERY behaviour (interest gating, pass-through lifecycle
+// to all subscribers, removed to all) is pinned through the real core/WS
+// path in test/ephemeral-delivery-pin.test.mjs since #68 retired the fanout
+// emit loop. What remains here: subscribe-input validation (coordinate
+// narrowing, unknown fields, closures, pace profiles) over raw WebSocket,
+// the subs-cap count, and the registry disconnect purge.
 
 import { text, ephemeral, grant, read, write, subscribe, scope, everyone } from '../build/index.mjs';
 import { test } from 'node:test';
@@ -42,15 +36,6 @@ function makeConn(id, principalId = id) {
     principal: { type: 'user', id: principalId },
     send(message) { messages.push(message); },
     drain() { const out = [...messages]; messages.length = 0; return out; },
-  };
-}
-
-function makeCanvasRecord() {
-  return {
-    name: 'Canvas',
-    fields: { activeStroke: { kind: 'ephemeral' } },
-    grant: () => [scope().can(() => grant(read, write, subscribe))],
-    findById: () => ({ id: 'c1', title: 'Drawing' }),
   };
 }
 
@@ -160,58 +145,6 @@ function bootCanvas() {
   app.listen(0, { principalOf: (req) => ({ type: 'user', id: req.headers?.['x-test-user'] ?? 'test' }) });
   return { app };
 }
-
-// --- Invariant 1: subscribe without fields -> NO ephemeral .set events ---
-
-test('B1: subscribe without fields does NOT receive ephemeral .set events', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1', 'alice');
-  const entity = makeCanvasRecord();
-  fanout.addSubscription('Canvas', 'c1', conn);
-
-  // Pass-through event (Canvas.updated) -- MUST be delivered
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, {
-    type: 'Canvas.updated', seq: 1, data: { title: 'updated' },
-  });
-  const out1 = conn.drain();
-  assert.equal(out1.length, 1);
-  assert.equal(out1[0].event.type, 'Canvas.updated');
-
-  // Ephemeral .set event (Canvas.activeStroke.set) -- MUST NOT be delivered
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, {
-    type: 'Canvas.activeStroke.set', seq: 2,
-    data: { owner: 'c1', client: 'alice', cells: { points: [{ x: 1, y: 2 }] } },
-  });
-  assert.deepEqual(conn.drain(), []);
-  fanout.close();
-});
-
-// --- Invariant 2: subscribe WITH fields -> receives ephemeral .set events ---
-
-test('B1: subscribe WITH fields:{activeStroke:true} receives ephemeral .set events', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn = makeConn('c1', 'alice');
-  const entity = makeCanvasRecord();
-  fanout.addSubscription('Canvas', 'c1', conn, { activeStroke: true });
-
-  // Ephemeral .set event -- MUST be delivered (field is in interest)
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, {
-    type: 'Canvas.activeStroke.set', seq: 1,
-    data: { owner: 'c1', client: 'alice', cells: { points: [] } },
-  });
-  const out1 = conn.drain();
-  assert.equal(out1.length, 1);
-  assert.equal(out1[0].event.type, 'Canvas.activeStroke.set');
-
-  // Pass-through events also delivered
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, {
-    type: 'Canvas.created', seq: 2, data: { title: 'Drawing 1' },
-  });
-  const out2 = conn.drain();
-  assert.equal(out2.length, 1);
-  assert.equal(out2[0].event.type, 'Canvas.created');
-  fanout.close();
-});
 
 // --- Invariant 3: coordinate narrowing rejected ---
 
@@ -363,77 +296,16 @@ test('B2: subscribe with an INVALID pace is rejected (validatePaceSelection fail
   }
 });
 
-// --- Invariant 7: pass-through events delivered to ALL subscribers regardless of interest ---
-
-test('B1: pass-through events (created, updated, removed) delivered to all subscribers regardless of fields', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn1 = makeConn('c1', 'alice');
-  const conn2 = makeConn('c2', 'bob');
-  const entity = makeCanvasRecord();
-  fanout.addSubscription('Canvas', 'c1', conn1, { activeStroke: true });
-  fanout.addSubscription('Canvas', 'c1', conn2);
-
-  // Pass-through Canvas.updated -- BOTH must receive it
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, {
-    type: 'Canvas.updated', seq: 1, data: { title: 'v2' },
-  });
-  const out1a = conn1.drain();
-  const out1b = conn2.drain();
-  assert.equal(out1a.length, 1);
-  assert.equal(out1b.length, 1);
-  assert.equal(out1a[0].event.type, 'Canvas.updated');
-  assert.equal(out1b[0].event.type, 'Canvas.updated');
-
-  // Ephemeral .set -- conn1 must receive it, conn2 must NOT
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, {
-    type: 'Canvas.activeStroke.set', seq: 2,
-    data: { owner: 'c1', client: 'alice', cells: { points: [] } },
-  });
-  const out2a = conn1.drain();
-  const out2b = conn2.drain();
-  assert.equal(out2a.length, 1);
-  assert.equal(out2a[0].event.type, 'Canvas.activeStroke.set');
-  assert.deepEqual(out2b, []);
-  fanout.close();
-});
-
-// --- Invariant 8: removed events are pass-through (no field filter) ---
-
-test('B1: removed event delivered to ALL subscribers (no field filter on remove)', async () => {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const conn1 = makeConn('c1', 'alice');
-  const conn2 = makeConn('c2', 'bob');
-  const entity = makeCanvasRecord();
-  fanout.addSubscription('Canvas', 'c1', conn1, { activeStroke: true });
-  fanout.addSubscription('Canvas', 'c1', conn2);
-
-  await fanout.emit(entity, 'c1', undefined, {
-    type: 'Canvas.removed', seq: 1,
-  });
-  const out1 = conn1.drain();
-  const out2 = conn2.drain();
-  assert.equal(out1.length, 1);
-  assert.equal(out2.length, 1);
-  assert.equal(out1[0].event.type, 'Canvas.removed');
-  assert.equal(out2[0].event.type, 'Canvas.removed');
-  fanout.close();
-});
-
 // --- Invariant 9: disconnect removes SubSpec entries (no leak) ---
 
 test('B1: disconnect purges SubSpec entries from registry', async () => {
   const fanout = createLiveFanout({ mayVerb: async () => true });
   const conn = makeConn('c1', 'alice');
-  const entity = makeCanvasRecord();
   fanout.addSubscription('Canvas', 'c1', conn, { activeStroke: true });
-
+  assert.equal(fanout.hasSubscription(conn, 'Canvas', 'c1'), true);
   conn.closed = true;
   fanout.removeAll(conn);
-
-  await fanout.emit(entity, 'c1', { id: 'c1', title: 'Drawing' }, {
-    type: 'Canvas.activeStroke.set', seq: 1,
-    data: { owner: 'c1', client: 'alice', cells: {} },
-  });
+  assert.equal(fanout.hasSubscription(conn, 'Canvas', 'c1'), false);
   fanout.close();
 });
 

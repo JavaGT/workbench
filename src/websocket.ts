@@ -16,6 +16,15 @@ export const DEFAULT_WS_MAX_PAYLOAD = 4 * 1024 * 1024; // 4 MiB
 export const DEFAULT_WS_DEFLATE_THRESHOLD = 1024; // 1 KiB
 export const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 30_000;
 
+// Decode one ws text frame payload (string | Buffer | fragment array) to
+// utf8 — the transport skin's single raw-frame decoder.
+export function rawDataToUtf8(data: RawData): string {
+  if (typeof data === 'string') return data;
+  if (Buffer.isBuffer(data)) return data.toString('utf-8');
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf-8');
+  return Buffer.from(data).toString('utf-8');
+}
+
 export type ServerWebSocket = WsWebSocket;
 export type { PerMessageDeflateOptions, RawData };
 export { WebSocketServer };

@@ -77,7 +77,8 @@ import { engageAuthViaPlugin, frameworkEntities } from './auth-seam.ts';
 import { resolveConfig } from './config.ts';
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
-import { makeMountable, router } from './router.ts';
+import { makeMountable } from './router.ts';
+import { router } from './router-factory.ts';
 export { router };
 import './auth/auth-plugin.ts';
 

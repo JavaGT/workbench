@@ -166,6 +166,10 @@
 
 
 
+/** What a recipient projection does with an annotation whose ranges are all fully inside a redaction. `'hideFields'` (the fail-safe default) retains the zero-width marker range and the annotation record with empty fields; `'marker'` retains fields too (legacy behaviour — fields can quote hidden text); `'hide'` drops the range and record entirely. */
+
+
+
 
 
 
@@ -300,6 +304,7 @@
 
 
 // The common view validation reads from either annotation descriptor member.
+
 
 
 

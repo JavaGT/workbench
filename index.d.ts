@@ -543,6 +543,8 @@ export interface TextFieldFactory {
 }
 
 export const text: TextFieldFactory;
+/** What a recipient projection does with an annotation fully inside a redaction: `'hideFields'` (fail-safe default) keeps the zero-width marker range and record with empty fields; `'marker'` also retains fields (legacy — fields can quote hidden text); `'hide'` drops range and record. */
+export type AnnotatedTextShowThrough = 'marker' | 'hideFields' | 'hide';
 export interface AnnotatedTextAnnotationDescriptor<
   Name extends string = string,
   Actions extends Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>> = Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>,
@@ -554,6 +556,7 @@ export interface AnnotatedTextAnnotationDescriptor<
   readonly fields: Readonly<Record<string, FieldDescriptor<unknown, FieldMode>>>;
   readonly actions: Actions;
   readonly empty: 'delete' | 'orphan';
+  readonly showThrough: AnnotatedTextShowThrough;
 }
 export interface AnnotatedTextProtectingAnnotationDescriptor<
   Name extends string = string,
@@ -642,6 +645,8 @@ export function annotation<
   actions?: Actions;
   empty?: 'delete' | 'orphan';
   editOverlap?: 'remove' | { readonly fields: Readonly<Record<string, unknown>> };
+  /** Fully-hidden show-through disclosure; defaults to the fail-safe `'hideFields'`. */
+  showThrough?: AnnotatedTextShowThrough;
 }): AnnotatedTextAnnotationDescriptor<Name, Actions>;
 export function protectingAnnotation<
   Name extends string,

@@ -330,7 +330,7 @@ function normalizeEditOverlap(owner        , editOverlap         )              
   throw new Error(`annotation '${owner}' editOverlap must be 'remove' or { fields }`);
 }
 
-export function annotation(name        , { appliesTo = 'text-range', cardinality = 'many', fields = {}, actions = {}, empty = 'delete', editOverlap = null }                                                                                                                                                                                                                                                                                                                          = {})                                    {
+export function annotation(name        , { appliesTo = 'text-range', cardinality = 'many', fields = {}, actions = {}, empty = 'delete', editOverlap = null, showThrough = 'hideFields' }                                                                                                                                                                                                                                                                                                                                                                  = {})                                    {
   if (typeof name !== 'string' || !IDENTIFIER.test(name)) {
     throw new Error(`annotation name '${name}' is not a valid identifier`);
   }
@@ -346,6 +346,9 @@ export function annotation(name        , { appliesTo = 'text-range', cardinality
   if (empty !== 'delete' && empty !== 'orphan') {
     throw new Error(`annotation '${name}' empty policy must be 'delete' or 'orphan'`);
   }
+  if (showThrough !== 'marker' && showThrough !== 'hideFields' && showThrough !== 'hide') {
+    throw new Error(`annotation '${name}' showThrough must be 'marker', 'hideFields', or 'hide'`);
+  }
   // Edited-word behavior (Decision 0025 policy 4): what a text edit that
   // overlaps this family's ranges does to the overlapped annotations.
   // 'remove' deletes them; { fields } merges the patch into their stored
@@ -359,7 +362,7 @@ export function annotation(name        , { appliesTo = 'text-range', cardinality
   return Object.freeze({
     kind: 'annotation'         , annotationName: name, appliesTo, cardinality,
     fields: Object.freeze(frozenFields), actions: frozenActions, empty,
-    editOverlap: editOverlapBehavior,
+    editOverlap: editOverlapBehavior, showThrough,
   });
 }
 
@@ -530,6 +533,9 @@ export function validateAnnotatedTextDeclaration(entity        , field        , 
     if (ann.empty !== 'delete' && ann.empty !== 'orphan') {
       fail(entity, field, `annotations.${name}.empty`, "must be 'delete' or 'orphan'");
     }
+    if (ann.kind === 'annotation' && ann.showThrough !== undefined && ann.showThrough !== 'marker' && ann.showThrough !== 'hideFields' && ann.showThrough !== 'hide') {
+      fail(entity, field, `annotations.${name}.showThrough`, "must be 'marker', 'hideFields', or 'hide'");
+    }
     const entry                                = ann;
     const appliesTo = entry.appliesTo === undefined ? 'text-range' : entry.appliesTo;
     if (appliesTo !== 'text-range') {
@@ -640,7 +646,7 @@ export function validateAnnotatedTextDeclaration(entity        , field        , 
   }
 
   // Validate no unknown keys on annotation annotations
-  const ALLOWED_ANN_KEYS = new Set(['kind', 'annotationName', 'appliesTo', 'cardinality', 'fields', 'actions', 'empty', 'editOverlap', 'protects', 'placeholder', 'access']);
+  const ALLOWED_ANN_KEYS = new Set(['kind', 'annotationName', 'appliesTo', 'cardinality', 'fields', 'actions', 'empty', 'editOverlap', 'protects', 'placeholder', 'access', 'showThrough']);
   for (const ann of descriptor.annotations) {
     for (const key of Object.keys(ann)) {
       if (!ALLOWED_ANN_KEYS.has(key)) {

@@ -166,6 +166,9 @@ export type AnnotatedTextDeclaredActionDescriptor =
   | AnnotatedTextAnnotationEntityActionDescriptor
   | AnnotatedTextAnnotationEntityRemoveActionDescriptor;
 
+/** What a recipient projection does with an annotation whose ranges are all fully inside a redaction. `'hideFields'` (the fail-safe default) retains the zero-width marker range and the annotation record with empty fields; `'marker'` retains fields too (legacy behaviour — fields can quote hidden text); `'hide'` drops the range and record entirely. */
+export type AnnotatedTextShowThrough = 'marker' | 'hideFields' | 'hide';
+
 export interface AnnotatedTextAnnotationDescriptor {
   readonly kind: 'annotation';
   readonly annotationName: string;
@@ -175,6 +178,7 @@ export interface AnnotatedTextAnnotationDescriptor {
   readonly actions: Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>;
   readonly empty: 'delete' | 'orphan';
   readonly editOverlap: AnnotatedTextEditOverlapBehavior;
+  readonly showThrough: AnnotatedTextShowThrough;
 }
 
 export type AnnotatedTextProtectingAccess = (context: {
@@ -312,4 +316,5 @@ export type AnnotatedTextDeclarationEntry = {
   readonly placeholder?: string;
   readonly access?: unknown;
   readonly editOverlap?: AnnotatedTextEditOverlapBehavior;
+  readonly showThrough?: AnnotatedTextShowThrough;
 };

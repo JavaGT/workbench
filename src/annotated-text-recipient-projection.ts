@@ -399,6 +399,7 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
 
   const recipientRanges: Array<{ annotationId: string; start: any; end: any } | [string, number, number, number, number]> = [];
   const retainedAnnotationIds = new Set<string>();
+  const visiblyRetainedAnnotationIds = new Set<string>();
   const offsetsUnchanged = authoring.length === 0;
   const fullyAnchored = authoring.length === 0 && rangeFormat === 'anchored' && anchoredRangeCount === rangeCount;
   const points: object[] = [];
@@ -412,6 +413,7 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
     const end = visibleOffsetFor(range.end);
     if (end > start) {
       retainedAnnotationIds.add(annotationId);
+      visiblyRetainedAnnotationIds.add(annotationId);
       if (fullyAnchored) {
         const anchoredStart = range.anchoredStart as { point: object; basisFrontier: object };
         const anchoredEnd = range.anchoredEnd as { point: object; basisFrontier: object };
@@ -431,7 +433,11 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
     }
     // Show-through: an annotation fully inside the redacted union still shows
     // at the zero-width marker, unless it is a denied protector's target.
-    if (start === end && redactions.some((redaction) => redaction.start === start) && !deniedProtectedTargets.has(annotationId)) {
+    // The family's showThrough declaration controls field disclosure: the
+    // fail-safe default 'hideFields' strips fields (they can quote hidden
+    // text); 'marker' retains them (legacy); 'hide' drops range and record.
+    const showThrough = (meta.annotationFields[annotations.get(annotationId)!.family]?.descriptor as { showThrough?: string } | undefined)?.showThrough ?? 'hideFields';
+    if (showThrough !== 'hide' && start === end && redactions.some((redaction) => redaction.start === start) && !deniedProtectedTargets.has(annotationId)) {
       retainedAnnotationIds.add(annotationId);
       recipientRanges.push({ annotationId, start, end });
     }
@@ -444,7 +450,13 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
   }
   const recipientAnnotations: AnnotatedTextRecipientAnnotation[] = [];
   for (const annotation of annotations.values()) {
-    if (retainedAnnotationIds.has(annotation.id)) recipientAnnotations.push(freeze(annotation));
+    if (!retainedAnnotationIds.has(annotation.id)) continue;
+    const showThrough = (meta.annotationFields[annotation.family]?.descriptor as { showThrough?: string } | undefined)?.showThrough ?? 'hideFields';
+    if (!visiblyRetainedAnnotationIds.has(annotation.id) && showThrough === 'hideFields') {
+      recipientAnnotations.push(freeze({ ...annotation, fields: {} }));
+    } else {
+      recipientAnnotations.push(freeze(annotation));
+    }
   }
 
   // Fail closed under any redaction, like orphans: a measurement payload is

@@ -649,6 +649,13 @@ test('annotation empty policy is closed and compiled into its static handle', ()
   assert.equal(getAnnotatedTextCompiledMetadata(descriptor).annotationHandles.comment.empty, 'orphan');
 });
 
+test('annotation showThrough is closed with a fail-safe hideFields default (A-F5)', () => {
+  assert.throws(() => annotation('bad', { showThrough: 'everything' }), /showThrough must be/);
+  assert.equal(annotation('plain').showThrough, 'hideFields');
+  assert.equal(annotation('legacy', { showThrough: 'marker' }).showThrough, 'marker');
+  assert.equal(annotation('gone', { showThrough: 'hide' }).showThrough, 'hide');
+});
+
 test('protectingAnnotation() returns a frozen descriptor with protects', () => {
   const a = protectingAnnotation('full', { fields: {}, protects: 'base' });
   assert.equal(a.kind, 'protectingAnnotation');

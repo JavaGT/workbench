@@ -35,6 +35,7 @@ export {
 export type {
   AnnotatedTextOptions,
   AnnotatedTextAnnotationDescriptor,
+  AnnotatedTextShowThrough,
   AnnotatedTextProtectingAnnotationDescriptor,
   AnnotatedTextMeasurementDescriptor,
   AnnotatedTextActionDescriptor,

@@ -391,8 +391,65 @@ test('annotation fully inside a redaction shows through at the redaction marker'
     { annotationId: 'inner', start: 7, end: 7 },
   ]);
   assert.deepEqual(projected.annotations.map((a) => a.id), ['code', 'inner']);
-  assert.deepEqual(projected.annotations.find((a) => a.id === 'inner').fields, { note: 'inside' });
+  // Deliberate A-F5 change: the fail-safe default 'hideFields' strips fields
+  // of annotations retained only at the marker (fields can quote hidden text).
+  assert.deepEqual(projected.annotations.find((a) => a.id === 'inner').fields, {});
   assert.equal(JSON.stringify(projected).includes('SECRET'), false);
+});
+
+function descriptorWithShowThrough(showThrough) {
+  const body = annotatedText({
+    project: 'project', owner: 'owner',
+    annotations: [annotation('coding', { showThrough }), protectingAnnotation('confidential', { protects: 'coding', placeholder: '[Private]', access: () => grant(read) })],
+    measurements: [measurement('words', { extension: `${suffix}Measurement` })],
+    capabilities: { 'body.read': Object.freeze({}), 'body.edit': Object.freeze({}) },
+  });
+  entity('RecipientProjectionDoc', { project: ref('Project'), owner: ref('User'), body });
+  return body;
+}
+
+function showThroughCanonical() {
+  const text = 'before SECRET after';
+  return {
+    kind: 'workbench.annotatedText.canonical', version: 1, text,
+    annotations: [
+      { id: 'code', family: 'coding', fields: {} },
+      { id: 'inner', family: 'coding', fields: { note: 'inside' } },
+      { id: 'protect', family: 'confidential', fields: {}, protectedTargetIds: ['code'] },
+    ],
+    ranges: [
+      { annotationId: 'code', start: 0, end: text.length },
+      { annotationId: 'inner', start: 7, end: 13 },
+      { annotationId: 'protect', start: 7, end: 13 },
+    ],
+    measurements: [], capabilityHints: [], orphans: [],
+  };
+}
+
+test("showThrough 'marker' retains fully-hidden annotation fields (legacy opt-in)", () => {
+  const projected = projectAnnotatedTextForRecipient(showThroughCanonical(), descriptorWithShowThrough('marker'), {
+    version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [],
+  });
+  assert.deepEqual(projected.annotations.find((a) => a.id === 'inner').fields, { note: 'inside' });
+  assert.deepEqual(projected.ranges.at(-1), { annotationId: 'inner', start: 7, end: 7 });
+});
+
+test("showThrough 'hide' drops fully-hidden annotations entirely", () => {
+  const projected = projectAnnotatedTextForRecipient(showThroughCanonical(), descriptorWithShowThrough('hide'), {
+    version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [],
+  });
+  assert.deepEqual(projected.annotations.map((a) => a.id), ['code']);
+  assert.equal(projected.ranges.some((r) => r.annotationId === 'inner'), false);
+});
+
+test('partially visible annotations keep their fields under the hideFields default', () => {
+  const c = showThroughCanonical();
+  c.annotations.find((a) => a.id === 'inner').fields = { note: 'span' };
+  c.ranges.find((r) => r.annotationId === 'inner').start = 0;
+  const projected = projectAnnotatedTextForRecipient(c, descriptorWithShowThrough('hideFields'), {
+    version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [],
+  });
+  assert.deepEqual(projected.annotations.find((a) => a.id === 'inner').fields, { note: 'span' });
 });
 
 test('orphan projection passes safe fields and excludes savedRange', () => {

@@ -212,6 +212,14 @@ export interface FieldKindDdlContext {
   readonly fields: Readonly<Record<string, FieldDescriptor>>;
 }
 
+export interface FieldKindOwningScopeContext {
+  readonly entity: FieldKindEntity;
+  readonly fieldName: string;
+  readonly descriptor: FieldDescriptor;
+  readonly fields: Readonly<Record<string, FieldDescriptor>>;
+  readonly row: FieldKindRow;
+}
+
 export interface FieldKindSnapshotEntity extends FieldKindEntity {
   deserializeRow(row: FieldKindRow): FieldKindRow;
 }
@@ -249,6 +257,8 @@ export interface FieldKindContribution {
   suppressesDelta?(context: FieldKindDeltaContext): boolean;
   /** DDL statements for one field of this kind, or null when the kind owns none. */
   ddlForField?(context: FieldKindDdlContext): readonly string[] | null;
+  /** Owning scope key for a row of this kind, or null when the kind owns none. Resolver errors propagate (fail closed). */
+  resolveOwningScope?(context: FieldKindOwningScopeContext): string | null;
   /** Delivery reason a generic layer emits when this kind needs a fresh snapshot. */
   readonly snapshotControlReason?: string;
 }
@@ -293,6 +303,31 @@ export function registerFieldKindContribution(contribution: FieldKindContributio
 
 export function fieldKindContribution(kind: unknown): FieldKindContribution | undefined {
   return typeof kind === 'string' ? fieldKindRegistry().get(kind) : undefined;
+}
+
+/**
+ * Owning scope for a row via whichever contributed kind owns one: the named
+ * field when given, else the first field whose kind contributes
+ * `resolveOwningScope`. Null when no engaged kind contributes one.
+ */
+export function owningScopeForContributedField(
+  entity: { readonly name: string; readonly fields?: Readonly<Record<string, { readonly kind?: unknown } | undefined>> },
+  row: FieldKindRow,
+  fieldName?: string,
+): string | null {
+  const fields = (entity.fields ?? {}) as Readonly<Record<string, FieldDescriptor>>;
+  const normalized: FieldKindEntity = { name: entity.name, fields };
+  const entries: readonly (readonly [string, FieldDescriptor | undefined])[] = fieldName !== undefined
+    ? [[fieldName, fields[fieldName]]]
+    : Object.entries(fields);
+  for (const [name, descriptor] of entries) {
+    if (!descriptor) continue;
+    const contribution = fieldKindContribution(descriptor.kind);
+    if (contribution?.resolveOwningScope) {
+      return contribution.resolveOwningScope({ entity: normalized, fieldName: name, descriptor, fields, row });
+    }
+  }
+  return null;
 }
 
 /** The delivery reason declared by the kind owning any field of `fields`, if any. */

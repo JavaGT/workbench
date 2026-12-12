@@ -20,7 +20,7 @@ import { EMPTY_BLOB_CENSUS, type BlobCensus } from './blob-census.ts';
 import { blobRetentionDefaults, retentionMs, validateBlobRetentionPolicies, type BlobRetentionPolicies } from './blob-retention.ts';
 import type { BlobReapOptions } from './blob-store.ts';
 import { installBatchHttpDispatcher, installHistoryHttpDispatcher } from './application-action-http.ts';
-import { resolveAnnotatedTextOwningScope } from './annotated-text-field.ts';
+import { owningScopeForContributedField } from './strategy/index.ts';
 import { rawRow } from './entity/query.ts';
 import type { FieldDescriptor, LiveEntityRecord } from './live-fanout.ts';
 
@@ -207,7 +207,6 @@ function bindAnnotatedTextScope(app: RuntimeApp, args: Record<string, unknown> |
   if (!annotatedFields?.length || !entity) return args;
   const operationType = annotatedFields.find(([name]) => type === `${entity.name}.${name}.operation`)
     ?? annotatedFields[0];
-  const descriptor = operationType[1];
   if (type !== `${entity.name}.create` && type !== `${entity.name}.update` && type !== `${entity.name}.remove`
     && type !== `${entity.name}.annotatedText.retire` && type !== `${entity.name}.${operationType[0]}.operation`) return args;
   const id = (args.payload as Record<string, unknown>).id;
@@ -216,7 +215,8 @@ function bindAnnotatedTextScope(app: RuntimeApp, args: Record<string, unknown> |
     ? args.payload
     : rawRow(app.db, entity.name, id);
   if (!row) return args;
-  return { ...args, scope: resolveAnnotatedTextOwningScope(descriptor, entity.fields as Record<string, any>, row as Record<string, any>).key };
+  const scope = owningScopeForContributedField(entity, row as Record<string, unknown>, operationType[0]);
+  return scope === null ? args : { ...args, scope };
 }
 
 function engageMaintenance(app: RuntimeApp, log: FrameworkLog): void {

@@ -20,7 +20,7 @@ import type { AnchorPatchPlan, PatchPlanRelation } from './composite-patch-plan.
 import type { SNAPSHOT_PATCH_CAPABILITY } from './composite-patch-delivery.ts';
 import { createCompositePatchDelivery, parseRequestedCapabilities } from './composite-patch-delivery.ts';
 import { hasAnnotatedTextFields, projectEntitySnapshot } from './entity-snapshot-projection.ts';
-import { resolveAnnotatedTextOwningScope } from './annotated-text-field.ts';
+import { owningScopeForContributedField } from './strategy/index.ts';
 import { rawRow } from './entity/query.ts';
 import { projectRowForRecipient } from './entity/projection.ts';
 import { mayReadField, readableFieldNames } from './field-admission.ts';
@@ -437,7 +437,9 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
       if (!entity || descriptor?.kind !== 'annotatedText' || typeof documentId !== 'string' || !documentId) return null;
       const row = rawRow(db, entity.name, documentId);
       if (!row) return null;
-      return Object.freeze({ scope: resolveAnnotatedTextOwningScope(descriptor, entity.fields as Record<string, any>, row as Record<string, any>).key, entity, row, fieldName, descriptor, documentId });
+      const scope = owningScopeForContributedField(entity, row as Record<string, any>, fieldName);
+      if (scope === null) return null;
+      return Object.freeze({ scope, entity, row, fieldName, descriptor, documentId });
     },
     async authorizeAnnotatedTextDocument(document: AnnotatedTextDocument, principal: Principal): Promise<Record<string, unknown> | null> {
       return authorizedAnnotatedTextRow(document, principal);

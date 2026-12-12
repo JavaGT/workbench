@@ -890,6 +890,10 @@ const annotatedTextContribution = {
   blocksConditionalCreateHistory: true,
   snapshotControlReason: 'annotated-text-snapshot-required',
 
+  resolveOwningScope({ descriptor, fields, row }) {
+    return resolveAnnotatedTextOwningScope(descriptor, fields, row).key;
+  },
+
   ddlForField({ entity, fieldName, descriptor, fields }) {
     return [
       ...annotatedTextDDL(entity, fieldName, descriptor as never, fields as never),

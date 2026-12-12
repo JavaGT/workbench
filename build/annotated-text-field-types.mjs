@@ -57,6 +57,27 @@
 
 
 
+/** One redacted interval as a measurement recipient hook may see it: the
+ * recipient-visible marker position and placeholder only. Canonical offsets
+ * are deliberately absent, so a hook cannot derive hidden lengths. */
+
+
+
+
+
+/** Input to an optional measurement `projectForRecipient` hook. `text` is
+ * the recipient-visible projected text; `payload` is the canonical payload.
+ * The hook must return only recipient-safe (aggregate) data derived from
+ * those visible inputs, or `undefined` to withhold the measurement. */
+
+
+
+
+
+
+
+
+
 
 
 
@@ -67,6 +88,7 @@
 
 /** The structural-extension surface measurement runtimes invoke — the shape
  * `annotated-text-action` already consumes this resolver's result as. */
+
 
 
 

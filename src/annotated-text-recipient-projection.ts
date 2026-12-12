@@ -6,7 +6,7 @@
 // partial disclosure). Ranges are mapped from canonical offsets to
 // recipient-visible offsets (hidden intervals removed).
 
-import { getAnnotatedTextCompiledMetadata } from './annotated-text-field.ts';
+import { getAnnotatedTextCompiledMetadata, resolveDeclarationMeasurementExtension } from './annotated-text-field.ts';
 import {
   canonicalToWireIntervals,
   coversWholeDocument,
@@ -447,6 +447,33 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
     if (retainedAnnotationIds.has(annotation.id)) recipientAnnotations.push(freeze(annotation));
   }
 
+  // Fail closed under any redaction, like orphans: a measurement payload is
+  // arbitrary extension JSON validated against the whole canonical document,
+  // so it can embed hidden text or lengths. Without an explicit recipient
+  // hook the measurement is withheld; a hook must return recipient-safe
+  // aggregate data (or undefined to withhold). Fully-visible recipients are
+  // unchanged and never invoke the hook.
+  const recipientMeasurements: AnnotatedTextRecipientMeasurement[] = [];
+  for (const measurement of measurements) {
+    if (!redactions.length) { recipientMeasurements.push(measurement); continue; }
+    const extension = resolveDeclarationMeasurementExtension(meta.measurementConfigs[measurement.family]);
+    const hook = extension?.projectForRecipient;
+    if (typeof hook !== 'function') continue;
+    let projected: unknown;
+    try {
+      projected = hook(Object.freeze({
+        version: 1 as const,
+        formatVersion: measurement.formatVersion,
+        payload: measurement.payload,
+        text,
+        redactions: Object.freeze(redactions.map((redaction) => Object.freeze({ visibleStart: redaction.start, placeholder: redaction.placeholder }))),
+      }));
+    } catch { fail(`measurement '${measurement.id}' recipient projection failed`); }
+    if (projected === undefined) continue;
+    try { JSON.stringify(projected); } catch { fail(`measurement '${measurement.id}' recipient projection is not JSON data`); }
+    recipientMeasurements.push({ ...measurement, payload: projected });
+  }
+
   const result = {
     kind: 'workbench.annotatedText.recipient', version: fullyAnchored ? 3 : 1,
     text,
@@ -456,7 +483,7 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
     } : {}),
     ranges: freezeArray(recipientRanges.map((range) => freeze(range))),
     annotations: freezeArray(recipientAnnotations),
-    measurements: freezeArray(measurements.map((measurement) => freeze(measurement))),
+    measurements: freezeArray(recipientMeasurements.map((measurement) => freeze(measurement))),
     capabilityHints: freezeArray([...capabilityHints].filter((hint) => (!redactions.length) || hint !== 'body.read')),
     orphans: freezeArray(disclosableOrphans
       .filter((orphan) => !Object.hasOwn(meta.protectingFamilies, orphan.family))

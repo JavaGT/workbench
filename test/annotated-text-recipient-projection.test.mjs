@@ -8,12 +8,20 @@ import { createAnnotatedTextRecipientSource, projectAnnotatedTextRecipient } fro
 const suffix = 'recipientProjection';
 registerAnnotatedTextContract(`${suffix}Measurement`, Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension(`${suffix}Measurement`, Object.freeze({ version: 1, validate: function validate() {}, edit: function edit() {}, partition: function partition() {}, combine: function combine() {} }));
+registerAnnotatedTextContract(`${suffix}SafeMeasurement`, Object.freeze({ kind: 'measurement' }));
+registerAnnotatedTextStructuralExtension(`${suffix}SafeMeasurement`, Object.freeze({
+  version: 1, validate: function validate() {}, edit: function edit() {}, partition: function partition() {}, combine: function combine() {},
+  projectForRecipient: function projectForRecipient(input) {
+    if (input.payload?.dropForRecipient === true) return undefined;
+    return { visibleChars: input.text.length, visibleWords: input.text.split(/\s+/).filter(Boolean).length, redactions: input.redactions.length };
+  },
+}));
 
 function descriptor() {
   const body = annotatedText({
     project: 'project', owner: 'owner',
     annotations: [annotation('coding'), protectingAnnotation('confidential', { protects: 'coding', placeholder: '[Private]', access: () => grant(read) })],
-    measurements: [measurement('words', { extension: `${suffix}Measurement` })],
+    measurements: [measurement('words', { extension: `${suffix}Measurement` }), measurement('safeWords', { extension: `${suffix}SafeMeasurement` })],
     capabilities: { 'body.read': Object.freeze({}), 'body.edit': Object.freeze({}) },
   });
   entity('RecipientProjectionDoc', {
@@ -117,10 +125,9 @@ test('denied protector redacts its range without hidden details', () => {
   assert.deepEqual(projected.redactions, [{ start: 0, end: 0, placeholder: '[Private]' }]);
   assert.deepEqual(projected.ranges, [{ annotationId: 'code', start: 0, end: 7 }]);
   assert.deepEqual(projected.annotations, [{ id: 'code', family: 'coding', fields: {} }]);
-  assert.deepEqual(projected.measurements, [
-    { id: 'm-hidden', family: 'words', formatVersion: 1, payload: { token: 'meta-hidden' } },
-    { id: 'm-visible', family: 'words', formatVersion: 1, payload: { token: 'visible' } },
-  ]);
+  // Deliberate F1 change: under partial redaction, measurements without a
+  // recipient hook are withheld fail-closed (payloads can embed hidden text).
+  assert.deepEqual(projected.measurements, []);
   assert.deepEqual(projected.capabilityHints, ['body.edit']);
   assert.equal(JSON.stringify(projected).includes('secret'), false);
   assert.equal(JSON.stringify(projected).includes('protect'), false);
@@ -194,15 +201,41 @@ test('a protector whose range does not intersect its target is not active', () =
   assert.deepEqual(projected.ranges, [{ annotationId: 'code', start: 0, end: 2 }]);
 });
 
-test('document-scoped measurements are retained on partial redaction', () => {
+test('document-scoped measurements are withheld on partial redaction without a recipient hook', () => {
   const hidden = 'SECRET';
   const c = inlineCanonical({ hidden, protectors: [{ id: 'protect', start: 7, end: 13 }] });
-  c.measurements = [{ id: 'm-a', family: 'words', formatVersion: 1, payload: { token: 'count' } }];
+  c.measurements = [
+    { id: 'm-a', family: 'words', formatVersion: 1, payload: { token: 'SECRET', hiddenLength: 6, quote: 'before SECRET after' } },
+    { id: 'm-b', family: 'safeWords', formatVersion: 1, payload: { token: 'SECRET', hiddenLength: 6 } },
+  ];
   const projected = projectAnnotatedTextForRecipient(c, descriptor(), {
     version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [],
   });
-  assert.deepEqual(projected.measurements, [{ id: 'm-a', family: 'words', formatVersion: 1, payload: { token: 'count' } }]);
-  assert.equal(JSON.stringify(projected).includes(hidden), false);
+  // No-hook measurement withheld; hook measurement is the visible-text
+  // aggregate only — no hidden text, no hidden length, no payload fields.
+  assert.deepEqual(projected.measurements, [
+    { id: 'm-b', family: 'safeWords', formatVersion: 1, payload: { visibleChars: 13, visibleWords: 2, redactions: 1 } },
+  ]);
+  const serialized = JSON.stringify(projected);
+  assert.equal(serialized.includes(hidden), false);
+  assert.equal(serialized.includes('hiddenLength'), false);
+});
+
+test('measurement recipient hook may withhold, and fully-visible recipients receive payloads unchanged', () => {
+  const c = inlineCanonical({ hidden: 'SECRET', protectors: [{ id: 'protect', start: 7, end: 13 }] });
+  c.measurements = [
+    { id: 'm-plain', family: 'words', formatVersion: 1, payload: { token: 'SECRET', hiddenLength: 6 } },
+    { id: 'm-safe', family: 'safeWords', formatVersion: 1, payload: { token: 'SECRET' } },
+    { id: 'm-drop', family: 'safeWords', formatVersion: 1, payload: { dropForRecipient: true } },
+  ];
+  const denied = projectAnnotatedTextForRecipient(c, descriptor(), {
+    version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [],
+  });
+  assert.deepEqual(denied.measurements.map((m) => m.id), ['m-safe']);
+  const allowed = projectAnnotatedTextForRecipient(c, descriptor(), {
+    version: 1, protectors: [{ protectorId: 'protect', outcome: 'allow' }], capabilityHints: [],
+  });
+  assert.deepEqual(allowed.measurements, c.measurements);
 });
 
 test('overlapping denied ranges merge to one marker and nesting uses every denied span', () => {

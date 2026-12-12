@@ -106,8 +106,9 @@ export function registerAnnotatedTextContract(contractName: string, contract: An
 // {version: 1, validate, edit, partition, combine}. Every callback is a
 // named, synchronous function. T4 atomic split/merge orchestration will
 // call these with frozen inputs and expect closed results.
-const STRUCTURAL_SPEC_KEYS = ['version', 'validate', 'edit', 'partition', 'combine'];
+const STRUCTURAL_SPEC_KEYS = ['version', 'validate', 'edit', 'partition', 'combine', 'projectForRecipient'];
 const STRUCTURAL_REQUIRED_FNS = ['validate', 'edit', 'partition', 'combine'];
+const STRUCTURAL_OPTIONAL_FNS = ['projectForRecipient'];
 const structuralExtensions = new Map<string, AnnotatedTextStructuralExtensionSpec>();
 
 export function registerAnnotatedTextStructuralExtension(extensionName: string, spec: AnnotatedTextStructuralExtensionSpec) {
@@ -125,12 +126,13 @@ export function registerAnnotatedTextStructuralExtension(extensionName: string, 
     throw new Error(`annotatedText structural extension '${extensionName}' requires a plain spec object`);
   }
   const keys = Reflect.ownKeys(spec);
-  if (keys.length !== STRUCTURAL_SPEC_KEYS.length ||
-      keys.some((key) => typeof key !== 'string' || !STRUCTURAL_SPEC_KEYS.includes(key))) {
-    throw new Error(`annotatedText structural extension '${extensionName}' must have exactly version, validate, edit, partition, and combine own properties`);
+  if (keys.length < STRUCTURAL_REQUIRED_FNS.length + 1 || keys.length > STRUCTURAL_SPEC_KEYS.length ||
+      keys.some((key) => typeof key !== 'string' || !STRUCTURAL_SPEC_KEYS.includes(key)) ||
+      !Object.hasOwn(spec, 'version') || STRUCTURAL_REQUIRED_FNS.some((key) => !Object.hasOwn(spec, key))) {
+    throw new Error(`annotatedText structural extension '${extensionName}' must have exactly version, validate, edit, partition, and combine own properties (projectForRecipient optional)`);
   }
   const descriptors = Object.fromEntries(STRUCTURAL_SPEC_KEYS.map((key) => [key, Object.getOwnPropertyDescriptor(spec, key)]));
-  for (const key of STRUCTURAL_SPEC_KEYS) {
+  for (const key of keys as string[]) {
     const descriptor = descriptors[key];
     if (!descriptor || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true) {
       throw new Error(`annotatedText structural extension '${extensionName}' '${key}' must be an enumerable own data property`);
@@ -139,7 +141,7 @@ export function registerAnnotatedTextStructuralExtension(extensionName: string, 
   if (descriptors.version!.value !== 1) {
     throw new Error(`annotatedText structural extension '${extensionName}' requires version exactly 1`);
   }
-  for (const fnName of STRUCTURAL_REQUIRED_FNS) {
+  for (const fnName of [...STRUCTURAL_REQUIRED_FNS, ...STRUCTURAL_OPTIONAL_FNS.filter((key) => Object.hasOwn(spec, key))]) {
     const fn = descriptors[fnName]!.value;
     if (typeof fn !== 'function') {
       throw new Error(`annotatedText structural extension '${extensionName}' requires a named '${fnName}' function`);

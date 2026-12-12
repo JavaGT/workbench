@@ -57,6 +57,8 @@ export type {
   AnnotatedTextMeasurementCombineSide,
   AnnotatedTextMeasurementCombineInput,
   AnnotatedTextMeasurementCombineResult,
+  AnnotatedTextMeasurementRecipientInput,
+  AnnotatedTextMeasurementRecipientRedaction,
   AnnotatedTextStructuralExtensionSpec,
   AnnotatedTextAuthoringBinding,
   AnnotatedTextOperationCommand,

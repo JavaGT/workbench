@@ -57,12 +57,33 @@ export interface AnnotatedTextMeasurementCombineResult {
   readonly payload: unknown;
 }
 
+/** One redacted interval as a measurement recipient hook may see it: the
+ * recipient-visible marker position and placeholder only. Canonical offsets
+ * are deliberately absent, so a hook cannot derive hidden lengths. */
+export interface AnnotatedTextMeasurementRecipientRedaction {
+  readonly visibleStart: number;
+  readonly placeholder: string;
+}
+
+/** Input to an optional measurement `projectForRecipient` hook. `text` is
+ * the recipient-visible projected text; `payload` is the canonical payload.
+ * The hook must return only recipient-safe (aggregate) data derived from
+ * those visible inputs, or `undefined` to withhold the measurement. */
+export interface AnnotatedTextMeasurementRecipientInput {
+  readonly version: 1;
+  readonly formatVersion: number;
+  readonly payload: unknown;
+  readonly text: string;
+  readonly redactions: readonly AnnotatedTextMeasurementRecipientRedaction[];
+}
+
 export interface AnnotatedTextStructuralExtensionSpec {
   readonly version: 1;
   readonly validate: (input: AnnotatedTextMeasurementValidationInput) => undefined;
   readonly edit: (input: AnnotatedTextMeasurementEditInput) => AnnotatedTextMeasurementEditResult;
   readonly partition: (input: AnnotatedTextMeasurementPartitionInput) => AnnotatedTextMeasurementPartitionResult;
   readonly combine: (input: AnnotatedTextMeasurementCombineInput) => AnnotatedTextMeasurementCombineResult;
+  readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => unknown;
 }
 
 /** The structural-extension surface measurement runtimes invoke — the shape
@@ -73,6 +94,7 @@ export interface AnnotatedTextMeasurementExtension {
   readonly edit: (input: unknown) => unknown;
   readonly partition: (input: unknown) => unknown;
   readonly combine: (input: unknown) => unknown;
+  readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => unknown;
 }
 
 export type AnnotatedTextEditOverlapBehavior =

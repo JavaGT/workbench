@@ -29,6 +29,7 @@ export {
   annotatedTextRetireAction,
   exportAnnotatedText,
   readAnnotatedTextForRecipient,
+  ValidationError,
 } from './index.js';
 
 export type {
@@ -92,6 +93,8 @@ export type {
   AnnotatedTextRegionBuildInput,
   AnnotatedTextOperationRegion,
   AnnotatedTextOperationHandle,
+  AnnotatedTextErrorCode,
+  ValidationFailureDetails,
 } from './index.js';
 
 export { parseRegionEditDescriptor, isRegionEditDescriptor, annotatedTextOperation } from './index.js';

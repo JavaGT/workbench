@@ -84,13 +84,32 @@ export interface EntityRecord {
   readonly fields: Readonly<Record<string, FieldDescriptor>>;
 }
 
+/** Closed server error-code vocabulary carried in `ValidationError.failure.code` by the annotated-text server paths. Consumers classify failures by code, never by parsing the human-readable message. */
+export type AnnotatedTextErrorCode =
+  | 'annotated-text-admission-refused'
+  | 'annotated-text-region-limit'
+  | 'annotated-text-stale'
+  | 'authoring-lease-unavailable'
+  | 'authoring-stream-unavailable'
+  | 'position-invalid'
+  | 'position-no-longer-visible'
+  | 'position-redacted'
+  | 'position-stale'
+  | 'position-token-unavailable';
+
+/** Structured details attached to a `ValidationError`. `code`, when present, is an `AnnotatedTextErrorCode` on annotated-text server paths; other framework paths may carry different string codes. */
+export interface ValidationFailureDetails {
+  readonly code?: AnnotatedTextErrorCode | (string & {});
+  readonly [detail: string]: unknown;
+}
+
 // A typed failure for the validate stage. Stage 1 throws this and NOTHING
 // downstream runs (no apply, no persist, no emit) — a bad payload never proceeds
 // (SPEC §7 stage 1, fail closed). The message names the field path + reason.
 export class ValidationError extends Error {
-  failure: unknown;
+  failure: ValidationFailureDetails | undefined;
 
-  constructor(message: string, failureDetails?: unknown) {
+  constructor(message: string, failureDetails?: ValidationFailureDetails) {
     super(message);
     this.name = 'ValidationError';
     // Optional structured failure details (JSON-safe record) attached to the

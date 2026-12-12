@@ -930,6 +930,30 @@ export interface AnnotatedTextStructuralExtensionSpec {
 }
 export function registerAnnotatedTextStructuralExtension(extensionName: string, spec: AnnotatedTextStructuralExtensionSpec): void;
 
+/** Closed server error-code vocabulary carried in `ValidationError.failure.code` by the annotated-text server paths (authoring basis, position, region-limit, and admission failures). Classify failures by this code, never by parsing the message. */
+export type AnnotatedTextErrorCode =
+  | 'annotated-text-admission-refused'
+  | 'annotated-text-region-limit'
+  | 'annotated-text-stale'
+  | 'authoring-lease-unavailable'
+  | 'authoring-stream-unavailable'
+  | 'position-invalid'
+  | 'position-no-longer-visible'
+  | 'position-redacted'
+  | 'position-stale'
+  | 'position-token-unavailable';
+/** Structured details attached to a `ValidationError`. On annotated-text server paths `code` is an `AnnotatedTextErrorCode`; other framework paths may carry different string codes. */
+export interface ValidationFailureDetails {
+  readonly code?: AnnotatedTextErrorCode | (string & {});
+  readonly [detail: string]: unknown;
+}
+/** Typed validate-stage failure: thrown before any apply/persist/emit. The optional `failure` record carries structured classification details (see `AnnotatedTextErrorCode`); it is absent for plain message-only failures. */
+export class ValidationError extends Error {
+  constructor(message: string, failureDetails?: ValidationFailureDetails);
+  readonly failure: ValidationFailureDetails | undefined;
+  readonly name: 'ValidationError';
+}
+
 /** A position in the document's single continuous text frame: an opaque
  * authoring position token plus the absolute UTF-16 offset it was issued for
  * and the placeholder-edge affinity. Block identifiers do not exist. */

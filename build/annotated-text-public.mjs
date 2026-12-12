@@ -22,3 +22,4 @@ export { parseRegionEditDescriptor, isRegionEditDescriptor } from './annotated-t
 export { annotatedTextOperation } from './annotated-text-region-operation.mjs';
 export { exportAnnotatedText, readAnnotatedTextForRecipient } from './annotated-text-snapshot.mjs';
 export { annotatedTextAnnotationAction } from './annotated-text-thread-action.mjs';
+export { ValidationError,                                                            } from './field-strategy.mjs';

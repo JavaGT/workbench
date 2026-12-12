@@ -57,7 +57,12 @@ export declare function wireToDisplayPosition(
   redactions?: readonly AnnotatedTextRedactionMarker[],
 ): AnnotatedTextCoordinatedPosition;
 
-/** Display → wire. Throws TypeError (code 'position-redacted') when the offset
+/** The `TypeError` thrown by `displayToWirePosition` for an interior placeholder offset; its `code` is always `'position-redacted'` (an `AnnotatedTextErrorCode`). */
+export interface AnnotatedTextRedactedPositionError extends TypeError {
+  readonly code: 'position-redacted';
+}
+
+/** Display → wire. Throws `AnnotatedTextRedactedPositionError` (a `TypeError` with code 'position-redacted') when the offset
  * is inside a placeholder (an interior is not a legal caret). */
 export declare function displayToWirePosition(
   value: AnnotatedTextCoordinatedPosition,

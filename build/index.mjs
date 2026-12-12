@@ -2,6 +2,7 @@ export { text, boolean, date, number, json, ref, hash, blob, link, map, list, lo
 export { normalizeTierDeclaration, tierOf, isDataTier, isEntityTier, DATA_TIERS, ENTITY_TIERS, TIER_DESCRIPTIONS,                                                                                                                                   } from './field.mjs';
 export { annotatedText, annotation, protectingAnnotation, measurement, annotationAction, annotationEntityAction, annotationEntityRemoveAction, registerAnnotatedTextContract, registerAnnotatedTextStructuralExtension, annotatedTextAction, annotatedTextAnnotationAction, annotatedTextCreateAction, annotatedTextRetireAction, parseRegionEditDescriptor, isRegionEditDescriptor, annotatedTextOperation, exportAnnotatedText, readAnnotatedTextForRecipient } from './annotated-text-public.mjs';
 export { annotatedTextClientHandle } from './annotated-text-field.mjs';
+export { ValidationError,                                                            } from './field-strategy.mjs';
 export { owner } from './owner.mjs';
 export { now } from './deferred.mjs';
 export { read, write, subscribe, admin, grant, deny } from './grant.mjs';

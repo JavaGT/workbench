@@ -84,13 +84,32 @@ function parseLegacyHexHash(stored        )                                     
 
 
 
+/** Closed server error-code vocabulary carried in `ValidationError.failure.code` by the annotated-text server paths. Consumers classify failures by code, never by parsing the human-readable message. */
+
+
+
+
+
+
+
+
+
+
+
+
+/** Structured details attached to a `ValidationError`. `code`, when present, is an `AnnotatedTextErrorCode` on annotated-text server paths; other framework paths may carry different string codes. */
+
+
+
+
+
 // A typed failure for the validate stage. Stage 1 throws this and NOTHING
 // downstream runs (no apply, no persist, no emit) — a bad payload never proceeds
 // (SPEC §7 stage 1, fail closed). The message names the field path + reason.
 export class ValidationError extends Error {
-  failure         ;
+  failure                                      ;
 
-  constructor(message        , failureDetails          ) {
+  constructor(message        , failureDetails                           ) {
     super(message);
     this.name = 'ValidationError';
     // Optional structured failure details (JSON-safe record) attached to the

@@ -8,7 +8,7 @@ import workbench, {
   createAuditor, createDenialAuditor, isOpaqueId, sanitizeOpaqueId, noopAuditSink,
   matchRoute, noopTransport, serveStatic, sessionCookie, sessionPrincipalOf,
   sessionTokenOf, registerAnnotatedTextStructuralExtension as registerRootAnnotatedTextStructuralExtension,
-  durableHistory,
+  durableHistory, ValidationError,
   acknowledge, atomicOperation, claim, executeAtomicOperation, executeAtomicOperations, increment,
   isAtomicOperation, setAdd, setRemove, toggleTo,
   normalizeTierDeclaration, tierOf, isDataTier, isEntityTier, DATA_TIERS, ENTITY_TIERS, TIER_DESCRIPTIONS,
@@ -26,6 +26,7 @@ import workbench, {
   type AtomicExecution, type AtomicOperation, type AtomicOperationContext, type AtomicOperationHandler, type AtomicOperationRegistration,
   type OrdinaryRegisteredProjection, type PrivateFactRegisteredProjection,
   type DeclaredClaimedBlob, type RegisteredAction, type WorkbenchApp, type WorkbenchEntity, type WriteQueue,
+  type AnnotatedTextErrorCode, type ValidationFailureDetails,
 } from 'workbench';
 import {
   assertNoFrameworkTableSql, compileBlobCensus, createBlobStore, createInvitationApi, createJobQueue, createLiveDelivery, declaredBlobField, declaredTableNames,
@@ -71,7 +72,7 @@ import {
   scalarEnd, scalarStart,
   selectionCrossesDisplayRedaction, wireToDisplayPosition,
   type AnnotatedTextChangedRange, type AnnotatedTextCoordinatedPosition,
-  type AnnotatedTextRange, type AnnotatedTextRedactionMarker,
+  type AnnotatedTextRange, type AnnotatedTextRedactionMarker, type AnnotatedTextRedactedPositionError,
 } from 'workbench/annotated-text-coords';
 import {
   acknowledgeAndPruneSnapshot, buildAuthoringEnvelope, ensureLease, ensureStream,
@@ -330,6 +331,22 @@ const misShapeV3Wire: AnnotatedTextRecipientWireDocument = { kind: 'workbench.an
 // @ts-expect-error points/frontiers exist only on the v3 member; narrow on version first
 producerV1Wire.points;
 void [producerV1Wire, producerV3Wire, misShapeV3Wire];
+
+// A-F3: server failures are typed. `ValidationError.failure.code` carries the
+// closed `AnnotatedTextErrorCode` vocabulary on annotated-text server paths.
+const annotatedTextErrorCodes: readonly AnnotatedTextErrorCode[] = [
+  'annotated-text-admission-refused', 'annotated-text-region-limit', 'annotated-text-stale',
+  'authoring-lease-unavailable', 'authoring-stream-unavailable', 'position-invalid',
+  'position-no-longer-visible', 'position-redacted', 'position-stale', 'position-token-unavailable',
+];
+// @ts-expect-error not a server error code
+const unknownErrorCode: AnnotatedTextErrorCode = 'position-unknown';
+declare const caughtValidationError: ValidationError;
+const caughtFailure: ValidationFailureDetails | undefined = caughtValidationError.failure;
+const caughtCode: string | undefined = caughtFailure?.code;
+declare const redactedPositionError: AnnotatedTextRedactedPositionError;
+const redactedCode: 'position-redacted' = redactedPositionError.code;
+void [annotatedTextErrorCodes, unknownErrorCode, caughtCode, redactedCode];
 
 declare const projectedAnnotatedTextSnapshot: Record<string, unknown>;
 declare const compiledAnnotatedTextHandle: AnnotatedTextFieldHandle;

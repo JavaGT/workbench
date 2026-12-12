@@ -33,7 +33,7 @@ import type { LiveEntityRecord, LiveFanoutHandle, MayVerb } from './live-fanout.
 import type { LiveDeliveryCore } from './live-delivery-core.ts';
 import { LiveConnection } from './live-connection.ts';
 import { classifyLiveScope } from './live-delivery-core.ts';
-import { createAnnotatedTextCaretLive } from './annotated-text-caret-live.ts';
+import { createCaretLiveViaContribution } from './strategy/index.ts';
 import { readSeq } from './cursor.ts';
 import { readRevision } from './live-revision.ts';
 import type { AuthorizationAdapter } from './authorization-adapter.ts';
@@ -94,7 +94,7 @@ export function createLiveTransportResources({
   maxPayload = DEFAULT_WS_MAX_PAYLOAD,
 }: LiveTransportResourcesOptions = {}): LiveTransportResources {
   const fanout: LiveFanoutHandle = createLiveFanout({ mayVerb, authorization });
-  const carets = createAnnotatedTextCaretLive({ db: db as never, resolveEntity: resolveEntity as never, mayVerb: mayVerb as never, fanout });
+  const carets = createCaretLiveViaContribution({ db: db as never, resolveEntity: resolveEntity as never, mayVerb: mayVerb as never, fanout });
   const connections = new Set<LiveConnection>();
 
   const currentSeq = (scope: string) => {

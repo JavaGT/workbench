@@ -303,6 +303,27 @@ export interface FieldKindContribution {
     admissionNonce(identity: unknown, canonical: string): string;
     readBrand(data: unknown): { eventDataText: string; nonce: string } | null;
   };
+  /** Authoring stream/lease lifecycle owned by this kind (live authoring sessions). */
+  authoringStream?: {
+    ensureStream(args: any): any;
+    ensureLease(args: any): any;
+    hashClientNonce(nonce: string): string;
+    resolveStream(args: any): any;
+    resolveLease(args: any): any;
+    acknowledgeAndPruneSnapshot(args: any): any;
+    countLiveLeases(db: unknown, prefix: string, streamId: string): number;
+    limits: { readonly maxLeasesPerStream: number };
+  };
+  /** Normalize a committed operated event for live fold; throws on invalid input. */
+  normalizeOperated?(data: unknown, context: { entity: string; field: string }): any;
+  /** Project a recipient-safe snapshot for a document row. */
+  projectRecipientSnapshot?(context: any): Promise<any>;
+  /** Redactions embedded in a recipient snapshot projection. */
+  recipientRedactions?(snapshot: unknown): readonly unknown[];
+  /** Build fold envelopes for a committed event, or null to fall through. */
+  buildFoldEnvelopes?(context: any, deps: any): Promise<any>;
+  /** Create the ephemeral caret-presence live seam for this kind. */
+  createCaretLive?(context: any): any;
   /** Canonical-check a delete-contribution fact owned by this kind. */
   isDeleteFact?(value: unknown): boolean;
   /** Parse a delete-contribution fact owned by this kind; throws on invalid input. */
@@ -381,6 +402,54 @@ export function parseContributedDeleteFact<T = any>(value: unknown): T {
 export function logEventCodecViaContribution(): NonNullable<FieldKindContribution['logEventCodec']> | undefined {
   for (const c of FIELD_KIND_CONTRIBUTIONS) {
     if (c.logEventCodec) return c.logEventCodec;
+  }
+  return undefined;
+}
+
+/** The authoring-stream seam from the first engaged contribution that provides one. */
+export function authoringStreamViaContribution(): NonNullable<FieldKindContribution['authoringStream']> {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.authoringStream) return c.authoringStream;
+  }
+  throw new Error('no engaged field-kind contribution provides an authoring stream');
+}
+
+/** Normalize an operated event via the first engaged contribution that can. */
+export function normalizeOperatedViaContribution(data: unknown, context: { entity: string; field: string }): any {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.normalizeOperated) return c.normalizeOperated(data, context);
+  }
+  throw new Error('no engaged field-kind contribution normalizes operated events');
+}
+
+/** Project a recipient snapshot via the first engaged contribution that can. */
+export async function projectRecipientSnapshotViaContribution(context: any): Promise<any> {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.projectRecipientSnapshot) return c.projectRecipientSnapshot(context);
+  }
+  throw new Error('no engaged field-kind contribution projects recipient snapshots');
+}
+
+/** Redactions in a recipient snapshot via the first engaged contribution that can; empty when none. */
+export function recipientRedactionsViaContribution(snapshot: unknown): readonly unknown[] {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.recipientRedactions) return c.recipientRedactions(snapshot);
+  }
+  return [];
+}
+
+/** Fold envelopes via the first engaged contribution that can; null when none handles it. */
+export async function buildFoldEnvelopesViaContribution(context: any, deps: any): Promise<any> {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.buildFoldEnvelopes) return c.buildFoldEnvelopes(context, deps);
+  }
+  return null;
+}
+
+/** Caret-live seam via the first engaged contribution that provides one, if any. */
+export function createCaretLiveViaContribution(context: any): any {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.createCaretLive) return c.createCaretLive(context);
   }
   return undefined;
 }

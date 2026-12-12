@@ -18,7 +18,11 @@ import { annotatedTextProjectionEventTypes, applyAnnotatedTextNativeEvent, asser
 import { applyTextOp, canonicalTextOp, createTextState, restoreTextCheckpoint, textCheckpoint } from './annotated-text.ts';
 import { compileComposedAnnotatedTextAction, createAnnotatedTextKernelSeam } from './annotated-text-kernel.ts';
 import { createAnnotatedTextMutationAdmission } from './annotated-text-admission.ts';
-import { parseStoredV16OperatedEvent, readV16Brand, serializeV16OperatedEvent, v16AdmissionNonce, v16CapabilityBytesDigest } from './annotated-text-operated-event.ts';
+import { normalizeOperatedEvent, parseStoredV16OperatedEvent, readV16Brand, serializeV16OperatedEvent, v16AdmissionNonce, v16CapabilityBytesDigest } from './annotated-text-operated-event.ts';
+import { acknowledgeAndPruneSnapshot, AUTHORING_STREAM_LIMITS, countLiveLeases, ensureLease, ensureStream, hashClientNonce, resolveLease, resolveStream } from './annotated-text-authoring-stream.ts';
+import { tryBuildAnnotatedTextFoldEnvelopes } from './annotated-text-fold-envelope.ts';
+import { authoringRedactionsForRecipient } from './annotated-text-recipient-projection.ts';
+import { createAnnotatedTextCaretLive } from './annotated-text-caret-live.ts';
 const CAPABILITY_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const SCALAR_TYPES = new Set(['text', 'boolean', 'date', 'number', 'json', 'vector', 'ref']);
 const RESERVED_ANNOTATION_COLUMNS = new Set(['annotation_id', 'id', 'document_id', 'project_id', 'owner_id', 'family']);
@@ -903,6 +907,37 @@ const annotatedTextContribution = {
 
   parseDeleteFact(value) {
     return parseDeleteFact(value);
+  },
+
+  authoringStream: {
+    ensureStream: (args) => ensureStream(args as never),
+    ensureLease: (args) => ensureLease(args as never),
+    hashClientNonce: (nonce) => hashClientNonce(nonce),
+    resolveStream: (args) => resolveStream(args as never),
+    resolveLease: (args) => resolveLease(args as never),
+    acknowledgeAndPruneSnapshot: (args) => acknowledgeAndPruneSnapshot(args as never),
+    countLiveLeases: (db, prefix, streamId) => countLiveLeases(db as never, prefix, streamId),
+    limits: AUTHORING_STREAM_LIMITS,
+  },
+
+  normalizeOperated(data, context) {
+    return normalizeOperatedEvent(data, context);
+  },
+
+  projectRecipientSnapshot(context) {
+    return projectAnnotatedTextSnapshot(context as never);
+  },
+
+  recipientRedactions(snapshot) {
+    return authoringRedactionsForRecipient(snapshot as never);
+  },
+
+  buildFoldEnvelopes(context, deps) {
+    return tryBuildAnnotatedTextFoldEnvelopes(context, deps);
+  },
+
+  createCaretLive(context) {
+    return createAnnotatedTextCaretLive(context as never);
   },
 
   validateActionDeclarations(entities) {

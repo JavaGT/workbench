@@ -5,10 +5,6 @@
 import { classifyLiveScope, createLiveDeliveryCore } from './live-delivery-core.ts';
 import type { CoreProjectContext, LiveDeliveryCore } from './live-delivery-core.ts';
 import { createLiveEnvelopeBuilder } from './live-delivery-envelope.ts';
-import { tryBuildAnnotatedTextFoldEnvelopes } from './annotated-text-fold-envelope.ts';
-import { normalizeOperatedEvent } from './annotated-text-operated-event.ts';
-import { projectAnnotatedTextSnapshot } from './annotated-text-snapshot.ts';
-import { authoringRedactionsForRecipient } from './annotated-text-recipient-projection.ts';
 import { tryParseScopeKey } from './scope-handle.ts';
 import type { ScopeHandle } from './scope-handle.ts';
 import { readSeq, DEFAULT_MAX_CATCHUP_EVENTS, DEFAULT_MAX_CATCHUP_BYTES } from './committed-log.ts';
@@ -20,12 +16,11 @@ import type { AnchorPatchPlan, PatchPlanRelation } from './composite-patch-plan.
 import type { SNAPSHOT_PATCH_CAPABILITY } from './composite-patch-delivery.ts';
 import { createCompositePatchDelivery, parseRequestedCapabilities } from './composite-patch-delivery.ts';
 import { hasAnnotatedTextFields, projectEntitySnapshot } from './entity-snapshot-projection.ts';
-import { owningScopeForContributedField } from './strategy/index.ts';
+import { authoringStreamViaContribution, buildFoldEnvelopesViaContribution, normalizeOperatedViaContribution, owningScopeForContributedField, projectRecipientSnapshotViaContribution, recipientRedactionsViaContribution } from './strategy/index.ts';
 import { rawRow } from './entity/query.ts';
 import { projectRowForRecipient } from './entity/projection.ts';
 import { mayReadField, readableFieldNames } from './field-admission.ts';
 import type { AuthorizationAdapter } from './authorization-adapter.ts';
-import { ensureStream, ensureLease, hashClientNonce, resolveStream, resolveLease, acknowledgeAndPruneSnapshot, countLiveLeases, AUTHORING_STREAM_LIMITS } from './annotated-text-authoring-stream.ts';
 import { createPrincipalSnapshotDelivery, isPrincipalSnapshotScope, validatePrincipalSnapshotDeclarations } from './principal-snapshot-delivery.ts';
 import type { PrincipalSnapshotAuthorize } from './principal-snapshot-delivery.ts';
 import type { Principal } from './principal.ts';
@@ -304,7 +299,7 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
   async function annotationStateEnvelope(base: CoreProjectContext, committedEvent: LiveCommittedEvent, document: AnnotatedTextDocument): Promise<object[] | null> {
     let operated;
     try {
-      operated = normalizeOperatedEvent(committedEvent.data, { entity: document.entity.name, field: document.fieldName });
+      operated = normalizeOperatedViaContribution(committedEvent.data, { entity: document.entity.name, field: document.fieldName });
     } catch {
       return null;
     }
@@ -317,21 +312,22 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
     if (!row || typeof document.clientNonce !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(document.clientNonce)) return null;
 
     try {
-      const recipient = await projectAnnotatedTextSnapshot({
+      const recipient = await projectRecipientSnapshotViaContribution({
         db, entity: document.entity, row, principal: base.principal,
         fieldName: document.fieldName, descriptor: document.descriptor, mintBasis: false,
       });
       if (recipient.restricted
         || (recipient.redactions?.length ?? 0) > 0
-        || authoringRedactionsForRecipient(recipient).length > 0) return null;
+        || recipientRedactionsViaContribution(recipient).length > 0) return null;
 
       const prefix = `${document.entity.name}_${document.fieldName}`;
-      const stream = ensureStream({
+      const authoringStream = authoringStreamViaContribution();
+      const stream = authoringStream.ensureStream({
         db: db as never, prefix, documentId: document.documentId,
         principalType: base.principal?.type ?? 'principal', principalId: base.principal?.id ?? '',
       });
-      const lease = ensureLease({
-        db: db as never, prefix, streamId: stream.id, clientNonceHash: hashClientNonce(document.clientNonce),
+      const lease = authoringStream.ensureLease({
+        db: db as never, prefix, streamId: stream.id, clientNonceHash: authoringStream.hashClientNonce(document.clientNonce),
       });
       if (!lease) return null;
       const state = await projectEntitySnapshot({
@@ -398,7 +394,7 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
         document = Object.freeze({ ...document, row });
       }
       if (document && (context.event as { eventType?: string }).eventType?.startsWith(`${(document as { entity?: LiveEntityRecord }).entity?.name}.`)) {
-        const folded = await tryBuildAnnotatedTextFoldEnvelopes({ ...base, document, event: context.event } as never, { db: db as never, document: document as never });
+        const folded = await buildFoldEnvelopesViaContribution({ ...base, document, event: context.event }, { db: db as never, document: document as never });
         if (folded) return folded;
         const state = await annotationStateEnvelope(base as CoreProjectContext, context.event as LiveCommittedEvent, document as AnnotatedTextDocument);
         if (state) return state;
@@ -530,11 +526,12 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
         const leaseAttempt = document.descriptor?.kind === 'annotatedText' && typeof document.clientNonce === 'string' && /^[A-Za-z0-9_-]{43}$/.test(document.clientNonce)
           ? (() => {
             const prefix = `${document.entity.name}_${document.fieldName}`;
-            const stream = ensureStream({ db: db as never, prefix, documentId: document.documentId, principalType: principal.type ?? 'principal', principalId: principal.id ?? '' });
-            const lease = ensureLease({ db: db as never, prefix, streamId: stream.id, clientNonceHash: hashClientNonce(document.clientNonce) });
+            const authoringStream = authoringStreamViaContribution();
+            const stream = authoringStream.ensureStream({ db: db as never, prefix, documentId: document.documentId, principalType: principal.type ?? 'principal', principalId: principal.id ?? '' });
+            const lease = authoringStream.ensureLease({ db: db as never, prefix, streamId: stream.id, clientNonceHash: authoringStream.hashClientNonce(document.clientNonce) });
             // ensureLease refuses only when the cap is reached with nothing
             // evictable; recounting live leases confirms the refusal cause.
-            const exhausted = !lease && countLiveLeases(db as never, prefix, stream.id) >= AUTHORING_STREAM_LIMITS.maxLeasesPerStream;
+            const exhausted = !lease && authoringStream.countLiveLeases(db as never, prefix, stream.id) >= authoringStream.limits.maxLeasesPerStream;
             return {
               attempted: true,
               exhausted,
@@ -657,11 +654,12 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
       const row = await this.authorizeAnnotatedTextDocument(resolved, principal);
       if (!row) return null;
        const prefix = `${document.entity.name}_${document.fieldName}`;
-        const resolvedStream = resolveStream({ db: db as never, prefix, streamToken: stream, documentId: document.documentId, principalType: principal.type ?? 'principal', principalId: principal.id ?? '' });
+       const authoringStream = authoringStreamViaContribution();
+        const resolvedStream = authoringStream.resolveStream({ db: db as never, prefix, streamToken: stream, documentId: document.documentId, principalType: principal.type ?? 'principal', principalId: principal.id ?? '' });
       if (!resolvedStream) return null;
-      const resolvedLease = resolveLease({ db: db as never, prefix, leaseToken: lease, streamId: resolvedStream.id });
+      const resolvedLease = authoringStream.resolveLease({ db: db as never, prefix, leaseToken: lease, streamId: resolvedStream.id });
       if (!resolvedLease) return null;
-        const result = acknowledgeAndPruneSnapshot({ db: db as never, prefix, snapshotId: snapshot, leaseId: resolvedLease.id });
+        const result = authoringStream.acknowledgeAndPruneSnapshot({ db: db as never, prefix, snapshotId: snapshot, leaseId: resolvedLease.id });
         if (!result) return null;
         return { acknowledgedThrough: result.fence };
     },

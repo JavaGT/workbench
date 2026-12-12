@@ -33,21 +33,32 @@ function deniedFieldError(reasonCode        )                                   
 export async function authorizeFieldOp(record         , fieldName        , capability        , row         , principal         , authorization                              = null)                {
   if (!principal) return;
   if (authorization) {
-    const decision = await authorization.admit({
-      category: 'entity',
-      verb: 'update',
-      operation: 'update',
-      principal: principal             ,
-      entity: record                ,
-      row,
-      fieldName,
-      capability: capability                         ,
-      resourceId: rowIdOf(row),
-    });
-    if (!decision.admitted) throw deniedFieldError(decision.reasonCode ?? FIELD_ACCESS_DENIED_REASON);
+    let decision                                                    ;
+    try {
+      decision = await authorization.admit({
+        category: 'entity',
+        verb: 'update',
+        operation: 'update',
+        principal: principal             ,
+        entity: record                ,
+        row,
+        fieldName,
+        capability: capability                         ,
+        resourceId: rowIdOf(row),
+      });
+    } catch {
+      throw deniedFieldError(FIELD_ACCESS_DENIED_REASON);
+    }
+    if (decision?.admitted !== true) throw deniedFieldError(decision?.reasonCode ?? FIELD_ACCESS_DENIED_REASON);
     return;
   }
-  if (!(await mayFieldOp(record                , fieldName, capability                         , row, principal))) {
+  let fieldAllowed = false;
+  try {
+    fieldAllowed = await mayFieldOp(record                , fieldName, capability                         , row, principal);
+  } catch {
+    fieldAllowed = false; // a throwing check body denies the write, generically
+  }
+  if (!fieldAllowed) {
     throw deniedFieldError(FIELD_ACCESS_DENIED_REASON);
   }
 }

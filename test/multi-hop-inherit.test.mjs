@@ -29,13 +29,13 @@
 //      (SQL scope AND runtime mayVerb) — inherit children resolve capabilities
 //      by recursing through the parent seam.
 
-import { text, map, ref, scope, grant, read, write, subscribe, deny, inherit } from '../build/index.mjs';
+import { text, map, ref, scope, grant, read, write, subscribe, deny, inherit, everyone } from '../build/index.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 
 import { bindReadScope } from '../build/scope-sql.mjs';
-import { mayVerb } from '../build/row-grant.mjs';
+import { mayVerb, mayFieldOp, fieldCapabilities } from '../build/row-grant.mjs';
 import { entity } from '../build/index.mjs';
 import workbench from '../build/app.mjs';
 import { principal, anonymous } from '../build/principal.mjs';
@@ -196,5 +196,100 @@ test('the parent (Feed) admits its subscriber through BOTH the SQL scope and the
   // A stranger is denied on both.
   assert.equal(await mayVerb(Feed_b, 'read', f1, stranger), false);
 
+  db.close();
+});
+
+// ---- #427 authz semantics: field bodies across a multi-hop inherit chain ----
+//
+// Root (own grant) ← Middle (inherit, optionally `.can`-refined) ← Child
+// (plain inherit). Field bodies on Child must resolve checks declared on ANY
+// ancestor (bound to that ancestor's row), must never regain a capability an
+// intermediate refinement denied, and must deny on a broken chain.
+
+function chain427Decls({ middleCan = false, dupOwner = false } = {}) {
+  const Root = entity('Root', {
+    owner: text(),
+    grant: () => [scope(() => everyone()).can(async () => grant(read, write, subscribe))],
+    ...(dupOwner ? { checks: { owner: ({ entity: r, principal: p }) => r.owner === p.id } } : {}),
+  });
+  const Middle = entity('Middle', {
+    root: ref('Root', { required: true }),
+    midOwner: text(),
+    checks: {
+      midCheck: ({ entity: r, principal: p }) => r.midOwner === p.id,
+      ...(dupOwner ? { owner: ({ entity: r, principal: p }) => r.midOwner === p.id } : {}),
+    },
+    grant: middleCan
+      ? () => inherit(Root, { via: 'root' }).can(async ({ is }) => (await is.midCheck()) ? grant(read, write, subscribe) : grant(read))
+      : () => inherit(Root, { via: 'root' }),
+  });
+  const Child = entity('Child', {
+    middle: ref('Middle', { required: true }),
+    author: text(),
+    secretMid: text().can(async ({ is }) => (await is.midCheck()) ? grant(read, write) : grant()),
+    secretOpen: text().can(async () => grant(read, write)),
+    secretDup: text().can(async ({ is }) => (await is.owner()) ? grant(read, write) : grant()),
+    checks: { mine: ({ entity: r, principal: p }) => r.author === p.id },
+    grant: () => inherit(Middle, { via: 'middle' }),
+  });
+  return { Root, Middle, Child };
+}
+
+function bootChain427(opts) {
+  const decls = chain427Decls(opts);
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE Root (id TEXT PRIMARY KEY, owner TEXT)');
+  db.exec('CREATE TABLE Middle (id TEXT PRIMARY KEY, root TEXT, midOwner TEXT)');
+  db.exec('CREATE TABLE Child (id TEXT PRIMARY KEY, middle TEXT, author TEXT, secretMid TEXT, secretOpen TEXT, secretDup TEXT)');
+  db.exec("INSERT INTO Root VALUES ('r1','bob')");
+  db.exec("INSERT INTO Middle VALUES ('m1','r1','alice')");
+  db.exec("INSERT INTO Child VALUES ('c1','m1','alice','SM','SO','SD')");
+  const app = workbench({ db, entities: [decls.Root, decls.Middle, decls.Child] });
+  return { db, Child: app.entity(decls.Child) };
+}
+
+test('a child field body resolves a middle-only check against the middle row (no throw, correct verdict)', async () => {
+  const { db, Child } = bootChain427({ middleCan: false });
+  const crow = Child.deserializeRow({ id: 'c1', middle: 'm1', author: 'alice', secretMid: 'SM' });
+  const aliceP = principal({ type: 'user', id: 'alice' });
+  const bobP = principal({ type: 'user', id: 'bob' });
+  assert.equal(await mayFieldOp(Child, 'secretMid', write, crow, aliceP), true, 'alice is the middle owner (midCheck on the Middle registry)');
+  assert.equal(await mayFieldOp(Child, 'secretMid', write, crow, bobP), false, 'bob is not the middle owner, even though he owns the Root row');
+  db.close();
+});
+
+test('a middle .can refinement that denies write cannot be regained by a child field', async () => {
+  const { db, Child } = bootChain427({ middleCan: true });
+  const crow = Child.deserializeRow({ id: 'c1', middle: 'm1', author: 'alice', secretOpen: 'SO' });
+  const aliceP = principal({ type: 'user', id: 'alice' });
+  const bobP = principal({ type: 'user', id: 'bob' });
+  // bob: Root allows all, Middle refinement grants read only, child field
+  // grants write unconditionally — the intersection must still deny write.
+  assert.equal(await mayFieldOp(Child, 'secretOpen', write, crow, bobP), false);
+  assert.equal(await mayFieldOp(Child, 'secretOpen', read, crow, bobP), true, 'the read the middle refinement did grant survives');
+  const caps = await fieldCapabilities(Child, 'secretOpen', crow, bobP);
+  assert.deepEqual(caps.capabilities, [read]);
+  assert.equal(await mayFieldOp(Child, 'secretOpen', write, crow, aliceP), true, 'alice passes every hop');
+  db.close();
+});
+
+test('duplicate check names resolve nearest-entity-wins (deterministic collision rule)', async () => {
+  const { db, Child } = bootChain427({ dupOwner: true });
+  const crow = Child.deserializeRow({ id: 'c1', middle: 'm1', author: 'alice', secretDup: 'SD' });
+  const aliceP = principal({ type: 'user', id: 'alice' });
+  const bobP = principal({ type: 'user', id: 'bob' });
+  // Root.owner matches bob; Middle.owner matches alice. The child field body
+  // calls is.owner() — the NEAREST ancestor (Middle) binding wins.
+  assert.equal(await mayFieldOp(Child, 'secretDup', write, crow, aliceP), true, 'middle owner binding wins for alice');
+  assert.equal(await mayFieldOp(Child, 'secretDup', write, crow, bobP), false, 'root owner binding is shadowed for bob');
+  db.close();
+});
+
+test('a missing ancestor denies field access instead of regaining the capability', async () => {
+  const { db, Child } = bootChain427({});
+  const orphan = Child.deserializeRow({ id: 'c9', middle: 'missing', author: 'alice', secretOpen: 'SO' });
+  const aliceP = principal({ type: 'user', id: 'alice' });
+  assert.equal(await mayFieldOp(Child, 'secretOpen', write, orphan, aliceP), false);
+  assert.equal(await mayFieldOp(Child, 'secretOpen', read, orphan, aliceP), false);
   db.close();
 });

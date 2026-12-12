@@ -33,21 +33,32 @@ function deniedFieldError(reasonCode: string): Error & { status: number; failure
 export async function authorizeFieldOp(record: unknown, fieldName: string, capability: string, row: unknown, principal: unknown, authorization: AuthorizationAdapter | null = null): Promise<void> {
   if (!principal) return;
   if (authorization) {
-    const decision = await authorization.admit({
-      category: 'entity',
-      verb: 'update',
-      operation: 'update',
-      principal: principal as Principal,
-      entity: record as EntityRecord,
-      row,
-      fieldName,
-      capability: capability as unknown as Capability,
-      resourceId: rowIdOf(row),
-    });
-    if (!decision.admitted) throw deniedFieldError(decision.reasonCode ?? FIELD_ACCESS_DENIED_REASON);
+    let decision: Awaited<ReturnType<AuthorizationAdapter['admit']>>;
+    try {
+      decision = await authorization.admit({
+        category: 'entity',
+        verb: 'update',
+        operation: 'update',
+        principal: principal as Principal,
+        entity: record as EntityRecord,
+        row,
+        fieldName,
+        capability: capability as unknown as Capability,
+        resourceId: rowIdOf(row),
+      });
+    } catch {
+      throw deniedFieldError(FIELD_ACCESS_DENIED_REASON);
+    }
+    if (decision?.admitted !== true) throw deniedFieldError(decision?.reasonCode ?? FIELD_ACCESS_DENIED_REASON);
     return;
   }
-  if (!(await mayFieldOp(record as EntityRecord, fieldName, capability as unknown as Capability, row, principal))) {
+  let fieldAllowed = false;
+  try {
+    fieldAllowed = await mayFieldOp(record as EntityRecord, fieldName, capability as unknown as Capability, row, principal);
+  } catch {
+    fieldAllowed = false; // a throwing check body denies the write, generically
+  }
+  if (!fieldAllowed) {
     throw deniedFieldError(FIELD_ACCESS_DENIED_REASON);
   }
 }

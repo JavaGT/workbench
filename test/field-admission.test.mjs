@@ -970,3 +970,126 @@ test('an injected adapter governs a history undo whose current row is out of the
   assert.deepEqual({ ...db.prepare('SELECT title, owner FROM ScopedDoc WHERE id = ?').get('d1') }, { title: 'first', owner: 'alice' });
   assert.ok(transitionCalls.some((c) => c.row?.id === 'd1' && c.principal === 'alice'), 'the history move consulted the injected adapter');
 });
+
+// ---- #427 authz semantics: throwing read checks fail closed at the boundary ----
+
+test('a throwing field read check denies the field everywhere, never leaking the thrown text', async () => {
+  const declaration = entity('ThrowReadDoc', {
+    title: text(),
+    owner: text(),
+    secret: text().can(() => { throw new Error('boom-secret-text'); }),
+    checks: { owner: ({ entity: row, principal }) => row.owner === principal.id },
+    grant: () => [scope(() => everyone()).can(async () => grant(read, write, subscribe))],
+  });
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE ThrowReadDoc (id TEXT, title TEXT, owner TEXT, secret TEXT)');
+  const app = workbench({ db, entities: [declaration] });
+  const Doc = app.entity(declaration);
+  const row = Doc.deserializeRow({ id: 'd1', title: 'Report', owner: 'alice', secret: 'top-secret-value' });
+
+  // Direct read path: resolves false instead of throwing.
+  assert.equal(await mayReadField(Doc, 'secret', row, alice), false);
+  assert.equal(await mayReadField(Doc, 'title', row, alice), true, 'other fields are unaffected');
+  // Direct projection: the field is omitted in its normal denied shape.
+  const projected = await projectRowForRecipient(Doc, row, alice);
+  assert.equal('secret' in projected, false);
+  assert.equal(projected.title, 'Report');
+  // Adapter projection: the adapter policy-error path also denies cleanly.
+  const viaAdapter = await projectRowForRecipient(Doc, row, alice, { authorization: createAuthorizationAdapter() });
+  assert.equal('secret' in viaAdapter, false);
+  assert.equal(await mayReadField(Doc, 'secret', row, alice, createAuthorizationAdapter()), false);
+  // Inference surfaces deny generically (unreadable == nonexistent).
+  assert.deepEqual(await admitInferenceFields(Doc, row, alice, { sort: ['secret'] }), { admitted: false });
+  assert.equal((await readableFieldNames(Doc, row, alice)).has('secret'), false);
+  // Neither the value nor the thrown text reaches any caller surface.
+  for (const surface of [projected, viaAdapter]) {
+    assert.equal(JSON.stringify(surface).includes('top-secret-value'), false);
+    assert.equal(JSON.stringify(surface).includes('boom-secret-text'), false);
+  }
+  db.close();
+});
+
+// ---- #427 authz semantics: factory mayRow governs the built-in write floors ----
+
+test('end-to-end: a factory mayRow denial blocks create/update field floors through the adapter', async (t) => {
+  const declaration = declareDoc();
+  const db = new DatabaseSync(':memory:');
+  for (const sql of generateDDL(declaration)) db.exec(sql);
+  db.prepare('INSERT INTO Doc (id, title, owner, secret) VALUES (?, ?, ?, ?)').run('d1', 'Report', 'alice', 'top-secret-value');
+  let rowAllowed = false;
+  const app = workbench({ db, entities: [declaration] });
+  app._authorization = createAuthorizationAdapter({ mayRow: async () => rowAllowed });
+  t.after(async () => { await app.shutdown(); db.close(); });
+  await app.start();
+
+  // Factory mayRow denies: even a plain-field create is floored by the row decision.
+  const deniedCreate = await app.dispatch({
+    actionId: 'factory-deny-create', type: 'Doc.create',
+    payload: { id: 'd2', title: 'Nope', owner: 'bob' }, principal: bob,
+  });
+  assert.equal(deniedCreate.ok, false, JSON.stringify(deniedCreate));
+  assert.equal(db.prepare('SELECT id FROM Doc WHERE id = ?').get('d2'), undefined, 'no row is created');
+
+  const deniedUpdate = await app.dispatch({
+    actionId: 'factory-deny-update', type: 'Doc.update',
+    payload: { id: 'd1', title: 'Renamed' }, principal: alice,
+  });
+  assert.equal(deniedUpdate.ok, false, JSON.stringify(deniedUpdate));
+  assert.equal(db.prepare('SELECT title FROM Doc WHERE id = ?').get('d1').title, 'Report');
+
+  // Factory mayRow allows: the field .can still floors bob's planted secret.
+  rowAllowed = true;
+  const deniedSecret = await app.dispatch({
+    actionId: 'factory-allow-plant', type: 'Doc.create',
+    payload: { id: 'd3', title: 'Planted', owner: 'alice', secret: 'planted-by-bob' }, principal: bob,
+  });
+  assert.equal(deniedSecret.ok, false, JSON.stringify(deniedSecret));
+  assert.equal(db.prepare('SELECT id FROM Doc WHERE id = ?').get('d3'), undefined);
+
+  const allowed = await app.dispatch({
+    actionId: 'factory-allow-plain', type: 'Doc.create',
+    payload: { id: 'd4', title: 'Fine', owner: 'bob' }, principal: bob,
+  });
+  assert.equal(allowed.ok, true, JSON.stringify(allowed));
+});
+
+// ---- #427 authz semantics: no-db update cannot silently skip admission ----
+
+test('no-db update of a floored field is refused by name (no authoritative current row), plain update still works', async (t) => {
+  const app = workbench({ entities: [declareDoc()] });
+  t.after(async () => { await app.shutdown(); });
+  await app.start();
+
+  const created = await app.dispatch({
+    actionId: 'nodb427-create', type: 'Doc.create',
+    payload: { id: 'n1', title: 'Plain', owner: 'alice' }, principal: bob,
+  });
+  assert.equal(created.ok, true, JSON.stringify(created));
+
+  // Bob editing the owner-only secret would silently skip the field floor on
+  // the in-memory kernel (no current row to admit against): refused by name,
+  // exactly like a protected create, with no mutation emitted.
+  const refused = await app.dispatch({
+    actionId: 'nodb427-update-secret', type: 'Doc.update',
+    payload: { id: 'n1', secret: 'pwned' }, principal: bob,
+  });
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.equal(refused.failure.category, 'invalid-input', 'named refusal, never internal');
+  assert.match(refused.failure.message, /async handler.*durable dispatch path/);
+
+  // Even the owner is refused: without a current row the floor cannot run at
+  // all, so admission is never half-applied against a guessed row.
+  const ownerRefused = await app.dispatch({
+    actionId: 'nodb427-update-secret-owner', type: 'Doc.update',
+    payload: { id: 'n1', secret: 'alice-value' }, principal: alice,
+  });
+  assert.equal(ownerRefused.ok, false, JSON.stringify(ownerRefused));
+  assert.equal(ownerRefused.failure.category, 'invalid-input');
+
+  // Plain updates need no field admission and keep working in-memory.
+  const plain = await app.dispatch({
+    actionId: 'nodb427-update-title', type: 'Doc.update',
+    payload: { id: 'n1', title: 'Renamed' }, principal: bob,
+  });
+  assert.equal(plain.ok, true, JSON.stringify(plain));
+});

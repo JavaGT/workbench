@@ -160,14 +160,44 @@ function makeIs(entityRecord: EntityRecord, row: unknown, principal: unknown): R
   return is;
 }
 
-// Protecting annotations are authorization subjects of the owning entity. This
-// reuses the row grant's check registry and decision backstop; it does not add
-// a policy evaluator beside Workbench authorization.
-//
-// a policy evaluator beside Workbench authorization. An inherit-child (e.g. a
-// Transcript owning via Project) resolves its checks against the ultimate
-// parent row the same way mayRow/rowCapabilities do — the checks live on the
-// grant-owning entity's registry.
+// Bind `is` checks along the whole inherit chain: each entity's registry
+// checks bound to THAT entity's row (child row, parent row, grandparent row…),
+// loaded hop by hop through the declared `via` FKs. Collision rule (deterministic):
+// overlay root-first, so the NEAREST entity wins a duplicate check name — the
+// declaring entity's own check shadows an ancestor's, a nearer ancestor shadows
+// a farther one (the prior one-hop own-over-parent overlay, extended per hop).
+// Only the checks a body actually names are ever run; binding never auto-runs
+// a check. A missing ancestor row/record or a cycle returns null (deny).
+function makeChainIs(entityRecord: EntityRecord, row: unknown, principal: unknown): Record<string, CheckFnFunc> | null {
+  const walk = newAuthzWalk();
+  const seen = new Set<EntityRecord>();
+  const pairs: Array<{ record: EntityRecord; row: unknown }> = [];
+  let current: EntityRecord = entityRecord;
+  let currentRow: unknown = row;
+  while (true) {
+    if (seen.has(current)) return null;
+    seen.add(current);
+    pairs.push({ record: current, row: currentRow });
+    const inherited = inheritedGrant(current);
+    if (!inherited) break;
+    const parentRecord = resolveInheritedParent(current, inherited) as EntityRecord | null;
+    if (!parentRecord) return null;
+    let parentRow: unknown;
+    try { parentRow = inheritedParentRow(current, currentRow, principal, walk); } catch { return null; }
+    if (parentRow == null) return null;
+    current = parentRecord;
+    currentRow = parentRow;
+  }
+  const is: Record<string, CheckFnFunc> = {};
+  for (let index = pairs.length - 1; index >= 0; index -= 1) {
+    Object.assign(is, makeIs(pairs[index].record, pairs[index].row, principal));
+  }
+  return is;
+}
+
+// Protecting annotations are authorization subjects of the owning entity,
+// resolved through the same chain-bound checks + decision backstop — no
+// policy evaluator beside Workbench authorization.
 export async function protectingAnnotationCapabilities(
   entityRecord: EntityRecord,
   row: unknown,
@@ -178,27 +208,8 @@ export async function protectingAnnotationCapabilities(
   if (typeof access !== 'function') return { granted: false, capabilities: [] };
   try {
     const accessFn = access as FieldAccessFn;
-    let effectiveRecord = entityRecord;
-    let effectiveRow = row;
-    const seen = new Set<EntityRecord>();
-    const walk = newAuthzWalk();
-
-    while (true) {
-      const inherited = inheritedGrant(effectiveRecord);
-      if (!inherited) break;
-      if (seen.has(effectiveRecord)) return { granted: false, capabilities: [] };
-      seen.add(effectiveRecord);
-
-      const parentRow = inheritedParentRow(effectiveRecord, effectiveRow, principal, walk);
-      if (parentRow == null) return { granted: false, capabilities: [] };
-      const parentRecord = resolveInheritedParent(effectiveRecord, inherited) as EntityRecord | null;
-      if (!parentRecord) return { granted: false, capabilities: [] };
-
-      effectiveRecord = parentRecord;
-      effectiveRow = parentRow;
-    }
-
-    const is = makeIs(effectiveRecord, effectiveRow, principal);
+    const is = makeChainIs(entityRecord, row, principal);
+    if (!is) return { granted: false, capabilities: [] };
     let decision: GrantDecision | undefined;
     await resolveDecision(
       async () => {
@@ -213,12 +224,9 @@ export async function protectingAnnotationCapabilities(
     }
     return { granted: true, capabilities: decision.capabilities };
   } catch {
-    // A throwing access body (or a throwing check run-face) is a server-side
-    // fault: fail THIS span closed — an inline placeholder — mirroring the
-    // row-admission path's catch-all deny. It never aborts the whole document
-    // snapshot and never discloses the protected text to any recipient. The
-    // exception message is intentionally NOT logged: it can embed row or
-    // annotation data that must not leave the server.
+    // A throwing access body fails THIS span closed (inline placeholder),
+    // mirroring row admission's catch-all deny; the exception text is NOT
+    // logged — it can embed row/annotation data.
     getLog().debug('auth', 'protecting annotation access failed; denying span', {
       entity: entityRecord.name,
     });
@@ -226,22 +234,17 @@ export async function protectingAnnotationCapabilities(
   }
 }
 
-// Run the grant clause's `.can` body against a materialized row + principal and
-// return its decision: { granted, capabilities } from grant(...), or
-// { granted: false } from deny(...). The body runs through resolveDecision so an
-// un-awaited check fails closed instead of silently granting.
-//
-// The read-scope already decided this row is VISIBLE; the .can body decides the
-// capabilities held on it.
+// Run the grant clause's `.can` body (through resolveDecision, so an
+// un-awaited check fails closed) and return { granted, capabilities }. The
+// read-scope already decided visibility; the .can body decides capabilities.
 export async function rowCapabilities(
   entityRecord: EntityRecord,
   row: unknown,
   principal: unknown,
   walk: AuthzWalk = newAuthzWalk(),
 ): Promise<RowDecision> {
-  // A cyclic inherit graph (A → B → A) must fail closed, not recurse forever.
-  // The identity is the (entity, row) pair; a diamond that reaches the same
-  // ancestor twice is fine because the guard tracks only the CURRENT stack.
+  // Cyclic inherit graphs fail closed; the (entity,row) guard tracks only the
+  // current stack, so a diamond revisiting an ancestor after return is fine.
   const key = rowKey(entityRecord, row);
   const deny = (): RowDecision => ({ granted: false, capabilities: [], is: makeIs(entityRecord, row, principal) });
   if (walk.cycleDetected || walk.rowCapsVisiting.has(key)) {
@@ -250,13 +253,10 @@ export async function rowCapabilities(
   }
   walk.rowCapsVisiting.add(key);
   try {
-    // An inherit-child has no own `.can` body — its grant is an `inherit` directive,
-    // not a runtime clause. The capability half must resolve the parent the same way
-    // `mayRow` resolves the parent (D1): load the parent row via the `via` FK and run
-    // the PARENT's `.can`. Otherwise a no-`.can` field's `defaults` is {granted:false}
-    // and every inherit-child field without an explicit `.can` is silently unreadable
-    // — the §6 "strong-inherit is half-built" trap. `mayRow` already recurses; this
-    // is the field-defaults half of the same move (one capability-resolution path).
+    // An inherit-child's grant is an `inherit` directive, not a runtime clause:
+    // load the parent row via `via` and run the PARENT's `.can`, exactly as
+    // `mayRow` does (D1) — otherwise no-`.can` child fields would read
+    // {granted:false} defaults (§6 strong-inherit trap). One resolution path.
     const inherited = inheritedGrant(entityRecord);
     if (inherited) {
       // A child `.can` refines the inherited authority instead of replacing it:
@@ -541,27 +541,12 @@ function principalId(principal: unknown): unknown {
   return p?.id ?? 'anon';
 }
 
-// The one row-authorization decision every transport consumes.
-//
-//   - Inherit directive → load the parent row through the declared FK and recurse
-//     into the parent's mayRow decision, so inherited visibility and inherited
-//     capabilities stay one concept.
-//   - Scope-only grant → the read-scope alone decided VISIBILITY, which confers
-//     only read-class verbs (list/read/subscribe) via SCOPE_ONLY_CAPABILITIES.
-//     A scope predicate is NOT an implicit CRUD grant: create/update/remove and
-//     admin are denied unless an explicit `.can` body confers `write`/`admin`.
-//     This is the same authority rowCapabilities/fieldCapabilities report.
-//   - Own `.can` grant → run mayVerb inside a try/catch and fail CLOSED on throw
-//     (return false). A thrown `.can` body is a server bug; fail-closed denies
-//     rather than leaking the row.
-//
-// Callers own their transport's deny action (REST sendJson 403, authorizeRow
-// returns {status:403}, live return/continue/this.error, list filter skip, the
-// create hook returns false) — the decision is uniform, the rendering is not.
-//
-// `authz` (optional) overrides the mayVerb engine used — the live server injects
-// its own mayVerb param (apps/tests can customize authorization there), so it
-// passes that through; REST dispatch uses the framework default.
+// The one row-authorization decision every transport consumes (`mayRow` below):
+// inherit → recurse into the parent's decision via the FK row; scope-only →
+// read-class verbs only (a scope predicate is NOT a CRUD grant); own `.can` →
+// mayVerb inside try/catch, fail CLOSED on throw. Callers own the deny rendering
+// (403/skip/error) — the decision is uniform. `authz` optionally overrides the
+// mayVerb engine (live delivery injects its own; REST uses the default).
 function inheritedParentRow(entityRecord: EntityRecord, row: unknown, principal: unknown, walk?: AuthzWalk): unknown {
   const inherited = inheritedGrant(entityRecord);
   if (!inherited) return null;
@@ -652,12 +637,15 @@ export async function mayRow(
   }
 }
 
-// Field-level capability authority (SPEC §6, AGENTS Authorization § "one auth
-// engine"). A field with `.can(fn)` owns its capability rule — `access({ is },
-// defaults)` → grant(...)/deny(...). A field WITHOUT `.can` strong-inherits the
-// row grant: the field-readable/writable check falls through to the ROW grant's
-// read/write capability (no second auth path — the SAME `makeIs` + rowCapabilities
-// runs for both; inherit children additionally overlay their own checks below.
+// Field-level capability authority (SPEC §6 — one auth engine). A field
+// WITHOUT `.can` strong-inherits the row grant (returns `defaults`). A field
+// WITH `.can` runs `access({ is }, defaults)`: `is` binds checks along the
+// whole inherit chain (makeChainIs, nearest-wins), and when the row chain
+// CONTRIBUTES capability authority (own `.can`, bare decision, or an inherit
+// refinement — contributesCapabilities), the field decision is INTERSECTED
+// with `defaults`: every contributing ancestor refinement must hold, and a
+// child field can never regain a capability an ancestor denied. A scope-only
+// chain contributes no authority, so the field body alone decides there.
 // Principal-absent (null) = trusted query API = bypassed, mirroring `mayVerb`.
 export async function fieldCapabilities(
   entityRecord: EntityRecord,
@@ -665,13 +653,12 @@ export async function fieldCapabilities(
   row: unknown,
   principal: unknown,
 ): Promise<CapabilityDecision> {
-  const { is: inheritedIs, ...defaults } = await rowCapabilities(entityRecord, row, principal);
+  const { is: _inheritedIs, ...defaults } = await rowCapabilities(entityRecord, row, principal);
   const access = entityRecord.fields?.[fieldName]?.access;
   if (!access) return defaults;                       // strong-inherit row grant
   const accessFn = access as FieldAccessFn;
-  // For an inherit child the row decision's `is` binds the PARENT record/row;
-  // overlay this entity's own checks so child field bodies find child checks.
-  const is = { ...inheritedIs, ...makeIs(entityRecord, row, principal) };
+  const is = makeChainIs(entityRecord, row, principal);
+  if (!is) return { granted: false, capabilities: [] }; // broken/cyclic inherit chain denies
   let decision: GrantDecision | undefined;
   await resolveDecision(
     async () => {
@@ -681,9 +668,14 @@ export async function fieldCapabilities(
     [],
     { where: `the field .can body on entity('${entityRecord.name}').${fieldName}` },
   );
-  return decision && decision.granted
-    ? { granted: true, capabilities: decision.capabilities ?? [] }
-    : { granted: false, capabilities: [] };
+  if (!decision || decision.granted !== true || !Array.isArray(decision.capabilities)) {
+    return { granted: false, capabilities: [] };
+  }
+  if (contributesCapabilities(entityRecord)) {
+    if (!defaults.granted) return { granted: false, capabilities: [] };
+    return { granted: true, capabilities: decision.capabilities.filter((capability) => defaults.capabilities.includes(capability)) };
+  }
+  return { granted: true, capabilities: decision.capabilities };
 }
 
 // True iff the principal holds `capability` (read|write) on this field of this

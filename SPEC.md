@@ -19,7 +19,8 @@ shipped `scope` workbench proves is buildable) and
 **`projects/STRESS-TEST-FINDINGS.md`** (the 9-app synthesis, with per-app
 evidence under `projects/<name>/PAIN-POINTS.md`).
 
-> **Status: implemented.** The framework is built for Bun (≥1.4.5;
+> **Status: implemented.** The framework is built for Bun (CI pins Bun
+> 1.4.5;
 > node-compatible built-ins `node:http`/`crypto`/`fs`, native
 > `bun:sqlite`) plus six small runtime dependencies (`ws`, `cookie`,
 > `@mjackson/multipart-parser`, `msgpackr`, `rou3`, `lru-cache` — see

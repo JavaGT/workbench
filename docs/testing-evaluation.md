@@ -25,12 +25,14 @@ Until that slice lands, Node runs are unexpected-failure signal only.
 | CI `test` job | `emit:ts`, then the full node:test suite on Node 24 and 26 with `--test-coverage-lines=85` | browser typecheck |
 | CI `test-bun` job | the full suite again under Bun | — |
 | CI `lint`, `typecheck` jobs | lint; node typecheck only | browser typecheck |
-| Opt-in only | `test:tear*` (model + property), `test:playwright` (1 spec, serial), `test:bun`, all `bench:*` | none of these gate a merge locally |
+| Opt-in only | `test:tear*` (model `.tear.ts` only; property `*-pbt.test.mjs` files run in the default suite), `test:playwright` (1 spec, serial), all `bench:*` | none of these gate a merge locally (CI separately gates on its `test-bun` job) |
 
-Proven numbers on this base: 458 test/spec files, 153,085 lines.
-84 files are annotated-text. 87 files use `setTimeout`. 17 use the word
-sleep. 67 create their own temp directory with `mkdtemp`.
-There is one helper file in `test/helpers/`.
+Proven numbers on this base. Universe: the `scripts/run-tests.mjs` glob
+— 457 `test/**/*.test.mjs` + 1 `scripts/**/*.test.mjs`, browser spec
+excluded; lines counted with `wc -l`. 458 files, 151,788 lines.
+83 filenames contain `annotated`. 87 files use `setTimeout`. 17 use
+the word sleep (word-boundary match). 66 create their own temp
+directory with `mkdtemp`. There is one helper file in `test/helpers/`.
 
 ## What is bad, with proof
 
@@ -42,7 +44,7 @@ There is one helper file in `test/helpers/`.
    (for example #68 and #427). Each such fix proves the pattern recurs.
    A sleep-based test passes when the machine is fast and flakes when
    it is busy. It teaches nothing about the behaviour.
-3. **Setup is copy-pasted.** 67 files build their own temp database.
+3. **Setup is copy-pasted.** 66 files build their own temp database.
    A new agent must read several files to learn the one true setup.
    That is an AgentX cost paid on every task.
 4. **The default runner hides cost.** `scripts/run-tests.mjs` globs every
@@ -131,15 +133,16 @@ gets replaced or struck through — the check is Tier 0.
 3. **Timing visibility.** `run-tests.mjs` prints the slowest files.
    Split reporting by loop; keep one run.
 4. **Shared fixture helper.** One app/temp-db/client setup helper.
-   Migrate the 67 `mkdtemp` files as they are touched. No big-bang move.
+   Migrate the 66 `mkdtemp` files as they are touched. No big-bang move.
 5. **Tier labelling as touched.** Headers land when a file is edited.
    Freeze new unlabelled files from the next change onward.
 
 ## Proven vs guessed
 
 Proven (this base, counted or read): gate table, coverage 0 vs 85,
-458 files / 153,085 lines, 84 annotated files, 87 `setTimeout` files,
-17 sleep files, 67 `mkdtemp` files, stale benchmark headline,
+counts in the run-tests glob stated above (458 files / 151,788 lines
+by `wc -l`; 83 annotated filenames; 87 `setTimeout`, 17 sleep,
+66 `mkdtemp`, 1 helper file), stale benchmark headline,
 silent-broken pack.
 Guessed: per-file runtimes (not measured here), which Tier 2 files
 pin recurring bugs (needs a git-history pass per file), Scope's own

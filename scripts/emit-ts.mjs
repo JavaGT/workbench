@@ -1,6 +1,8 @@
 // Emit runtime .mjs modules from typed src/**/*.ts sources into build/.
-// Node refuses type-stripping under node_modules, so the published package
-// must ship plain .mjs while .ts remains the editable source of truth.
+// Types are stripped with esbuild's TypeScript transform (already a
+// devDependency), so this emitter runs on Bun — the only supported
+// runtime — with no Node-only APIs. The published package ships plain
+// .mjs while .ts remains the editable source of truth.
 // build/ is kept an exact image of the .ts tree WITHOUT a full wipe first:
 // stale files (no matching .ts) are deleted and only changed files are
 // rewritten, so a concurrent process importing from build/ (e.g. the node
@@ -14,8 +16,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stripTypeScriptTypes } from 'node:module';
-import { buildSync } from 'esbuild';
+import { buildSync, transformSync } from 'esbuild';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const srcRoot = join(root, 'src');
@@ -44,15 +45,23 @@ function rewriteImports(source, mapSpecifier) {
   );
 }
 
+function stripTypes(source) {
+  return transformSync(source, {
+    loader: 'ts',
+    format: 'esm',
+    // esnext: transform syntax only (drop types), never lower JS features,
+    // so emitted code stays the author's JS on a modern Bun runtime.
+    target: 'esnext',
+    logLevel: 'silent',
+  }).code;
+}
+
 function toRuntime(source, mapSpecifier = (spec) => `${spec}.mjs`) {
-  const stripped = stripTypeScriptTypes(source, {
-    filename: 'module.ts',
-  });
-  // stripTypeScriptTypes blanks stripped type-only constructs (import type,
-  // export type, interface) with whitespace, which would otherwise leave
-  // trailing-whitespace lines in every type-heavy module (git's --check flags
-  // them). The src tree has no trailing whitespace, so trimming every line is
-  // semantically safe — no template-literal content changes.
+  const stripped = stripTypes(source);
+  // Esbuild output can carry trailing whitespace on lines where type-only
+  // constructs were removed (git's --check flags them). The src tree has no
+  // trailing whitespace, so trimming every line is semantically safe — no
+  // template-literal content changes.
   return rewriteImports(stripped.replaceAll(/[ \t]+$/gm, ''), mapSpecifier);
 }
 
@@ -66,9 +75,11 @@ function browserSpecifier(spec) {
 // module source, brace-matched while ignoring braces inside strings, template
 // literals, and comments.
 function extractExportedFunction(source, name) {
-  const marker = `export function ${name}(`;
-  const start = source.indexOf(marker);
-  if (start === -1) throw new Error(`emit-ts: ${name} is not exported by source`);
+  // Esbuild may drop the inline `export` keyword (export lists are kept),
+  // so match the declaration with or without it.
+  const m = new RegExp(`(^|\n)(?:export\s+)?function\\s+${name}\\s*\\(`).exec(source);
+  if (!m) throw new Error(`emit-ts: ${name} is not exported by source`);
+  const start = m.index + (source[m.index] === '\n' ? 1 : 0);
   let depth = 0;
   let mode = 'code';
   let index = start;
@@ -110,9 +121,8 @@ function extractExportedFunction(source, name) {
 // expose. Deriving it (rather than hand-copying) keeps the browser bound to the
 // single server-side grammar.
 function structuralEndpointValidator() {
-  const familySource = stripTypeScriptTypes(
+  const familySource = stripTypes(
     readFileSync(join(srcRoot, 'annotated-text-family.ts'), 'utf8'),
-    { filename: 'annotated-text-family.ts' },
   ).replaceAll(/[ \t]+$/gm, '');
   const body = extractExportedFunction(familySource, 'assertStructuralEndpoint')
     .replace(/^export\s+/, '');

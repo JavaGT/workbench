@@ -9,7 +9,6 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const srcRoot = join(root, 'src');
 const buildRoot = join(root, 'build');
 const publicRoot = join(root, 'public');
-const nodeBinary = process.versions.bun ? (process.env.WORKBENCH_NODE_BIN ?? 'node') : process.execPath;
 
 // Every emitted .mjs under `dir` (build/ and public/ hold emitted modules).
 function walkEmitted(dir, out = []) {
@@ -19,18 +18,6 @@ function walkEmitted(dir, out = []) {
     else if (name.endsWith('.mjs')) out.push(path);
   }
   return out;
-}
-
-// TypeScript emission uses Node's stripTypeScriptTypes, which Bun does not
-// implement. Run the freshness assertions with the build runtime instead.
-function requireNodeRuntime() {
-  if (!process.versions.bun) return false;
-  const testFile = fileURLToPath(import.meta.url);
-  execFileSync(nodeBinary, ['--test', '--test-name-pattern=current against src/', testFile], {
-    cwd: root, stdio: 'pipe',
-    env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_TEST_CONTEXT')),
-  });
-  return true;
 }
 
 test('no emitted src/**/*.mjs siblings remain (src is source-only)', () => {
@@ -43,7 +30,6 @@ test('no emitted src/**/*.mjs siblings remain (src is source-only)', () => {
 });
 
 test('build/ and public/ are current against src/ (exact image)', async () => {
-  if (requireNodeRuntime()) return;
   const { emitPlan } = await import(pathToFileURL(join(root, 'scripts', 'emit-ts.mjs')).href);
   const { expected: expectedBuild, expectedPublic } = emitPlan();
   assert.ok(expectedBuild.size > 0, 'expected at least one src/**/*.ts module');
@@ -66,7 +52,7 @@ test('build/ and public/ are current against src/ (exact image)', async () => {
   // build/ is uncommitted output (gitignored), so it may not exist yet:
   // regenerate it here, then prove the emitted tree matches the plan
   // exactly, on a fresh clone with no build/ present.
-  execFileSync(nodeBinary, ['scripts/emit-ts.mjs'], { cwd: root, stdio: 'pipe' });
+  execFileSync(process.execPath, ['scripts/emit-ts.mjs'], { cwd: root, stdio: 'pipe' });
   const built = walkEmitted(buildRoot).map((p) => relative(buildRoot, p));
   assert.deepEqual(
     [...built].sort(),
@@ -83,7 +69,7 @@ test('build/ and public/ are current against src/ (exact image)', async () => {
 });
 
 test('emit:ts script rewrites without error', () => {
-  execFileSync(nodeBinary, ['scripts/emit-ts.mjs'], {
+  execFileSync(process.execPath, ['scripts/emit-ts.mjs'], {
     cwd: root,
     stdio: 'pipe',
   });

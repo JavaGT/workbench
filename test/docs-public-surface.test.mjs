@@ -23,8 +23,7 @@ test('quickstart and functionality docs exist and are linked from README', () =>
   assert.match(readme, /examples\/minimal-note\.mjs/);
 });
 
-test('functionality.md documents major public export groups from build/index.mjs', () => {
-  const index = read('build/index.mjs');
+test('functionality.md documents major public export groups from build/index.mjs', async () => {
   const func = read('docs/functionality.md');
   const mustAppear = [
     'entity', 'text', 'grant', 'scope', 'router', 'schedule', 'tick',
@@ -39,9 +38,11 @@ test('functionality.md documents major public export groups from build/index.mjs
   for (const name of mustAppear) {
     assert.ok(func.includes(name), `functionality.md should mention ${name}`);
   }
-  // Public entry still exports entity
-  assert.match(index, /export \{ entity/);
-  assert.match(index, /export \{ text,/);
+  // Public entry still exports entity and text at runtime (assert the
+  // loaded module surface, not the emitter's export-list formatting).
+  const mod = await import('../build/index.mjs');
+  assert.ok('entity' in mod, 'build/index.mjs should export entity');
+  assert.ok('text' in mod, 'build/index.mjs should export text');
 });
 
 test('quickstart names a runnable path and verification steps', () => {

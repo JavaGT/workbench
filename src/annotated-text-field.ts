@@ -14,7 +14,7 @@ import { markAnnotatedEntityProjection } from './annotated-text-history.ts';
 import { projectAnnotatedTextSnapshot } from './annotated-text-snapshot.ts';
 import { isDeleteFact, parseDeleteFact } from './annotated-text-delete-history.ts';
 import { attachAnnotatedTextCreateMetadata, assertV9AnnotatedTextOffsetEditPayload, extractAnnotatedTextCreateImports, registerAnnotatedTextCrudHandlers } from './annotated-text-crud.ts';
-import { parseAnnotationTransition } from './annotation-transition.ts';
+import { parseAnnotationTransition } from './annotated-text-transition.ts';
 import { annotatedTextProjectionEventTypes, applyAnnotatedTextNativeEvent, assertAnnotatedTextNotRetired, cleanupAnnotatedTextProtectedTargets, initializeAnnotatedText } from './annotated-text-projection.ts';
 import { applyTextOp, canonicalTextOp, createTextState, materializeText, restoreTextCheckpoint, textCheckpoint } from './annotated-text.ts';
 import { restoreTextFamily, serializeCompactTextFamilyCheckpoint } from './annotated-text-continuous.ts';

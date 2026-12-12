@@ -26,7 +26,7 @@ import { fieldHandle, bindReadScope } from '../scope-sql.ts';
 import { compileEntityAuthz } from '../authz.ts';
 import { getLog } from '../log.ts';
 import {
-  serializeField, validateMutation, flattenStruct, mergeStructValue,
+  serializeField, validateMutation, flattenStruct, mergeStructValue, NON_STRATEGY_FIELD_KINDS,
 } from '../field-strategy.ts';
 import { materializeStoredRow } from './materialize-row.ts';
 import { action, event } from '../pipeline.ts';
@@ -44,13 +44,11 @@ import { createCrudHandlers, materializeCreateDefaults } from './crud.ts';
 import { installEntityQueries, rawRow } from './query.ts';
 import { validateScheduleTrigger, autoStateScheduleTrigger, stateEffectEntries, assertSqlIdentifier, mintToken } from './schedule-compile.ts';
 import {
+  fieldKindContribution,
   hasFieldKindFeature,
   resolveFieldKindEventScope,
   validateFieldKindEntities,
 } from '../strategy/index.ts';
-// Kind modules register their contributions at load; arming the registry here
-// keeps entity compilation correct even when ddl.ts is not on the import path.
-import '../annotated-text-field.ts';
 import { scopeOf } from '../scope-handle.ts';
 import { normalizeTierDeclaration } from '../live-tier.ts';
 
@@ -337,6 +335,15 @@ export function entity<const Name extends string, const Declaration extends Reco
   // Field kinds that need compile-time validation contribute it through the
   // registry; the compiler owns no per-kind validation branches.
   validateFieldKindEntities(name, fields);
+  // Fail closed when a DDL-owning non-strategy kind has no engaged
+  // contribution: the plugin module was never loaded on this entry path.
+  // (ephemeral owns no DDL and engages the pace seam instead.)
+  for (const [fieldName, descriptor] of Object.entries(fields)) {
+    const kind = (descriptor as { kind?: unknown } | undefined)?.kind;
+    if (typeof kind === 'string' && kind !== 'ephemeral' && NON_STRATEGY_FIELD_KINDS.has(kind) && !fieldKindContribution(kind)) {
+      throw new Error(`field '${name}.${fieldName}' kind '${kind}' requires its plugin contribution registered; import the package entry (workbench) that loads it`);
+    }
+  }
 
   const { registry, readScope, scopeAst, clauses } = compileEntityAuthz(name, {
     fields,

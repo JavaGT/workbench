@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { parseAnnotationTransition } from '../build/annotation-transition.mjs';
+import { parseAnnotationTransition } from '../build/annotated-text-transition.mjs';
 
 const endpoint = (affinity) => ({ point: ['point', ['root'], affinity], basisFrontier: [] });
 

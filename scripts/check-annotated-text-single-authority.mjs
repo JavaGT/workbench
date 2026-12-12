@@ -154,6 +154,10 @@ const V16_LOG_ADAPTER = 'src/committed-log.ts';
 // decodes committed v16 rows through the strict stored parser (Finding 1,
 // round 2). It may not re-export or re-implement any v16 authority.
 const V16_FACT_READER = 'src/post-commit-effects.ts';
+// annotated-text-field is the contribution codec adapter: it delegates to
+// the authority for the registry log-event codec committed-log consumes.
+// It may import the parser/serializer but may not re-export them.
+const V16_CODEC_ADAPTER = 'src/annotated-text-field.ts';
 const V16_CONSTRUCTOR_NAME = 'constructV16RegionEvent';
 const V16_SERIALIZER_NAME = 'serializeV16OperatedEvent';
 for (const [path, source] of byRel) {
@@ -173,6 +177,12 @@ for (const [path, source] of byRel) {
     continue;
   }
   if (path === V16_FACT_READER) {
+    if (/export[^{]*(parseStoredV16OperatedEvent|serializeV16OperatedEvent|constructV16RegionEvent)/.test(source)) {
+      fail('v16 operated authority', [V16_AUTHORITY_OWNER, path]);
+    }
+    continue;
+  }
+  if (path === V16_CODEC_ADAPTER) {
     if (/export[^{]*(parseStoredV16OperatedEvent|serializeV16OperatedEvent|constructV16RegionEvent)/.test(source)) {
       fail('v16 operated authority', [V16_AUTHORITY_OWNER, path]);
     }
@@ -344,6 +354,27 @@ for (const version of [13, 15]) {
     rejected = /only operated versions 14 and 16 are replayable/.test(error.message);
   }
   if (!rejected) retiredOperatedVersion(version);
+}
+
+// Plugin seam: core modules must not import plugin modules. The only
+// allowed core importers are the package entry surfaces that re-export
+// the plugin API (index, internal, field constructors). Plugin files
+// are src/annotated-text*.ts (including the transition parser).
+{
+  const pluginFile = /(^|\/)annotated-text[^/]*\.ts$/;
+  const allowedCoreImporters = new Set(['src/index.ts', 'src/internal.ts', 'src/field.ts']);
+  for (const [path, source] of byRel) {
+    if (!path.startsWith('src/') || path.endsWith('.d.ts')) continue;
+    if (pluginFile.test(path) || allowedCoreImporters.has(path)) continue;
+    for (const line of source.split('\n')) {
+      const trimmed = line.trimStart();
+      if (trimmed.startsWith('//')) continue;
+      const m = trimmed.match(/^\s*(?:import|export)\s+(?:type\s+)?(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/);
+      if (m && /(^|\/)annotated-text[^/]*$/.test(m[1])) {
+        fail('core->plugin import', [`${path} -> ${m[1]}`]);
+      }
+    }
+  }
 }
 
 console.log('annotated-text single authority: ok');

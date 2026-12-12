@@ -14,8 +14,6 @@ import {
 import { scopeOf } from '../scope-handle.ts';
 import * as eventHandles from '../event-handle.ts';
 import { canonicalOperationViaContribution, FIELD_KIND_CONTRIBUTIONS, fieldKindContribution, resolveFieldKindEventScope, type FieldKindContribution } from '../strategy/index.ts';
-// Arms the field-kind registry for standalone CRUD/dispatch entry points.
-import '../annotated-text-field.ts';
 import { CASCADE_DESCENDANT, CASCADE_PREAUTHORIZED, CASCADE_PREIMAGE } from './removal-cascade.ts';
 import { admitRowTransition, flooredFieldNames } from '../field-admission.ts';
 import { write } from '../grant.ts';

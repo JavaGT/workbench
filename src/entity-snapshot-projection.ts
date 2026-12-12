@@ -7,7 +7,6 @@ import { projectRowForRecipient } from './entity/projection.ts';
 import { readableFieldNames } from './field-admission.ts';
 import { fieldKindContribution, fieldKindSnapshotControlReason, hasFieldKindFeature } from './strategy/index.ts';
 // Arms the field-kind registry when this projection module is loaded on its own.
-import './annotated-text-field.ts';
 import type { AuthorizationAdapter } from './authorization-adapter.ts';
 
 export interface EntityFieldDescriptor {

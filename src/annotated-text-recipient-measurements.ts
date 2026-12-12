@@ -12,21 +12,53 @@ export interface RecipientRedactionMarker {
   readonly placeholder: string;
 }
 
-function isStrictJsonValue(value: unknown, seen: Set<object> = new Set()): boolean {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
-  if (typeof value === 'number') return Number.isFinite(value);
-  if (typeof value !== 'object') return false;
-  if (seen.has(value)) return false;
+const STRICT_JSON_INVALID = Symbol('strict-json-invalid');
+
+function strictJsonCopy(value: unknown, seen: Set<object> = new Set()): unknown {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : STRICT_JSON_INVALID;
+  if (typeof value !== 'object') return STRICT_JSON_INVALID;
+  if (seen.has(value)) return STRICT_JSON_INVALID;
   seen.add(value);
   try {
-    if (Array.isArray(value)) return value.every((item) => isStrictJsonValue(item, seen));
+    if (Array.isArray(value)) {
+      if (Object.getPrototypeOf(value) !== Array.prototype) return STRICT_JSON_INVALID;
+      const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length');
+      if (lengthDescriptor === undefined || !('value' in lengthDescriptor)) return STRICT_JSON_INVALID;
+      const length = lengthDescriptor.value;
+      if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0) return STRICT_JSON_INVALID;
+      const keys = Reflect.ownKeys(value);
+      if (keys.length !== length + 1) return STRICT_JSON_INVALID;
+      for (const key of keys) {
+        if (key === 'length') continue;
+        if (typeof key !== 'string') return STRICT_JSON_INVALID;
+        const index = Number(key);
+        if (!Number.isSafeInteger(index) || index < 0 || index >= length || String(index) !== key) return STRICT_JSON_INVALID;
+      }
+      const copy: unknown[] = [];
+      for (let index = 0; index < length; index += 1) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+        if (descriptor === undefined || !('value' in descriptor) || descriptor.enumerable !== true) return STRICT_JSON_INVALID;
+        const item = strictJsonCopy(descriptor.value, seen);
+        if (item === STRICT_JSON_INVALID) return STRICT_JSON_INVALID;
+        copy.push(item);
+      }
+      return copy;
+    }
     const prototype = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) return false;
-    return Reflect.ownKeys(value).every((key) => {
-      if (typeof key !== 'string') return false;
+    if (prototype !== Object.prototype && prototype !== null) return STRICT_JSON_INVALID;
+    const copy: Record<string, unknown> = prototype === null ? Object.create(null) as Record<string, unknown> : {};
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== 'string') return STRICT_JSON_INVALID;
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      return descriptor !== undefined && 'value' in descriptor && descriptor.enumerable === true && isStrictJsonValue(descriptor.value, seen);
-    });
+      if (descriptor === undefined || !('value' in descriptor) || descriptor.enumerable !== true) return STRICT_JSON_INVALID;
+      const item = strictJsonCopy(descriptor.value, seen);
+      if (item === STRICT_JSON_INVALID) return STRICT_JSON_INVALID;
+      Object.defineProperty(copy, key, { value: item, enumerable: true, writable: true, configurable: true });
+    }
+    return copy;
+  } catch {
+    return STRICT_JSON_INVALID;
   } finally {
     seen.delete(value);
   }
@@ -41,8 +73,9 @@ function recipientRecord(value: unknown, family: string, fail: (message: string)
   if (typeof record.id !== 'string' || record.id.length === 0) return invalid();
   if (record.family !== family) return invalid();
   if (typeof record.formatVersion !== 'number' || !Number.isSafeInteger(record.formatVersion) || record.formatVersion < 1) return invalid();
-  if (!isStrictJsonValue(record.payload)) return fail(`measurement family '${family}' recipient projection is not strict JSON data`);
-  return { id: record.id, family: record.family, formatVersion: record.formatVersion, payload: record.payload };
+  const payload = strictJsonCopy(record.payload);
+  if (payload === STRICT_JSON_INVALID) return fail(`measurement family '${family}' recipient projection is not strict JSON data`);
+  return { id: record.id, family: record.family, formatVersion: record.formatVersion, payload };
 }
 
 /**

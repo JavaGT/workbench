@@ -85,6 +85,88 @@ test('recipient record payloads must be strict JSON: function, symbol, non-finit
   ]);
 });
 
+test('strict JSON arrays must be ordinary dense arrays: holes, extra keys, custom prototypes, and own toJSON are rejected', () => {
+  const withPayload = (payload) => () => [{ id: 'safe-1', family: 'words', formatVersion: 1, payload }];
+  const sparse = [];
+  sparse[2] = 'x';
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: withPayload({ items: sparse }) }), /not strict JSON data/);
+  const extraString = [1, 2];
+  extraString.extra = 'x';
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: withPayload(extraString) }), /not strict JSON data/);
+  const extraSymbol = [1, 2];
+  extraSymbol[Symbol('secret')] = 'x';
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: withPayload(extraSymbol) }), /not strict JSON data/);
+  const withToJSON = [1, 2];
+  withToJSON.toJSON = () => ({ visibleChars: 999 });
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: withPayload(withToJSON) }), /not strict JSON data/);
+  class CustomArray extends Array {}
+  const customPrototype = new CustomArray(1, 2);
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: withPayload(customPrototype) }), /not strict JSON data/);
+  const nonEnumerable = [1, 2];
+  Object.defineProperty(nonEnumerable, '1', { value: 2, enumerable: false, writable: true, configurable: true });
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: withPayload(nonEnumerable) }), /not strict JSON data/);
+});
+
+test('strict JSON array and object accessors are rejected without invoking getters', () => {
+  const withPayload = (payload) => () => [{ id: 'safe-1', family: 'words', formatVersion: 1, payload }];
+  let indexCalls = 0;
+  const indexedGetter = ['a', 'b'];
+  Object.defineProperty(indexedGetter, '1', {
+    enumerable: true,
+    configurable: true,
+    get() { indexCalls += 1; return 'SECRET'; },
+  });
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: withPayload(indexedGetter) }), /not strict JSON data/);
+  assert.equal(indexCalls, 0);
+  let toJSONCalls = 0;
+  const accessorToJSON = [1, 2];
+  Object.defineProperty(accessorToJSON, 'toJSON', {
+    enumerable: true,
+    configurable: true,
+    get() { toJSONCalls += 1; return () => ({}); },
+  });
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: withPayload(accessorToJSON) }), /not strict JSON data/);
+  assert.equal(toJSONCalls, 0);
+  let objectCalls = 0;
+  const accessorObject = {};
+  Object.defineProperty(accessorObject, 'nested', {
+    enumerable: true,
+    configurable: true,
+    get() { objectCalls += 1; return 'SECRET'; },
+  });
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: withPayload({ wrapped: accessorObject }) }), /not strict JSON data/);
+  assert.equal(objectCalls, 0);
+});
+
+test('valid nested arrays are returned as a validated copy that serializes byte-identically and never re-reads the original', () => {
+  const payload = { items: [1, [2, 3], { tags: ['a', null, true] }], empty: [], nestedEmpty: [[]] };
+  const projected = project({ measurements: canonical(['m-1']), hook: () => [{ id: 'safe-1', family: 'words', formatVersion: 1, payload }] });
+  const copy = projected[0].payload;
+  assert.equal(JSON.stringify(copy), '{"items":[1,[2,3],{"tags":["a",null,true]}],"empty":[],"nestedEmpty":[[]]}');
+  assert.equal(JSON.stringify(copy), JSON.stringify({ items: [1, [2, 3], { tags: ['a', null, true] }], empty: [], nestedEmpty: [[]] }));
+  assert.notEqual(copy, payload);
+  assert.notEqual(copy.items, payload.items);
+  assert.notEqual(copy.items[1], payload.items[1]);
+  assert.notEqual(copy.items[2], payload.items[2]);
+  payload.items.push(99);
+  payload.items[2].tags.push('SECRET');
+  assert.equal(JSON.stringify(copy), '{"items":[1,[2,3],{"tags":["a",null,true]}],"empty":[],"nestedEmpty":[[]]}');
+});
+
+test('strict JSON copies keep __proto__ as data and preserve null-prototype objects', () => {
+  const withPayload = (payload) => () => [{ id: 'safe-1', family: 'words', formatVersion: 1, payload }];
+  const protoKeyed = JSON.parse('{"__proto__":1,"a":2}');
+  const projected = project({ measurements: canonical(['m-1']), hook: withPayload(protoKeyed) });
+  assert.equal(JSON.stringify(projected[0].payload), '{"__proto__":1,"a":2}');
+  assert.equal(Object.getPrototypeOf(projected[0].payload), Object.prototype);
+  assert.equal(Object.hasOwn(projected[0].payload, '__proto__'), true);
+  const nullPrototype = Object.create(null);
+  nullPrototype.visibleChars = 7;
+  const projectedNull = project({ measurements: canonical(['m-1']), hook: withPayload(nullPrototype) });
+  assert.equal(JSON.stringify(projectedNull[0].payload), '{"visibleChars":7}');
+  assert.equal(Object.getPrototypeOf(projectedNull[0].payload), null);
+});
+
 test('families are projected independently: a no-hook family is withheld while a hooked family discloses its returned records', () => {
   const measurements = [
     ...canonical(['SECRET-words']),

@@ -1,36 +1,21 @@
-// The authorization adapter seam (S5/A2): the injectable, dependency-free
-// AUTHORIZATION half of the auth/authz split. Authentication (request →
-// principal, src/auth/session.ts) stays where it is; AUTHORIZATION (principal →
-// admission) funnels through ONE adapter instance instead of module-global
-// calls spread across REST dispatch, the route gate, and live delivery.
+// The authorization adapter seam (S5/A2): the injectable AUTHORIZATION half
+// of the auth/authz split (authentication stays in src/auth/session.ts).
+// Principal → admission funnels through ONE adapter instead of module-global
+// calls across REST dispatch, the route gate, and live delivery. Vocabulary
+// is GENERIC (entity / blob / search / action / subscription / principal /
+// policy) and denials carry a closed `reasonCode`, never row content.
 //
-// The adapter's vocabulary is GENERIC — never app nouns (no ProjectMember/Scope
-// names). Resources are keyed by `resourceCategory` (entity / blob / search /
-// action / subscription / principal / policy) and denials carry a closed
-// `reasonCode`, never row content.
+// Two boundary rules: TWO-VALUED status (S5/A1) — a non-'active' principal
+// collapses to `anonymous` before any gate, so revoked and unknown are
+// indistinguishable (real status rides the principal for statusOf() only);
+// and FAIL CLOSED — a throwing policy body yields admitted:false
+// 'policy-error', never a 500 leak.
 //
-// Two admission rules are enforced here at the boundary:
-//
-//   - TWO-VALUED status (S5/A1): a non-'active' principal collapses to
-//     `anonymous` before any row/field gate runs, so a revoked and an unknown
-//     principal are indistinguishable on the decision surface (no status
-//     oracle). The REAL status rides the principal for statusOf() — the audit
-//     reader — never on AdmissionDecision. The trace records only whether the
-//     status check PASSED (a boolean), never which non-active status applied.
-//   - FAIL CLOSED: a policy body (a `.can`/`scope` implementation) that throws
-//     yields admitted:false with reasonCode 'policy-error', never a 500 leak.
-//
-// The default adapter keeps the existing row-grant function signatures as its
-// implementation (mayRow / mayVerb / fieldCapabilities), so current callers of
-// those module functions are unchanged; transports that already inject a
-// mayVerb (live delivery) keep that injection shape untouched. The factory
-// accepts overrides so a policy adapter is buildable and testable with zero
-// HTTP, sockets, or global DB state.
-//
-// Non-entity resources (search/blob/action/plain live tables) admit through
-// the SAME seam, keyed by resourceCategory. A resource's row scope must
-// compile to constrained SQL AT REGISTRATION — a non-compilable scope throws
-// there, never falling back to loading every row and filtering in JS.
+// The default adapter keeps the row-grant signatures (mayRow / mayVerb /
+// fieldCapabilities) as its implementation; factory overrides make a policy
+// adapter buildable with zero HTTP/sockets/DB. Non-entity resources admit
+// through the same seam, and a resource scope must compile to constrained
+// SQL AT REGISTRATION — never load-all-then-filter in JS.
 
 import { getLog } from './log.ts';
 import type { Capability } from './grant.ts';
@@ -282,13 +267,14 @@ export function createAuthorizationAdapter(options: AuthorizationAdapterOptions 
     principal: Principal,
   ): Promise<{ allowed: boolean; capabilities: readonly Capability[] }> {
     if (options.mayRow) {
-      const allowed = await options.mayRow(entity, verb, row, principal);
+      // Malformed factory decisions (anything but boolean true) deny.
+      const allowed = (await options.mayRow(entity, verb, row, principal)) === true;
       if (!allowed) return { allowed: false, capabilities: [] };
       const required = VERB_CAPABILITY[verb];
       return { allowed: true, capabilities: required ? [required] : [] };
     }
     if (options.mayVerb) {
-      const allowed = await moduleMayRow(entity, verb, row, principal, options.mayVerb);
+      const allowed = (await moduleMayRow(entity, verb, row, principal, options.mayVerb)) === true;
       if (!allowed) return { allowed: false, capabilities: [] };
       const required = VERB_CAPABILITY[verb];
       return { allowed: true, capabilities: required ? [required] : [] };
@@ -372,8 +358,16 @@ export function createAuthorizationAdapter(options: AuthorizationAdapterOptions 
     if (row == null) return settle(input, trace, false, 'no-row-scope', [], resourceIdOf(input, row), operation);
 
     if (input.fieldName) {
+      // The ROW decision governs field access (intersection, fail-closed):
+      // both the row decision for this verb (factory mayRow/mayVerb when
+      // provided, else the framework grant) AND the field decision must pass.
+      // Custom fieldCapabilities can narrow, never widen past a denied row.
+      const rowDecision = await runMayRowWithCapabilities(entity, input.verb, row, collapsed);
+      trace.record(`row.may.${input.verb}`, rowDecision.allowed);
+      if (!rowDecision.allowed) return settle(input, trace, false, 'no-capability', [], resourceIdOf(input, row), operation);
       const decision = await runFieldCapabilities(entity, input.fieldName, row, collapsed);
-      const capabilityOk = decision.granted && (input.capability == null || decision.capabilities.includes(input.capability));
+      const wellFormed = decision != null && decision.granted === true && Array.isArray(decision.capabilities);
+      const capabilityOk = wellFormed && (input.capability == null || decision.capabilities.includes(input.capability));
       trace.record(`field.can.${input.fieldName}`, capabilityOk);
       if (!capabilityOk) return settle(input, trace, false, 'no-field-access', [], resourceIdOf(input, row), operation);
       return settle(input, trace, true, null, decision.capabilities, resourceIdOf(input, row), operation);

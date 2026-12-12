@@ -18,7 +18,7 @@ import { fieldKindContribution, resolveFieldKindEventScope } from '../strategy/i
 // Arms the field-kind registry for standalone CRUD/dispatch entry points.
 import '../annotated-text-field.mjs';
 import { CASCADE_DESCENDANT, CASCADE_PREAUTHORIZED, CASCADE_PREIMAGE } from './removal-cascade.mjs';
-import { admitRowTransition } from '../field-admission.mjs';
+import { admitRowTransition, flooredFieldNames } from '../field-admission.mjs';
 import { write } from '../grant.mjs';
 import { forbidden } from '../outcome.mjs';
 import { admitsInvitationRemoval, admitInvitationAcceptance } from '../auth/invitation-acceptance-authority.mjs';
@@ -168,14 +168,10 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
       const data = materializeCreateDefaults(record, { ...validatedFields, id });
       if (ownerField) data[ownerField] = principal?.id;
       attachAnnotatedTextCreateMetadata(fields, annotatedImports, data);
-      // Field write floor (#192 create path): mirror of the update floor, but
-      // evaluated against the proposed row (after defaults + owner override).
-      // Only caller-supplied fields are floored; framework defaults are not
-      // the caller's write, and history-redo replays a stored fact unfloored.
-      // With an injected adapter every supplied field is consulted; without
-      // one, only `.can` fields — the rest strong-inherit the row grant.
-      const flooredFieldNames = [...Object.keys(validatedFields), ...Object.keys(annotatedImports)]
-        .filter((fieldName) => fields[fieldName] && (authorization || typeof fields[fieldName].access === 'function'));
+      // Field write floor (#192 create path): mirror of the update floor,
+      // evaluated against the proposed row; only caller-supplied fields are
+      // floored (framework defaults are not the caller's write).
+      const floored = flooredFieldNames(fields, [...Object.keys(validatedFields), ...Object.keys(annotatedImports)], authorization);
       const finishCreate = () => {
         const events = [{
           handle: verbs.created.handle,
@@ -193,9 +189,9 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
         }));
         return { events, privateFact: { before: null, after } };
       };
-      if (flooredFieldNames.length === 0) return finishCreate();
+      if (floored.length === 0) return finishCreate();
       return withoutOrphan((async () => {
-        for (const fieldName of flooredFieldNames) {
+        for (const fieldName of floored) {
           if (!(await admitRowTransition({
             entity: record,
             verb: 'create',
@@ -326,18 +322,15 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
         if (descriptor.touch) data[fieldName] = new Date();
       }
       const updateRow = rawRow(db, name, id) ?? null;
-      // Proposed-transition admission (S5/A3): row grant/field access runs
-      // against BOTH current and proposed rows, through the injected adapter
-      // when wired, else the framework engine. An unavailable current row
-      // (in-memory kernel) skips the check, keeping pre-existing behavior.
+      // Proposed-transition admission (S5/A3): row/field access runs against
+      // BOTH current and proposed rows (adapter when wired, else framework).
       let materializedBefore;
       try {
         materializedBefore = record.findById(id);
       } catch {
         materializedBefore = null;
       }
-      // Invitation-acceptance updates run under the acceptance authority, not
-      // a write grant, so the transition check must not trip on them.
+      // Invitation-acceptance updates run under the acceptance authority.
       const acceptanceManagedUpdate = record.name === 'Invitation'
         && admitInvitationAcceptance({
           event: { handle: verbs.updated.handle         , data: data                                       },
@@ -377,13 +370,9 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
           }))) {
             throw forbidden();
           }
-          // Field write floor (#192): `.can` fields must grant write on the
-          // CURRENT row (before the edit, so it cannot grant itself). With an
-          // adapter, every supplied field is consulted; without, plain fields
-          // strong-inherit the row grant above.
-          for (const fieldName of Object.keys(validatedFields)) {
-            const descriptor = fields[fieldName];
-            if (!descriptor || (!authorization && typeof descriptor.access !== 'function')) continue;
+          // Field write floor (#192): floored fields must grant write on the
+          // CURRENT row (before the edit, so it cannot grant itself).
+          for (const fieldName of flooredFieldNames(fields, Object.keys(validatedFields), authorization)) {
             if (!(await admitRowTransition({
               entity: record,
               verb: 'update',
@@ -398,6 +387,13 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
           }
           return finishUpdate();
         })());
+      }
+      if (!materializedBefore && !acceptanceManagedUpdate
+        && flooredFieldNames(fields, Object.keys(validatedFields), authorization).length > 0) {
+        // No authoritative current row (in-memory kernel): field admission
+        // cannot run — refuse via the same async path protected creates use,
+        // so the synchronous kernel names the refusal. Never silently skip.
+        return withoutOrphan((async () => { throw forbidden(); })());
       }
       return finishUpdate();
     },

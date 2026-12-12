@@ -649,6 +649,13 @@ test('annotation empty policy is closed and compiled into its static handle', ()
   assert.equal(getAnnotatedTextCompiledMetadata(descriptor).annotationHandles.comment.empty, 'orphan');
 });
 
+test('annotation showThrough is closed with a fail-safe hideFields default (A-F5)', () => {
+  assert.throws(() => annotation('bad', { showThrough: 'everything' }), /showThrough must be/);
+  assert.equal(annotation('plain').showThrough, 'hideFields');
+  assert.equal(annotation('legacy', { showThrough: 'marker' }).showThrough, 'marker');
+  assert.equal(annotation('gone', { showThrough: 'hide' }).showThrough, 'hide');
+});
+
 test('protectingAnnotation() returns a frozen descriptor with protects', () => {
   const a = protectingAnnotation('full', { fields: {}, protects: 'base' });
   assert.equal(a.kind, 'protectingAnnotation');
@@ -1117,10 +1124,20 @@ test('T8 rejects structural extension with wrong version', () => {
 test('T8 rejects structural extension with missing required function', () => {
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8missingFn', Object.freeze({
     version: 1,
-    validate: function validate() {},
     edit: function edit() {},
     partition: function partition() {},
+    combine: function combine() {},
   })), /must have exactly/);
+});
+
+test('T8 accepts a validate-only structural extension (A-F4)', () => {
+  const validate = function validate() {};
+  registerAnnotatedTextStructuralExtension('t8validateOnly', Object.freeze({ version: 1, validate }));
+  const resolved = resolveDeclarationMeasurementExtension(measurement('m', { extension: 't8validateOnly' }));
+  assert.equal(resolved.validate, validate);
+  assert.equal(resolved.edit, undefined);
+  assert.equal(resolved.partition, undefined);
+  assert.equal(resolved.combine, undefined);
 });
 
 test('T8 rejects structural extension with unnamed function', () => {

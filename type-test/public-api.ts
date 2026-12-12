@@ -8,7 +8,7 @@ import workbench, {
   createAuditor, createDenialAuditor, isOpaqueId, sanitizeOpaqueId, noopAuditSink,
   matchRoute, noopTransport, serveStatic, sessionCookie, sessionPrincipalOf,
   sessionTokenOf, registerAnnotatedTextStructuralExtension as registerRootAnnotatedTextStructuralExtension,
-  durableHistory,
+  durableHistory, ValidationError, annotatedTextPosition,
   acknowledge, atomicOperation, claim, executeAtomicOperation, executeAtomicOperations, increment,
   isAtomicOperation, setAdd, setRemove, toggleTo,
   normalizeTierDeclaration, tierOf, isDataTier, isEntityTier, DATA_TIERS, ENTITY_TIERS, TIER_DESCRIPTIONS,
@@ -26,6 +26,8 @@ import workbench, {
   type AtomicExecution, type AtomicOperation, type AtomicOperationContext, type AtomicOperationHandler, type AtomicOperationRegistration,
   type OrdinaryRegisteredProjection, type PrivateFactRegisteredProjection,
   type DeclaredClaimedBlob, type RegisteredAction, type WorkbenchApp, type WorkbenchEntity, type WriteQueue,
+  type AnnotatedTextErrorCode, type ValidationFailureDetails,
+  type AnnotatedTextMeasurementRecipientInput, type AnnotatedTextMeasurementRecipientRecord, type AnnotatedTextMeasurementRecipientSource,
 } from 'workbench';
 import {
   assertNoFrameworkTableSql, compileBlobCensus, createBlobStore, createInvitationApi, createJobQueue, createLiveDelivery, declaredBlobField, declaredTableNames,
@@ -63,13 +65,16 @@ import {
   type AnnotatedTextFieldHandle, type AnnotatedTextOptions,
   type AnnotatedTextCanonicalDocument, type AnnotatedTextRecipientDocument,
   type AnnotatedTextRecipientWireDocument, type AnnotatedTextRecipientMaterializedDocument,
+  type AnnotatedTextRecipientWireV1Document, type AnnotatedTextRecipientWireV3Document,
+  type AnnotatedTextRecipientCompactRange, type AnnotatedTextStructuralPoint, type AnnotatedTextFrontier,
+  type AnnotatedTextOperationHandle,
 } from 'workbench/annotated-text';
 import {
   changedRange, classifyDisplayOffset, displayToWirePosition, placeholderDisplayWidth,
   scalarEnd, scalarStart,
   selectionCrossesDisplayRedaction, wireToDisplayPosition,
   type AnnotatedTextChangedRange, type AnnotatedTextCoordinatedPosition,
-  type AnnotatedTextRange, type AnnotatedTextRedactionMarker,
+  type AnnotatedTextRange, type AnnotatedTextRedactionMarker, type AnnotatedTextRedactedPositionError,
 } from 'workbench/annotated-text-coords';
 import {
   acknowledgeAndPruneSnapshot, buildAuthoringEnvelope, ensureLease, ensureStream,
@@ -134,6 +139,11 @@ registerRootAnnotatedTextStructuralExtension('wordMeasurement', {
   combine: function combine(input) {
     return { version: 1, payload: input.left?.payload ?? input.right?.payload ?? null };
   },
+});
+// A-F4: validate-only extensions are legal (edit/partition/combine optional).
+registerAnnotatedTextStructuralExtension('validateOnlyMeasurement', {
+  version: 1,
+  validate: function validate(_input) {},
 });
 registerAnnotatedTextStructuralExtension('invalidReturnMeasurement', {
   version: 1,
@@ -293,6 +303,73 @@ const materializedCapabilities: readonly string[] | null = materializedDoc.capab
 // @ts-expect-error the materialized document carries capabilities, never capabilityHints
 materializedDoc.capabilityHints;
 void [canonicalText, canonicalRanges, recipientText, recipientRanges, wireHints, materializedCapabilities];
+
+// A-F2: the wire type represents actual producer output — v1 offset ranges
+// (redacted/restricted) and v3 anchored ranges with interned point/frontier
+// tables and compact tuple ranges (fully-visible). Narrow on `version`.
+const producerV1Wire: AnnotatedTextRecipientWireV1Document = {
+  kind: 'workbench.annotatedText.recipient', version: 1, text: 'visible',
+  ranges: [{ annotationId: 'a1', start: 0, end: 7 }],
+  annotations: [{ id: 'a1', family: 'coding', fields: {} }],
+  measurements: [], orphans: [], capabilityHints: [],
+};
+const producerPoint: AnnotatedTextStructuralPoint = ['point', ['root'], 'left'];
+const producerFrontier: AnnotatedTextFrontier = [['actor-1', 1]];
+const producerV3Wire: AnnotatedTextRecipientWireV3Document = {
+  kind: 'workbench.annotatedText.recipient', version: 3, text: 'visible',
+  ranges: [['a1', 0, 0, 1, 0] satisfies AnnotatedTextRecipientCompactRange],
+  points: [producerPoint, ['point', ['element', [['actor-1', 1], 0]], 'right']],
+  frontiers: [producerFrontier],
+  annotations: [{ id: 'a1', family: 'coding', fields: {} }],
+  measurements: [], orphans: [], capabilityHints: [],
+};
+declare const producerWire: AnnotatedTextRecipientWireDocument;
+if (producerWire.version === 3) {
+  const v3Points: readonly AnnotatedTextStructuralPoint[] = producerWire.points;
+  const v3Ranges: readonly AnnotatedTextRecipientCompactRange[] = producerWire.ranges;
+  void [v3Points, v3Ranges];
+}
+if (producerWire.version === 1) {
+  const v1Start: number = producerWire.ranges[0]?.start ?? 0;
+  void v1Start;
+}
+// @ts-expect-error v3 wire ranges are compact tuples, not offset objects
+const misShapeV3Wire: AnnotatedTextRecipientWireDocument = { kind: 'workbench.annotatedText.recipient', version: 3, text: 'x', ranges: [{ annotationId: 'a1', start: 0, end: 1 }], points: [], frontiers: [], annotations: [], capabilityHints: [] };
+// @ts-expect-error points/frontiers exist only on the v3 member; narrow on version first
+producerV1Wire.points;
+void [producerV1Wire, producerV3Wire, misShapeV3Wire];
+
+// A-F3: server failures are typed. `ValidationError.failure.code` carries the
+// closed `AnnotatedTextErrorCode` vocabulary on annotated-text server paths.
+const annotatedTextErrorCodes: readonly AnnotatedTextErrorCode[] = [
+  'annotated-text-admission-refused', 'annotated-text-no-operation', 'annotated-text-region-limit', 'annotated-text-stale',
+  'authoring-lease-unavailable', 'authoring-stream-unavailable', 'position-invalid',
+  'position-no-longer-visible', 'position-redacted', 'position-stale', 'position-token-unavailable',
+];
+// @ts-expect-error not a server error code
+const unknownErrorCode: AnnotatedTextErrorCode = 'position-unknown';
+declare const caughtValidationError: ValidationError;
+const caughtFailure: ValidationFailureDetails | undefined = caughtValidationError.failure;
+const caughtCode: string | undefined = caughtFailure?.code;
+declare const redactedPositionError: AnnotatedTextRedactedPositionError;
+const redactedCode: 'position-redacted' = redactedPositionError.code;
+void [annotatedTextErrorCodes, unknownErrorCode, caughtCode, redactedCode];
+
+// Collection-level recipient hook: the hook receives canonical measurements
+// (trusted boundary) and returns complete recipient records it chooses.
+declare const recipientHookInput: AnnotatedTextMeasurementRecipientInput;
+const recipientSource: AnnotatedTextMeasurementRecipientSource = recipientHookInput.measurements[0];
+const recipientRecord: AnnotatedTextMeasurementRecipientRecord = { id: 'safe-1', family: recipientHookInput.family, formatVersion: 1, payload: { visibleChars: recipientHookInput.text.length } };
+// @ts-expect-error recipient records must carry an explicit safe ID
+const idlessRecipientRecord: AnnotatedTextMeasurementRecipientRecord = { family: 'words', formatVersion: 1, payload: {} };
+void [recipientSource, recipientRecord, idlessRecipientRecord];
+
+// A-F9: position constructor for the v9 token grammar.
+const builtPosition = annotatedTextPosition({ positionToken: 'token', offset: 2, affinity: 'left' });
+const builtOffset: number = builtPosition.offset;
+// @ts-expect-error affinity is a closed 'left' | 'right' choice
+annotatedTextPosition({ positionToken: 'token', offset: 2, affinity: 'middle' });
+void builtOffset;
 
 declare const projectedAnnotatedTextSnapshot: Record<string, unknown>;
 declare const compiledAnnotatedTextHandle: AnnotatedTextFieldHandle;
@@ -996,6 +1073,12 @@ const acknowledged = acknowledgeAndPruneSnapshot({
 });
 const acknowledgedFence: number | undefined = acknowledged?.fence;
 const family: ContinuousTextFamily = restoreTextFamilySerialized('{"id":"document-1","checkpoint":{"version":1}}');
+// @ts-expect-error a ContinuousTextFamily cannot be hand-built; it is minted by restoreTextFamilySerialized
+const forgedFamily: ContinuousTextFamily = { id: 'document-1', checkpoint: { version: 1 } };
+void forgedFamily;
+// @ts-expect-error an AnnotatedTextOperationHandle cannot be hand-built; it is minted by annotatedTextOperation
+const forgedOperationHandle: AnnotatedTextOperationHandle = { __brand: 'annotatedTextOperation', entity: 'E', field: 'body', region: Object.assign(() => { throw new Error('x'); }, { build: () => { throw new Error('x'); } }) };
+void forgedOperationHandle;
 const basis = textFamilyBasis(family);
 const basisVersion: 1 = basis.version;
 const basisFrontier: AuthoringFrontier = basis.frontier;

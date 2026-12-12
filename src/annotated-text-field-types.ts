@@ -57,12 +57,62 @@ export interface AnnotatedTextMeasurementCombineResult {
   readonly payload: unknown;
 }
 
+/** One redacted interval as a measurement recipient hook may see it: the
+ * recipient-visible marker position and placeholder only. Canonical offsets
+ * are deliberately absent, so a hook cannot derive hidden lengths. */
+export interface AnnotatedTextMeasurementRecipientRedaction {
+  readonly visibleStart: number;
+  readonly placeholder: string;
+}
+
+/** One canonical measurement handed to a `projectForRecipient` hook. The
+ * hook receives canonical payloads (which can embed hidden text or
+ * lengths): extension code is a trusted disclosure boundary running
+ * server-side, and the hook — not the framework — decides what recipient
+ * records to disclose in its place. */
+export interface AnnotatedTextMeasurementRecipientSource {
+  readonly id: string;
+  readonly formatVersion: number;
+  readonly payload: unknown;
+}
+
+/** One complete recipient measurement record explicitly returned by a
+ * `projectForRecipient` hook. The hook chooses the IDs and the record
+ * count; canonical IDs and counts never carry into a redacted projection. */
+export interface AnnotatedTextMeasurementRecipientRecord {
+  readonly id: string;
+  readonly family: string;
+  readonly formatVersion: number;
+  readonly payload: unknown;
+}
+
+/** Input to an optional collection-level measurement `projectForRecipient`
+ * hook, invoked once per measurement family when a recipient projection
+ * contains a redaction. `text` is the recipient-visible projected text and
+ * `measurements` are that family's canonical measurements. The hook must
+ * return the complete recipient record list (safe IDs, count, and payloads
+ * it chooses to disclose), or `undefined` to withhold the family's whole
+ * collection. Without a hook the collection is withheld (fail closed);
+ * fully-visible recipients receive canonical records unchanged and never
+ * invoke the hook. */
+export interface AnnotatedTextMeasurementRecipientInput {
+  readonly version: 1;
+  readonly family: string;
+  readonly measurements: readonly AnnotatedTextMeasurementRecipientSource[];
+  readonly text: string;
+  readonly redactions: readonly AnnotatedTextMeasurementRecipientRedaction[];
+}
+
 export interface AnnotatedTextStructuralExtensionSpec {
   readonly version: 1;
   readonly validate: (input: AnnotatedTextMeasurementValidationInput) => undefined;
-  readonly edit: (input: AnnotatedTextMeasurementEditInput) => AnnotatedTextMeasurementEditResult;
-  readonly partition: (input: AnnotatedTextMeasurementPartitionInput) => AnnotatedTextMeasurementPartitionResult;
-  readonly combine: (input: AnnotatedTextMeasurementCombineInput) => AnnotatedTextMeasurementCombineResult;
+  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
+  readonly edit?: (input: AnnotatedTextMeasurementEditInput) => AnnotatedTextMeasurementEditResult;
+  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
+  readonly partition?: (input: AnnotatedTextMeasurementPartitionInput) => AnnotatedTextMeasurementPartitionResult;
+  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
+  readonly combine?: (input: AnnotatedTextMeasurementCombineInput) => AnnotatedTextMeasurementCombineResult;
+  readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => readonly AnnotatedTextMeasurementRecipientRecord[] | undefined;
 }
 
 /** The structural-extension surface measurement runtimes invoke — the shape
@@ -70,9 +120,10 @@ export interface AnnotatedTextStructuralExtensionSpec {
 export interface AnnotatedTextMeasurementExtension {
   readonly version: 1;
   readonly validate: (input: unknown) => unknown;
-  readonly edit: (input: unknown) => unknown;
-  readonly partition: (input: unknown) => unknown;
-  readonly combine: (input: unknown) => unknown;
+  readonly edit?: (input: unknown) => unknown;
+  readonly partition?: (input: unknown) => unknown;
+  readonly combine?: (input: unknown) => unknown;
+  readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => readonly AnnotatedTextMeasurementRecipientRecord[] | undefined;
 }
 
 export type AnnotatedTextEditOverlapBehavior =
@@ -141,6 +192,9 @@ export type AnnotatedTextDeclaredActionDescriptor =
   | AnnotatedTextAnnotationEntityActionDescriptor
   | AnnotatedTextAnnotationEntityRemoveActionDescriptor;
 
+/** What a recipient projection does with an annotation whose ranges are all fully inside a redaction. `'hideFields'` (the fail-safe default) retains the zero-width marker range and the annotation record with empty fields; `'marker'` retains fields too (legacy behaviour — fields can quote hidden text); `'hide'` drops the range and record entirely. */
+export type AnnotatedTextShowThrough = 'marker' | 'hideFields' | 'hide';
+
 export interface AnnotatedTextAnnotationDescriptor {
   readonly kind: 'annotation';
   readonly annotationName: string;
@@ -150,6 +204,7 @@ export interface AnnotatedTextAnnotationDescriptor {
   readonly actions: Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>;
   readonly empty: 'delete' | 'orphan';
   readonly editOverlap: AnnotatedTextEditOverlapBehavior;
+  readonly showThrough: AnnotatedTextShowThrough;
 }
 
 export type AnnotatedTextProtectingAccess = (context: {
@@ -287,4 +342,5 @@ export type AnnotatedTextDeclarationEntry = {
   readonly placeholder?: string;
   readonly access?: unknown;
   readonly editOverlap?: AnnotatedTextEditOverlapBehavior;
+  readonly showThrough?: AnnotatedTextShowThrough;
 };

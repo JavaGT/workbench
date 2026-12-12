@@ -10,8 +10,10 @@
 // text, annotations, ranges, measurements, capabilityHints, orphans?}; the
 // recipient projection is {kind:'workbench.annotatedText.recipient', version:3
 // (fully-visible, anchored ranges) or version:1 (redacted/restricted, offset
-// ranges), text, ranges, annotations, measurements, capabilityHints}. The block-era
-// shapes and family shims below are marked `@deprecated`.
+// ranges), text, ranges, annotations, measurements, capabilityHints}. Version
+// map and deprecation policy: docs/annotated-text.md (`Version map and
+// deprecations`); only the legacy unified `AnnotatedTextRecipientDocument`
+// name below is `@deprecated`.
 
 export {
   annotatedText,
@@ -24,16 +26,19 @@ export {
   registerAnnotatedTextContract,
   registerAnnotatedTextStructuralExtension,
   annotatedTextAction,
+  annotatedTextPosition,
   annotatedTextAnnotationAction,
   annotatedTextCreateAction,
   annotatedTextRetireAction,
   exportAnnotatedText,
   readAnnotatedTextForRecipient,
+  ValidationError,
 } from './index.js';
 
 export type {
   AnnotatedTextOptions,
   AnnotatedTextAnnotationDescriptor,
+  AnnotatedTextShowThrough,
   AnnotatedTextProtectingAnnotationDescriptor,
   AnnotatedTextMeasurementDescriptor,
   AnnotatedTextActionDescriptor,
@@ -57,6 +62,10 @@ export type {
   AnnotatedTextMeasurementCombineSide,
   AnnotatedTextMeasurementCombineInput,
   AnnotatedTextMeasurementCombineResult,
+  AnnotatedTextMeasurementRecipientInput,
+  AnnotatedTextMeasurementRecipientRecord,
+  AnnotatedTextMeasurementRecipientSource,
+  AnnotatedTextMeasurementRecipientRedaction,
   AnnotatedTextStructuralExtensionSpec,
   AnnotatedTextAuthoringBinding,
   AnnotatedTextOperationCommand,
@@ -72,6 +81,12 @@ export type {
   AnnotatedTextMeasurement,
   AnnotatedTextRecipientRedaction,
   AnnotatedTextRecipientWireDocument,
+  AnnotatedTextRecipientWireV1Document,
+  AnnotatedTextRecipientWireV2Document,
+  AnnotatedTextRecipientWireV3Document,
+  AnnotatedTextRecipientCompactRange,
+  AnnotatedTextStructuralPoint,
+  AnnotatedTextFrontier,
   AnnotatedTextRecipientMaterializedDocument,
   AnnotatedTextRecipientDocument,
   AnnotatedTextExpectedOwningScope,
@@ -84,6 +99,8 @@ export type {
   AnnotatedTextRegionBuildInput,
   AnnotatedTextOperationRegion,
   AnnotatedTextOperationHandle,
+  AnnotatedTextErrorCode,
+  ValidationFailureDetails,
 } from './index.js';
 
 export { parseRegionEditDescriptor, isRegionEditDescriptor, annotatedTextOperation } from './index.js';

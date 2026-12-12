@@ -49,6 +49,13 @@ export interface AnnotatedTextOperationRegion {
   readonly build: (db: DbHandle, input: AnnotatedTextRegionBuildInput) => RegionEditDescriptor;
 }
 
+/** Runtime mint registry: only handles returned by `annotatedTextOperation` are trusted (the `__brand` string alone is forgeable). */
+const mintedOperationHandles = new WeakSet<object>();
+
+export function isMintedAnnotatedTextOperationHandle(handle: unknown): boolean {
+  return typeof handle === 'object' && handle !== null && mintedOperationHandles.has(handle);
+}
+
 export interface AnnotatedTextOperationHandle {
   readonly __brand: 'annotatedTextOperation';
   readonly entity: string;
@@ -134,12 +141,14 @@ export function annotatedTextOperation<E extends { name: string; fields?: Record
       input,
     }),
   });
-  return Object.freeze({
-    __brand: 'annotatedTextOperation',
+  const handle = Object.freeze({
+    __brand: 'annotatedTextOperation' as const,
     entity: entityName,
     field: fieldName,
     region: Object.freeze(region),
   });
+  mintedOperationHandles.add(handle);
+  return handle;
 }
 
 function compiledDeclarationFor(handle: AnnotatedTextOperationHandle, entities: ReadonlyMap<string, any>): { entity: any; descriptor: any; compiledMeta: any; fields: Record<string, any> } {
@@ -277,6 +286,9 @@ export function compileRegionFieldPolicy(
   entities: ReadonlyMap<string, any>,
   appDb: unknown,
 ): CompiledRegionFieldPolicy {
+  if (!isMintedAnnotatedTextOperationHandle(handle)) {
+    throw new Error('annotatedTextOperation handle was not created by annotatedTextOperation');
+  }
   const { entity, descriptor, compiledMeta, fields } = compiledDeclarationFor(handle, entities);
   const prefix = `${handle.entity}_${handle.field}`;
   const fieldGrantCheck = write;

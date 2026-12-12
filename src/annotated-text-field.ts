@@ -19,7 +19,7 @@ const ORPHAN_TABLE_SUFFIX = '_annotation_orphan_state';
 const RESERVED_ANNOTATION_FAMILIES = new Set(['orphan_state']);
 
 import type { AnnotatedTextActionDescriptor, AnnotatedTextAnnotationActionHandle, AnnotatedTextAnnotationDescriptor, AnnotatedTextAnnotationEntityActionDescriptor, AnnotatedTextAnnotationEntityRemoveActionDescriptor, AnnotatedTextAnnotationHandle, AnnotatedTextAnnotationOrProtectingDescriptor, AnnotatedTextCapabilityHandle, AnnotatedTextClientEntityHandle, AnnotatedTextCompiledFieldHandle, AnnotatedTextCompiledMetadata, AnnotatedTextContract,
-  AnnotatedTextDeclaredActionDescriptor, AnnotatedTextDeclarationEntry, AnnotatedTextDeclarationResult, AnnotatedTextEditOverlapBehavior, AnnotatedTextFieldDeclaration, AnnotatedTextMeasurementDescriptor, AnnotatedTextMeasurementExtension, AnnotatedTextMeasurementHandle, AnnotatedTextProtectingAccess, AnnotatedTextProtectingAnnotationDescriptor, AnnotatedTextStructuralExtensionSpec } from './annotated-text-field-types.ts';
+  AnnotatedTextDeclaredActionDescriptor, AnnotatedTextDeclarationEntry, AnnotatedTextDeclarationResult, AnnotatedTextEditOverlapBehavior, AnnotatedTextFieldDeclaration, AnnotatedTextMeasurementDescriptor, AnnotatedTextMeasurementExtension, AnnotatedTextMeasurementHandle, AnnotatedTextProtectingAccess, AnnotatedTextProtectingAnnotationDescriptor, AnnotatedTextStructuralExtensionSpec, AnnotatedTextShowThrough } from './annotated-text-field-types.ts';
 
 // -- Compiled metadata storage (WeakMap keyed on descriptor) --
 const compiledMeta = new WeakMap<object, AnnotatedTextCompiledMetadata>();
@@ -102,12 +102,16 @@ export function registerAnnotatedTextContract(contractName: string, contract: An
 }
 
 // -- Structural extension registry --
-// Each registered extension must provide a frozen, closed spec with exactly
-// {version: 1, validate, edit, partition, combine}. Every callback is a
-// named, synchronous function. T4 atomic split/merge orchestration will
-// call these with frozen inputs and expect closed results.
-const STRUCTURAL_SPEC_KEYS = ['version', 'validate', 'edit', 'partition', 'combine'];
-const STRUCTURAL_REQUIRED_FNS = ['validate', 'edit', 'partition', 'combine'];
+// Each registered extension must provide a frozen, closed spec with
+// {version: 1, validate} plus any subset of the optional callbacks
+// {edit, partition, combine, projectForRecipient}. Every callback present
+// must be a named, synchronous function. The runtime invokes `validate`
+// on publish/import and `projectForRecipient` under redaction; edit,
+// partition, and combine are reserved and are NOT invoked (validate-only
+// extensions are legal — authors must not be forced to write dead hooks).
+const STRUCTURAL_SPEC_KEYS = ['version', 'validate', 'edit', 'partition', 'combine', 'projectForRecipient'];
+const STRUCTURAL_REQUIRED_FNS = ['validate'];
+const STRUCTURAL_OPTIONAL_FNS = ['edit', 'partition', 'combine', 'projectForRecipient'];
 const structuralExtensions = new Map<string, AnnotatedTextStructuralExtensionSpec>();
 
 export function registerAnnotatedTextStructuralExtension(extensionName: string, spec: AnnotatedTextStructuralExtensionSpec) {
@@ -125,12 +129,13 @@ export function registerAnnotatedTextStructuralExtension(extensionName: string, 
     throw new Error(`annotatedText structural extension '${extensionName}' requires a plain spec object`);
   }
   const keys = Reflect.ownKeys(spec);
-  if (keys.length !== STRUCTURAL_SPEC_KEYS.length ||
-      keys.some((key) => typeof key !== 'string' || !STRUCTURAL_SPEC_KEYS.includes(key))) {
-    throw new Error(`annotatedText structural extension '${extensionName}' must have exactly version, validate, edit, partition, and combine own properties`);
+  if (keys.length < STRUCTURAL_REQUIRED_FNS.length + 1 || keys.length > STRUCTURAL_SPEC_KEYS.length ||
+      keys.some((key) => typeof key !== 'string' || !STRUCTURAL_SPEC_KEYS.includes(key)) ||
+      !Object.hasOwn(spec, 'version') || STRUCTURAL_REQUIRED_FNS.some((key) => !Object.hasOwn(spec, key))) {
+    throw new Error(`annotatedText structural extension '${extensionName}' must have exactly version and validate as required own properties (edit, partition, combine, and projectForRecipient optional; no other properties allowed)`);
   }
   const descriptors = Object.fromEntries(STRUCTURAL_SPEC_KEYS.map((key) => [key, Object.getOwnPropertyDescriptor(spec, key)]));
-  for (const key of STRUCTURAL_SPEC_KEYS) {
+  for (const key of keys as string[]) {
     const descriptor = descriptors[key];
     if (!descriptor || !Object.hasOwn(descriptor, 'value') || descriptor.enumerable !== true) {
       throw new Error(`annotatedText structural extension '${extensionName}' '${key}' must be an enumerable own data property`);
@@ -139,7 +144,7 @@ export function registerAnnotatedTextStructuralExtension(extensionName: string, 
   if (descriptors.version!.value !== 1) {
     throw new Error(`annotatedText structural extension '${extensionName}' requires version exactly 1`);
   }
-  for (const fnName of STRUCTURAL_REQUIRED_FNS) {
+  for (const fnName of [...STRUCTURAL_REQUIRED_FNS, ...STRUCTURAL_OPTIONAL_FNS.filter((key) => Object.hasOwn(spec, key))]) {
     const fn = descriptors[fnName]!.value;
     if (typeof fn !== 'function') {
       throw new Error(`annotatedText structural extension '${extensionName}' requires a named '${fnName}' function`);
@@ -325,7 +330,7 @@ function normalizeEditOverlap(owner: string, editOverlap: unknown): AnnotatedTex
   throw new Error(`annotation '${owner}' editOverlap must be 'remove' or { fields }`);
 }
 
-export function annotation(name: string, { appliesTo = 'text-range', cardinality = 'many', fields = {}, actions = {}, empty = 'delete', editOverlap = null }: { appliesTo?: 'text-range'; cardinality?: 'many' | 'one'; fields?: Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>; actions?: Record<string, AnnotatedTextDeclaredActionDescriptor>; empty?: 'delete' | 'orphan'; editOverlap?: 'remove' | { readonly fields: Readonly<Record<string, unknown>> } | null } = {}): AnnotatedTextAnnotationDescriptor {
+export function annotation(name: string, { appliesTo = 'text-range', cardinality = 'many', fields = {}, actions = {}, empty = 'delete', editOverlap = null, showThrough = 'hideFields' }: { appliesTo?: 'text-range'; cardinality?: 'many' | 'one'; fields?: Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>; actions?: Record<string, AnnotatedTextDeclaredActionDescriptor>; empty?: 'delete' | 'orphan'; editOverlap?: 'remove' | { readonly fields: Readonly<Record<string, unknown>> } | null; showThrough?: AnnotatedTextShowThrough } = {}): AnnotatedTextAnnotationDescriptor {
   if (typeof name !== 'string' || !IDENTIFIER.test(name)) {
     throw new Error(`annotation name '${name}' is not a valid identifier`);
   }
@@ -341,6 +346,9 @@ export function annotation(name: string, { appliesTo = 'text-range', cardinality
   if (empty !== 'delete' && empty !== 'orphan') {
     throw new Error(`annotation '${name}' empty policy must be 'delete' or 'orphan'`);
   }
+  if (showThrough !== 'marker' && showThrough !== 'hideFields' && showThrough !== 'hide') {
+    throw new Error(`annotation '${name}' showThrough must be 'marker', 'hideFields', or 'hide'`);
+  }
   // Edited-word behavior (Decision 0025 policy 4): what a text edit that
   // overlaps this family's ranges does to the overlapped annotations.
   // 'remove' deletes them; { fields } merges the patch into their stored
@@ -354,7 +362,7 @@ export function annotation(name: string, { appliesTo = 'text-range', cardinality
   return Object.freeze({
     kind: 'annotation' as const, annotationName: name, appliesTo, cardinality,
     fields: Object.freeze(frozenFields), actions: frozenActions, empty,
-    editOverlap: editOverlapBehavior,
+    editOverlap: editOverlapBehavior, showThrough,
   });
 }
 
@@ -525,6 +533,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     if (ann.empty !== 'delete' && ann.empty !== 'orphan') {
       fail(entity, field, `annotations.${name}.empty`, "must be 'delete' or 'orphan'");
     }
+    if (ann.kind === 'annotation' && ann.showThrough !== undefined && !['marker', 'hideFields', 'hide'].includes(ann.showThrough)) fail(entity, field, `annotations.${name}.showThrough`, "must be 'marker', 'hideFields', or 'hide'");
     const entry: AnnotatedTextDeclarationEntry = ann;
     const appliesTo = entry.appliesTo === undefined ? 'text-range' : entry.appliesTo;
     if (appliesTo !== 'text-range') {
@@ -635,7 +644,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
   }
 
   // Validate no unknown keys on annotation annotations
-  const ALLOWED_ANN_KEYS = new Set(['kind', 'annotationName', 'appliesTo', 'cardinality', 'fields', 'actions', 'empty', 'editOverlap', 'protects', 'placeholder', 'access']);
+  const ALLOWED_ANN_KEYS = new Set(['kind', 'annotationName', 'appliesTo', 'cardinality', 'fields', 'actions', 'empty', 'editOverlap', 'protects', 'placeholder', 'access', 'showThrough']);
   for (const ann of descriptor.annotations) {
     for (const key of Object.keys(ann)) {
       if (!ALLOWED_ANN_KEYS.has(key)) {

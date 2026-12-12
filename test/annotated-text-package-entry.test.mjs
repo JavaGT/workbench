@@ -178,9 +178,19 @@ function interfaceBlock(source, name) {
 test('recipient wire and materialized declaration shapes are distinct (issue #222)', () => {
   const declaration = readFileSync(new URL('../index.d.ts', import.meta.url), 'utf8');
 
-  const wire = interfaceBlock(declaration, 'AnnotatedTextRecipientWireDocument');
-  assert.match(wire, /readonly capabilityHints: readonly string\[\];/);
-  assert.doesNotMatch(wire, /\bcapabilities\b/);
+  // A-F2: the wire shape is a discriminated v1|v2|v3 union; capabilityHints
+  // lives on the shared wire base, points/frontiers only on v3.
+  assert.match(declaration, /export type AnnotatedTextRecipientWireDocument =\s*\n\s*\| AnnotatedTextRecipientWireV1Document\s*\n\s*\| AnnotatedTextRecipientWireV2Document\s*\n\s*\| AnnotatedTextRecipientWireV3Document;/);
+  const wireBase = interfaceBlock(declaration, 'AnnotatedTextRecipientWireDocumentBase');
+  assert.match(wireBase, /readonly capabilityHints: readonly string\[\];/);
+  const wireV1 = interfaceBlock(declaration, 'AnnotatedTextRecipientWireV1Document');
+  assert.match(wireV1, /readonly version: 1;/);
+  assert.doesNotMatch(wireV1, /points|frontiers/);
+  const wireV3 = interfaceBlock(declaration, 'AnnotatedTextRecipientWireV3Document');
+  assert.match(wireV3, /readonly version: 3;/);
+  assert.match(wireV3, /readonly points: readonly AnnotatedTextStructuralPoint\[\];/);
+  assert.match(wireV3, /readonly frontiers: readonly AnnotatedTextFrontier\[\];/);
+  assert.match(wireV3, /readonly AnnotatedTextRecipientCompactRange\[\]/);
 
   const materialized = interfaceBlock(declaration, 'AnnotatedTextRecipientMaterializedDocument');
   assert.match(materialized, /readonly capabilities: readonly string\[\] \| null;/);

@@ -61,7 +61,7 @@ export const PUBLIC_API = Object.freeze({
     named: Object.freeze([
        'annotatedText', 'annotation', 'protectingAnnotation', 'measurement',
        'annotationAction', 'annotationEntityAction', 'registerAnnotatedTextContract',
-        'registerAnnotatedTextStructuralExtension', 'annotatedTextAction', 'annotatedTextAnnotationAction', 'annotatedTextCreateAction', 'annotatedTextRetireAction', 'parseRegionEditDescriptor', 'isRegionEditDescriptor', 'annotationEntityRemoveAction', 'annotatedTextOperation', 'exportAnnotatedText', 'readAnnotatedTextForRecipient',
+        'registerAnnotatedTextStructuralExtension', 'annotatedTextAction', 'annotatedTextPosition', 'annotatedTextAnnotationAction', 'annotatedTextCreateAction', 'annotatedTextRetireAction', 'parseRegionEditDescriptor', 'isRegionEditDescriptor', 'annotationEntityRemoveAction', 'annotatedTextOperation', 'exportAnnotatedText', 'readAnnotatedTextForRecipient', 'ValidationError',
     ]),
   }),
   'workbench/annotated-text-coords': Object.freeze({

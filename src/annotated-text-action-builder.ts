@@ -76,6 +76,20 @@ function position(value: unknown, label: string): Position {
   return { positionToken: (value as { positionToken: string }).positionToken, offset: (value as { offset: number }).offset, affinity: (value as { affinity: 'left' | 'right' }).affinity };
 }
 
+/** Validate and freeze one v9 position (`{ positionToken, offset, affinity }`). This is the constructor for the token grammar; the legacy v1 thread-action grammar ({ from, to } raw offsets) is a different door and does not use it. */
+export function annotatedTextPosition(value: unknown): Position {
+  return Object.freeze(position(value, 'position'));
+}
+
+function positionPair(fromValue: unknown, toValue: unknown, label: string): { from: Position; to: Position } {
+  const from = position(fromValue, 'from');
+  const to = position(toValue, 'to');
+  if (from.positionToken === to.positionToken && from.offset > to.offset) {
+    throw new Error(`annotatedTextAction: ${label} start offset ${from.offset} is after end offset ${to.offset} for the same position token`);
+  }
+  return { from, to };
+}
+
 export function annotatedTextAction(
   entity: { name: string; fields?: Record<string, unknown> },
   field: { fieldName: string },
@@ -116,17 +130,18 @@ export function annotatedTextAction(
       edit = { kind: command.kind, at: position(command.at, 'at'), text: command.text };
       break;
     case 'text.delete':
-      edit = { kind: command.kind, from: position(command.from, 'from'), to: position(command.to, 'to') };
+      edit = { kind: command.kind, ...positionPair(command.from, command.to, 'text.delete') };
       break;
-    case 'text.replace':
+    case 'text.replace': {
       if (typeof command.text !== 'string' || command.text.length === 0) throw new Error('annotatedTextAction: replacement text must be non-empty');
-      edit = { kind: command.kind, from: position(command.from, 'from'), to: position(command.to, 'to'), text: command.text };
+      edit = { kind: command.kind, ...positionPair(command.from, command.to, 'text.replace'), text: command.text };
       break;
+    }
     case 'annotation.apply':
       if (!command.annotation || typeof command.annotation !== 'object' || Array.isArray(command.annotation)) {
         throw new Error('annotatedTextAction: annotation.apply requires annotation');
       }
-      edit = { kind: command.kind, annotation: command.annotation, from: position(command.from, 'from'), to: position(command.to, 'to') };
+      edit = { kind: command.kind, annotation: command.annotation, ...positionPair(command.from, command.to, 'annotation.apply') };
       break;
     case 'annotation.paste':
       if (!command.annotation || typeof command.annotation !== 'object' || Array.isArray(command.annotation)) {
@@ -163,7 +178,7 @@ export function annotatedTextAction(
         kind: command.kind,
         annotationId: command.annotationId,
         ...(hasFields ? { fields: command.fields } : {}),
-        ...(hasFrom ? { from: position(command.from, 'from'), to: position(command.to, 'to') } : {}),
+        ...(hasFrom ? positionPair(command.from, command.to, 'annotation.update') : {}),
       };
       break;
     }

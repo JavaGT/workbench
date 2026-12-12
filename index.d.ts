@@ -543,6 +543,8 @@ export interface TextFieldFactory {
 }
 
 export const text: TextFieldFactory;
+/** What a recipient projection does with an annotation fully inside a redaction: `'hideFields'` (fail-safe default) keeps the zero-width marker range and record with empty fields; `'marker'` also retains fields (legacy — fields can quote hidden text); `'hide'` drops range and record. */
+export type AnnotatedTextShowThrough = 'marker' | 'hideFields' | 'hide';
 export interface AnnotatedTextAnnotationDescriptor<
   Name extends string = string,
   Actions extends Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>> = Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>,
@@ -554,6 +556,7 @@ export interface AnnotatedTextAnnotationDescriptor<
   readonly fields: Readonly<Record<string, FieldDescriptor<unknown, FieldMode>>>;
   readonly actions: Actions;
   readonly empty: 'delete' | 'orphan';
+  readonly showThrough: AnnotatedTextShowThrough;
 }
 export interface AnnotatedTextProtectingAnnotationDescriptor<
   Name extends string = string,
@@ -642,6 +645,8 @@ export function annotation<
   actions?: Actions;
   empty?: 'delete' | 'orphan';
   editOverlap?: 'remove' | { readonly fields: Readonly<Record<string, unknown>> };
+  /** Fully-hidden show-through disclosure; defaults to the fail-safe `'hideFields'`. */
+  showThrough?: AnnotatedTextShowThrough;
 }): AnnotatedTextAnnotationDescriptor<Name, Actions>;
 export function protectingAnnotation<
   Name extends string,
@@ -907,14 +912,69 @@ export interface AnnotatedTextMeasurementCombineResult {
   readonly version: 1;
   readonly payload: unknown;
 }
+/** One redacted interval as a measurement recipient hook may see it: the recipient-visible marker position and placeholder only; canonical offsets (and thus hidden lengths) are absent. */
+export interface AnnotatedTextMeasurementRecipientRedaction {
+  readonly visibleStart: number;
+  readonly placeholder: string;
+}
+/** One canonical measurement handed to a `projectForRecipient` hook. The hook receives canonical payloads (which can embed hidden text or lengths): extension code is a trusted disclosure boundary running server-side, and the hook — not the framework — decides what recipient records to disclose in its place. */
+export interface AnnotatedTextMeasurementRecipientSource {
+  readonly id: string;
+  readonly formatVersion: number;
+  readonly payload: unknown;
+}
+/** One complete recipient measurement record explicitly returned by a `projectForRecipient` hook. The hook chooses the IDs and the record count; canonical IDs and counts never carry into a redacted projection. */
+export interface AnnotatedTextMeasurementRecipientRecord {
+  readonly id: string;
+  readonly family: string;
+  readonly formatVersion: number;
+  readonly payload: unknown;
+}
+/** Input to an optional collection-level measurement `projectForRecipient` hook, invoked once per measurement family only when a recipient projection contains a redaction. `text` is the recipient-visible projected text and `measurements` are that family's canonical measurements. Return the complete recipient record list (safe IDs, count, and payloads you choose to disclose), or `undefined` to withhold the family's whole collection. Without a hook the collection is withheld from redacted recipients (fail closed); fully-visible recipients receive canonical records unchanged and never invoke the hook. */
+export interface AnnotatedTextMeasurementRecipientInput {
+  readonly version: 1;
+  readonly family: string;
+  readonly measurements: readonly AnnotatedTextMeasurementRecipientSource[];
+  readonly text: string;
+  readonly redactions: readonly AnnotatedTextMeasurementRecipientRedaction[];
+}
 export interface AnnotatedTextStructuralExtensionSpec {
   readonly version: 1;
   readonly validate: (input: AnnotatedTextMeasurementValidationInput) => undefined;
-  readonly edit: (input: AnnotatedTextMeasurementEditInput) => AnnotatedTextMeasurementEditResult;
-  readonly partition: (input: AnnotatedTextMeasurementPartitionInput) => AnnotatedTextMeasurementPartitionResult;
-  readonly combine: (input: AnnotatedTextMeasurementCombineInput) => AnnotatedTextMeasurementCombineResult;
+  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
+  readonly edit?: (input: AnnotatedTextMeasurementEditInput) => AnnotatedTextMeasurementEditResult;
+  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
+  readonly partition?: (input: AnnotatedTextMeasurementPartitionInput) => AnnotatedTextMeasurementPartitionResult;
+  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
+  readonly combine?: (input: AnnotatedTextMeasurementCombineInput) => AnnotatedTextMeasurementCombineResult;
+  readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => readonly AnnotatedTextMeasurementRecipientRecord[] | undefined;
 }
 export function registerAnnotatedTextStructuralExtension(extensionName: string, spec: AnnotatedTextStructuralExtensionSpec): void;
+
+/** Closed server error-code vocabulary carried in `ValidationError.failure.code` by the annotated-text server paths (authoring basis, position, region-limit, and admission failures). Classify failures by this code, never by parsing the message. */
+export type AnnotatedTextErrorCode =
+  | 'annotated-text-admission-refused'
+  | 'annotated-text-no-operation'
+  | 'annotated-text-region-limit'
+  | 'annotated-text-stale'
+  | 'authoring-lease-unavailable'
+  | 'authoring-stream-unavailable'
+  | 'position-invalid'
+  | 'position-no-longer-visible'
+  | 'position-redacted'
+  | 'position-stale'
+  | 'position-token-unavailable';
+/** Structured details attached to a `ValidationError`. On annotated-text server paths `code` is an `AnnotatedTextErrorCode`; other framework paths may carry different string codes. */
+export interface ValidationFailureDetails {
+  readonly code?: AnnotatedTextErrorCode | (string & {});
+  readonly [detail: string]: unknown;
+}
+/** Typed validate-stage failure: thrown before any apply/persist/emit. The optional `failure` record carries structured classification details (see `AnnotatedTextErrorCode`); it is absent for plain message-only failures. */
+export class ValidationError extends Error {
+  constructor(message: string, failureDetails?: ValidationFailureDetails);
+  readonly failure: ValidationFailureDetails | undefined;
+  readonly name: 'ValidationError';
+}
 
 /** A position in the document's single continuous text frame: an opaque
  * authoring position token plus the absolute UTF-16 offset it was issued for
@@ -924,6 +984,8 @@ export interface AnnotatedTextPosition {
   readonly offset: number;
   readonly affinity: 'left' | 'right';
 }
+/** Validate and freeze one v9 position for `annotatedTextAction` commands (the token grammar). Throws on a malformed token, offset, or affinity. The legacy v1 thread-action grammar (raw `{ from, to }` offsets) is a different door and does not use this constructor. */
+export function annotatedTextPosition(position: AnnotatedTextPosition): AnnotatedTextPosition;
 /** The authoring binding every v9 command carries: one document-scoped
  * position frame, minted server-side from a stream + lease. */
 export interface AnnotatedTextAuthoringBinding {
@@ -1037,7 +1099,9 @@ export interface AnnotatedTextOperationRegion {
   (descriptor: unknown): AnnotatedTextRegionEditDescriptor;
   readonly build: (db: WorkbenchDatabase, input: AnnotatedTextRegionBuildInput) => AnnotatedTextRegionEditDescriptor;
 }
+declare const annotatedTextOperationHandleBrand: unique symbol;
 export interface AnnotatedTextOperationHandle {
+  readonly [annotatedTextOperationHandleBrand]: 'annotatedTextOperation';
   readonly __brand: 'annotatedTextOperation';
   readonly entity: string;
   readonly field: string;
@@ -1144,10 +1208,16 @@ export interface AnnotatedTextStructuralEndpoint {
   readonly point: readonly ['point', readonly ['root'] | readonly ['element', readonly [readonly [string, number], number]], 'left' | 'right'];
   readonly basisFrontier: readonly (readonly [string, number])[];
 }
-/** Wire range: offsets on the v1 (redacted) envelope, endpoints on the v2 (fully-visible) envelope. */
+/** Object-form range: offsets on the v1 (redacted) envelope, structural endpoints on the v2 (fully-visible, read-legacy) envelope and on materialized documents. The v3 wire envelope instead carries compact tuple ranges (below). */
 export type AnnotatedTextRecipientRange =
   | { readonly annotationId: string; readonly start: number; readonly end: number }
   | { readonly annotationId: string; readonly start: AnnotatedTextStructuralEndpoint; readonly end: AnnotatedTextStructuralEndpoint };
+/** One interned structural point in a v3 wire `points` table. */
+export type AnnotatedTextStructuralPoint = AnnotatedTextStructuralEndpoint['point'];
+/** One interned basis frontier in a v3 wire `frontiers` table: sorted `[actor, counter]` op ids. */
+export type AnnotatedTextFrontier = readonly (readonly [string, number])[];
+/** Compact v3 wire range: `[annotationId, startPointIndex, startFrontierIndex, endPointIndex, endFrontierIndex]` indexing the document's `points`/`frontiers` tables. */
+export type AnnotatedTextRecipientCompactRange = readonly [annotationId: string, startPoint: number, startFrontier: number, endPoint: number, endFrontier: number];
 /**
  * The materialized (client-side) blockless recipient document: one continuous
  * text frame plus document-scoped annotation ranges, as produced by
@@ -1214,14 +1284,49 @@ interface AnnotatedTextRecipientDocumentBase {
   readonly redactions?: readonly { readonly start: number; readonly end: number; readonly placeholder: string }[];
   readonly restricted?: boolean;
 }
-/**
- * Server-to-client wire envelope emitted by the recipient projection
- * (`projectAnnotatedTextRecipient`): granted capability names travel as
- * `capabilityHints`; there is no `capabilities` field on the wire.
- */
-export interface AnnotatedTextRecipientWireDocument extends AnnotatedTextRecipientDocumentBase {
+/** Fields shared by every server-to-client wire envelope version. */
+interface AnnotatedTextRecipientWireDocumentBase extends Omit<AnnotatedTextRecipientDocumentBase, 'version' | 'ranges'> {
   readonly capabilityHints: readonly string[];
 }
+/**
+ * v1 wire envelope (the only redacted/restricted form the producer emits):
+ * offset object ranges, no `points`/`frontiers` tables.
+ */
+export interface AnnotatedTextRecipientWireV1Document extends AnnotatedTextRecipientWireDocumentBase {
+  readonly version: 1;
+  readonly ranges: readonly { readonly annotationId: string; readonly start: number; readonly end: number }[];
+}
+/**
+ * v2 wire envelope: fully-visible structural-endpoint object ranges.
+ * Read-legacy only — the current producer emits v1 or v3, never v2; the
+ * client materializer still accepts v2 input.
+ */
+export interface AnnotatedTextRecipientWireV2Document extends AnnotatedTextRecipientWireDocumentBase {
+  readonly version: 2;
+  readonly ranges: readonly { readonly annotationId: string; readonly start: AnnotatedTextStructuralEndpoint; readonly end: AnnotatedTextStructuralEndpoint }[];
+}
+/**
+ * v3 wire envelope (fully-visible, anchored; the only form carrying
+ * structural endpoints): compact tuple ranges indexing deduplicated
+ * `points`/`frontiers` tables interned in first-use order.
+ */
+export interface AnnotatedTextRecipientWireV3Document extends AnnotatedTextRecipientWireDocumentBase {
+  readonly version: 3;
+  readonly ranges: readonly AnnotatedTextRecipientCompactRange[];
+  readonly points: readonly AnnotatedTextStructuralPoint[];
+  readonly frontiers: readonly AnnotatedTextFrontier[];
+}
+/**
+ * Server-to-client wire envelope emitted by the recipient projection
+ * (`readAnnotatedTextForRecipient`): granted capability names travel as
+ * `capabilityHints`; there is no `capabilities` field on the wire. Narrow
+ * on `version` before reading version-specific fields (`points`/`frontiers`
+ * and tuple ranges exist only on v3).
+ */
+export type AnnotatedTextRecipientWireDocument =
+  | AnnotatedTextRecipientWireV1Document
+  | AnnotatedTextRecipientWireV2Document
+  | AnnotatedTextRecipientWireV3Document;
 /**
  * Client materialized document returned by `materializeAnnotatedTextSnapshot`:
  * validated wire hints project into `capabilities` (`null` for restricted,

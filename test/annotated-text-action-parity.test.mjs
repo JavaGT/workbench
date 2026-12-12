@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { annotatedTextAction as publicBuilder } from '../public/workbench-annotated-text-action.mjs';
-import { annotatedTextAction as builder } from '../build/annotated-text-action-builder.mjs';
+import { annotatedTextAction as publicBuilder, annotatedTextPosition as publicPosition } from '../public/workbench-annotated-text-action.mjs';
+import { annotatedTextAction as builder, annotatedTextPosition } from '../build/annotated-text-action-builder.mjs';
+import { annotatedTextPosition as rootPosition } from '../build/index.mjs';
 import { annotatedTextAction as serverAction } from '../build/annotated-text-action.mjs';
 import { annotatedText, annotation } from '../build/field.mjs';
 import { annotatedTextClientHandle, entity, ref, grant, read } from '../build/index.mjs';
@@ -24,6 +25,32 @@ const authoring = { version: 1, stream: token('stream'), lease: token('lease'), 
 
 test('public browser re-export IS the pure builder function reference', () => {
   assert.equal(publicBuilder, builder);
+  assert.equal(publicPosition, annotatedTextPosition);
+  assert.equal(rootPosition, annotatedTextPosition);
+});
+
+test('annotatedTextPosition validates and freezes one v9 position (A-F9)', () => {
+  const pos = annotatedTextPosition({ positionToken: token('pos'), offset: 3, affinity: 'left' });
+  assert.deepEqual(pos, { positionToken: token('pos'), offset: 3, affinity: 'left' });
+  assert.ok(Object.isFrozen(pos));
+  assert.throws(() => annotatedTextPosition({ positionToken: 'short', offset: 0, affinity: 'left' }), /must be \{ positionToken, offset, affinity \}/);
+  assert.throws(() => annotatedTextPosition({ positionToken: token('pos'), offset: -1, affinity: 'left' }), /must be/);
+  assert.throws(() => annotatedTextPosition({ positionToken: token('pos'), offset: 0, affinity: 'middle' }), /must be/);
+  assert.throws(() => annotatedTextPosition({ positionToken: token('pos'), offset: 0, affinity: 'left', extra: 1 }), /must be/);
+});
+
+test('builder rejects a reversed same-token range at build time (A-F9)', () => {
+  assert.throws(() => builder(ClientDocument, ClientDocument.body, {
+    kind: 'text.delete', id: 'doc-1', authoring,
+    from: annotatedTextPosition({ positionToken: token('same'), offset: 5, affinity: 'left' }),
+    to: annotatedTextPosition({ positionToken: token('same'), offset: 2, affinity: 'right' }),
+  }), /start offset 5 is after end offset 2/);
+  const ok = builder(ClientDocument, ClientDocument.body, {
+    kind: 'text.delete', id: 'doc-1', authoring,
+    from: { positionToken: token('p1'), offset: 5, affinity: 'left' },
+    to: { positionToken: token('p2'), offset: 2, affinity: 'right' },
+  });
+  assert.equal(ok.payload.edit.kind, 'text.delete');
 });
 
 test('server annotatedTextAction matches the pure builder on representative blockless operations', () => {

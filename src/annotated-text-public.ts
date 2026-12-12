@@ -15,6 +15,7 @@ export {
 } from './annotated-text-field.ts';
 export {
   annotatedTextAction,
+  annotatedTextPosition,
   annotatedTextCreateAction,
   annotatedTextRetireAction,
 } from './annotated-text-action.ts';
@@ -22,3 +23,4 @@ export { parseRegionEditDescriptor, isRegionEditDescriptor } from './annotated-t
 export { annotatedTextOperation } from './annotated-text-region-operation.ts';
 export { exportAnnotatedText, readAnnotatedTextForRecipient } from './annotated-text-snapshot.ts';
 export { annotatedTextAnnotationAction } from './annotated-text-thread-action.ts';
+export { ValidationError, type AnnotatedTextErrorCode, type ValidationFailureDetails } from './field-strategy.ts';

@@ -8,12 +8,23 @@ import { createAnnotatedTextRecipientSource, projectAnnotatedTextRecipient } fro
 const suffix = 'recipientProjection';
 registerAnnotatedTextContract(`${suffix}Measurement`, Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension(`${suffix}Measurement`, Object.freeze({ version: 1, validate: function validate() {}, edit: function edit() {}, partition: function partition() {}, combine: function combine() {} }));
+registerAnnotatedTextContract(`${suffix}SafeMeasurement`, Object.freeze({ kind: 'measurement' }));
+registerAnnotatedTextStructuralExtension(`${suffix}SafeMeasurement`, Object.freeze({
+  version: 1, validate: function validate() {}, edit: function edit() {}, partition: function partition() {}, combine: function combine() {},
+  projectForRecipient: function projectForRecipient(input) {
+    if (input.measurements.some((m) => m.payload?.dropForRecipient === true)) return undefined;
+    return [{
+      id: 'safe-words-aggregate', family: input.family, formatVersion: 1,
+      payload: { visibleChars: input.text.length, visibleWords: input.text.split(/\s+/).filter(Boolean).length, redactions: input.redactions.length },
+    }];
+  },
+}));
 
 function descriptor() {
   const body = annotatedText({
     project: 'project', owner: 'owner',
     annotations: [annotation('coding'), protectingAnnotation('confidential', { protects: 'coding', placeholder: '[Private]', access: () => grant(read) })],
-    measurements: [measurement('words', { extension: `${suffix}Measurement` })],
+    measurements: [measurement('words', { extension: `${suffix}Measurement` }), measurement('safeWords', { extension: `${suffix}SafeMeasurement` })],
     capabilities: { 'body.read': Object.freeze({}), 'body.edit': Object.freeze({}) },
   });
   entity('RecipientProjectionDoc', {
@@ -117,10 +128,9 @@ test('denied protector redacts its range without hidden details', () => {
   assert.deepEqual(projected.redactions, [{ start: 0, end: 0, placeholder: '[Private]' }]);
   assert.deepEqual(projected.ranges, [{ annotationId: 'code', start: 0, end: 7 }]);
   assert.deepEqual(projected.annotations, [{ id: 'code', family: 'coding', fields: {} }]);
-  assert.deepEqual(projected.measurements, [
-    { id: 'm-hidden', family: 'words', formatVersion: 1, payload: { token: 'meta-hidden' } },
-    { id: 'm-visible', family: 'words', formatVersion: 1, payload: { token: 'visible' } },
-  ]);
+  // Deliberate F1 change: under partial redaction, measurements without a
+  // recipient hook are withheld fail-closed (payloads can embed hidden text).
+  assert.deepEqual(projected.measurements, []);
   assert.deepEqual(projected.capabilityHints, ['body.edit']);
   assert.equal(JSON.stringify(projected).includes('secret'), false);
   assert.equal(JSON.stringify(projected).includes('protect'), false);
@@ -194,15 +204,61 @@ test('a protector whose range does not intersect its target is not active', () =
   assert.deepEqual(projected.ranges, [{ annotationId: 'code', start: 0, end: 2 }]);
 });
 
-test('document-scoped measurements are retained on partial redaction', () => {
+test('document-scoped measurements are withheld on partial redaction without a recipient hook', () => {
   const hidden = 'SECRET';
   const c = inlineCanonical({ hidden, protectors: [{ id: 'protect', start: 7, end: 13 }] });
-  c.measurements = [{ id: 'm-a', family: 'words', formatVersion: 1, payload: { token: 'count' } }];
+  c.measurements = [
+    { id: 'm-a', family: 'words', formatVersion: 1, payload: { token: 'SECRET', hiddenLength: 6, quote: 'before SECRET after' } },
+    { id: 'm-b', family: 'safeWords', formatVersion: 1, payload: { token: 'SECRET', hiddenLength: 6 } },
+  ];
   const projected = projectAnnotatedTextForRecipient(c, descriptor(), {
     version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [],
   });
-  assert.deepEqual(projected.measurements, [{ id: 'm-a', family: 'words', formatVersion: 1, payload: { token: 'count' } }]);
-  assert.equal(JSON.stringify(projected).includes(hidden), false);
+  // No-hook family withheld; hooked family discloses only the records the
+  // hook explicitly returns — its chosen ID and aggregate payload, with no
+  // canonical ID, no hidden text, no hidden length, and no payload fields.
+  assert.deepEqual(projected.measurements, [
+    { id: 'safe-words-aggregate', family: 'safeWords', formatVersion: 1, payload: { visibleChars: 13, visibleWords: 2, redactions: 1 } },
+  ]);
+  const serialized = JSON.stringify(projected);
+  assert.equal(serialized.includes(hidden), false);
+  assert.equal(serialized.includes('hiddenLength'), false);
+});
+
+test('measurement recipient hook may withhold, and fully-visible recipients receive payloads unchanged', () => {
+  const c = inlineCanonical({ hidden: 'SECRET', protectors: [{ id: 'protect', start: 7, end: 13 }] });
+  c.measurements = [
+    { id: 'm-plain', family: 'words', formatVersion: 1, payload: { token: 'SECRET', hiddenLength: 6 } },
+    { id: 'm-safe', family: 'safeWords', formatVersion: 1, payload: { token: 'SECRET' } },
+    { id: 'm-drop', family: 'safeWords', formatVersion: 1, payload: { dropForRecipient: true } },
+  ];
+  const denied = projectAnnotatedTextForRecipient(c, descriptor(), {
+    version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [],
+  });
+  // Collection-level hook: one drop-marked canonical measurement withholds
+  // the family's whole collection; the plain family is withheld too.
+  assert.deepEqual(denied.measurements, []);
+  const allowed = projectAnnotatedTextForRecipient(c, descriptor(), {
+    version: 1, protectors: [{ protectorId: 'protect', outcome: 'allow' }], capabilityHints: [],
+  });
+  assert.deepEqual(allowed.measurements, c.measurements);
+});
+
+test('redacted measurements carry no canonical IDs or count: constant hook output is independent of secret IDs and hidden-dependent count', () => {
+  const decisions = { version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [] };
+  const build = (ids) => {
+    const c = inlineCanonical({ hidden: 'SECRET', protectors: [{ id: 'protect', start: 7, end: 13 }] });
+    c.measurements = ids.map((id) => ({ id, family: 'safeWords', formatVersion: 1, payload: { token: 'SECRET' } }));
+    return projectAnnotatedTextForRecipient(c, descriptor(), decisions);
+  };
+  const one = build(['SECRET-one']);
+  const three = build(['SECRET-one', 'SECRET-two-longer', 'SECRET-three']);
+  assert.deepEqual(three.measurements, one.measurements);
+  assert.deepEqual(one.measurements.map((m) => m.id), ['safe-words-aggregate']);
+  const serialized = JSON.stringify(three);
+  assert.equal(serialized.includes('SECRET-one'), false);
+  assert.equal(serialized.includes('SECRET-two'), false);
+  assert.equal(serialized.includes('SECRET-three'), false);
 });
 
 test('overlapping denied ranges merge to one marker and nesting uses every denied span', () => {
@@ -358,8 +414,65 @@ test('annotation fully inside a redaction shows through at the redaction marker'
     { annotationId: 'inner', start: 7, end: 7 },
   ]);
   assert.deepEqual(projected.annotations.map((a) => a.id), ['code', 'inner']);
-  assert.deepEqual(projected.annotations.find((a) => a.id === 'inner').fields, { note: 'inside' });
+  // Deliberate A-F5 change: the fail-safe default 'hideFields' strips fields
+  // of annotations retained only at the marker (fields can quote hidden text).
+  assert.deepEqual(projected.annotations.find((a) => a.id === 'inner').fields, {});
   assert.equal(JSON.stringify(projected).includes('SECRET'), false);
+});
+
+function descriptorWithShowThrough(showThrough) {
+  const body = annotatedText({
+    project: 'project', owner: 'owner',
+    annotations: [annotation('coding', { showThrough }), protectingAnnotation('confidential', { protects: 'coding', placeholder: '[Private]', access: () => grant(read) })],
+    measurements: [measurement('words', { extension: `${suffix}Measurement` })],
+    capabilities: { 'body.read': Object.freeze({}), 'body.edit': Object.freeze({}) },
+  });
+  entity('RecipientProjectionDoc', { project: ref('Project'), owner: ref('User'), body });
+  return body;
+}
+
+function showThroughCanonical() {
+  const text = 'before SECRET after';
+  return {
+    kind: 'workbench.annotatedText.canonical', version: 1, text,
+    annotations: [
+      { id: 'code', family: 'coding', fields: {} },
+      { id: 'inner', family: 'coding', fields: { note: 'inside' } },
+      { id: 'protect', family: 'confidential', fields: {}, protectedTargetIds: ['code'] },
+    ],
+    ranges: [
+      { annotationId: 'code', start: 0, end: text.length },
+      { annotationId: 'inner', start: 7, end: 13 },
+      { annotationId: 'protect', start: 7, end: 13 },
+    ],
+    measurements: [], capabilityHints: [], orphans: [],
+  };
+}
+
+test("showThrough 'marker' retains fully-hidden annotation fields (legacy opt-in)", () => {
+  const projected = projectAnnotatedTextForRecipient(showThroughCanonical(), descriptorWithShowThrough('marker'), {
+    version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [],
+  });
+  assert.deepEqual(projected.annotations.find((a) => a.id === 'inner').fields, { note: 'inside' });
+  assert.deepEqual(projected.ranges.at(-1), { annotationId: 'inner', start: 7, end: 7 });
+});
+
+test("showThrough 'hide' drops fully-hidden annotations entirely", () => {
+  const projected = projectAnnotatedTextForRecipient(showThroughCanonical(), descriptorWithShowThrough('hide'), {
+    version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [],
+  });
+  assert.deepEqual(projected.annotations.map((a) => a.id), ['code']);
+  assert.equal(projected.ranges.some((r) => r.annotationId === 'inner'), false);
+});
+
+test('partially visible annotations keep their fields under the hideFields default', () => {
+  const c = showThroughCanonical();
+  c.annotations.find((a) => a.id === 'inner').fields = { note: 'span' };
+  c.ranges.find((r) => r.annotationId === 'inner').start = 0;
+  const projected = projectAnnotatedTextForRecipient(c, descriptorWithShowThrough('hideFields'), {
+    version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [],
+  });
+  assert.deepEqual(projected.annotations.find((a) => a.id === 'inner').fields, { note: 'span' });
 });
 
 test('orphan projection passes safe fields and excludes savedRange', () => {

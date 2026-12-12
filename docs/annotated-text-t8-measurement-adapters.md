@@ -13,7 +13,7 @@
 
 ## Delivery Cutover
 
-- `registerAnnotatedTextStructuralExtension(name, spec)` is exported from both `workbench` and `workbench/annotated-text` as the supported consumer registry for structural measurement adapters. Each spec is a frozen plain object with exactly five enumerable own data properties: `{version: 1, validate, edit, partition, combine}`. Every callback is made frozen at registration and must be a named direct synchronous function; async, bound, and proxied callbacks are rejected.
+- `registerAnnotatedTextStructuralExtension(name, spec)` is exported from both `workbench` and `workbench/annotated-text` as the supported consumer registry for structural measurement adapters. Each spec is a frozen plain object with `{version: 1, validate}` plus any subset of the optional callbacks `{edit, partition, combine, projectForRecipient}` (validate-only extensions are legal). Every callback present is made frozen at registration and must be a named direct synchronous function; async, bound, and proxied callbacks are rejected.
 - The structural adapter name must match a registered semantic contract of kind `'measurement'`. Declaration validation enforces a dual check: the extension name must resolve in the semantic `contractRegistry` (with kind `'measurement'`) **and** in the `structuralExtensions` registry. An extension with a semantic contract but no structural adapter, or a structural adapter but no semantic contract, is rejected at compile time.
 - Measurement declarations with `extension: null` are rejected at compile time. An extension is mandatory for every measurement.
 - No lifecycle, family history, or Scope changes are introduced at T8. The adapter registry exists for T4 atomic split/merge orchestration.
@@ -41,15 +41,16 @@ registerAnnotatedTextStructuralExtension('myExt', Object.freeze({
 | Key         | Value                       |
 |-------------|-----------------------------|
 | `version`   | `1` (exact)                 |
-| `validate`  | Named synchronous function  |
-| `edit`      | Named synchronous function  |
-| `partition` | Named synchronous function  |
-| `combine`   | Named synchronous function  |
+| `validate`  | Named synchronous function (required; invoked on publish/import)  |
+| `edit`      | Named synchronous function (optional; reserved, not invoked)  |
+| `partition` | Named synchronous function (optional; reserved, not invoked)  |
+| `combine`   | Named synchronous function (optional; reserved, not invoked)  |
+| `projectForRecipient` | Named synchronous function (optional; invoked under redaction)  |
 
 ### Rejection Rules
 
 - `version !== 1` → `requires version exactly 1`
-- Unknown, missing, or symbolic key → `must have exactly version, validate, edit, partition, and combine own properties`
+- Unknown, or missing required (`version`/`validate`), or symbolic key → `must have exactly version and validate as required own properties (edit, partition, combine, and projectForRecipient optional; no other properties allowed)`
 - Non-enumerable or accessor required key → `must be an enumerable own data property`
 - Unnamed function → `must be a named function`
 - Async, bound, or proxied callback → `must be a direct synchronous function`
@@ -75,9 +76,8 @@ Adapters receive frozen inputs and opaque JSON payloads packed in the `measureme
 - `validate({ version: 1, formatVersion, blockText, payload })` returns `undefined` or throws.
 - `partition({ version: 1, formatVersion, blockText, utf16Offset, payload })` returns `{ version: 1, leftPayload, rightPayload }`.
 - `combine({ version: 1, formatVersion, blockText, left, right })` returns `{ version: 1, payload }`; each non-null side is `{ blockText, payload }`.
-- `edit` remains a required reserved callback, but is not currently invoked by the runtime. Its named public input and result aliases are both `unknown`; consumers must not depend on an edit input shape or result behavior until a supported edit contract is introduced.
-
-Partition and combine are called twice and must return deterministic JSON-compatible results. Outputs are validated before persistence. Structural split/merge admission invokes the adapters; projection never does.
+- `edit`, `partition`, and `combine` remain reserved optional callbacks, but are not currently invoked by the runtime (validate-only extensions are legal; authors must not be forced to write dead hooks). Their named public input/result aliases are `unknown` for edit; consumers must not depend on their input shapes or result behavior until a supported contract is introduced (wiring them in or removing them is a follow-up breaking decision).
+- `projectForRecipient({ version: 1, family, measurements, text, redactions })` is a collection-level hook invoked once per measurement family only when a recipient projection contains a redaction. `measurements` are that family's canonical measurements — payloads included — so extension code is a trusted server-side disclosure boundary: the hook must return the complete recipient record list (`{ id, family, formatVersion, payload }` records with IDs, count, and payloads chosen by the hook, all strict JSON), or `undefined` to withhold the family's whole collection. Canonical IDs, counts, and payloads never carry into a redacted projection on their own. Without this hook, the collection is withheld from redacted recipients (fail closed); fully-visible recipients receive canonical records unchanged and never invoke the hook.
 
 ## Runtime
 

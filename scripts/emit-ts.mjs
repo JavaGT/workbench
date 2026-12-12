@@ -1,6 +1,10 @@
 // Emit runtime .mjs modules from typed src/**/*.ts sources into build/.
-// Node refuses type-stripping under node_modules, so the published package
-// must ship plain .mjs while .ts remains the editable source of truth.
+// Note: esbuild strips comments and normalizes quotes in emitted files,
+// so tests must never assert on comment text in build/ or public/ leaves.
+// Types are stripped with esbuild's TypeScript transform (already a
+// devDependency), so this emitter runs on Bun — the only supported
+// runtime — with no Node-only APIs. The published package ships plain
+// .mjs while .ts remains the editable source of truth.
 // build/ is kept an exact image of the .ts tree WITHOUT a full wipe first:
 // stale files (no matching .ts) are deleted and only changed files are
 // rewritten, so a concurrent process importing from build/ (e.g. the node
@@ -14,8 +18,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stripTypeScriptTypes } from 'node:module';
-import { buildSync } from 'esbuild';
+import { buildSync, transformSync } from 'esbuild';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const srcRoot = join(root, 'src');
@@ -44,15 +47,26 @@ function rewriteImports(source, mapSpecifier) {
   );
 }
 
+function stripTypes(source) {
+  return transformSync(source, {
+    loader: 'ts',
+    // No `format`: esbuild's default preserves the source's inline
+    // `export function`/`export const` declarations. `format: 'esm'`
+    // would normalize them into a bottom export list, breaking the
+    // structural source assertions in the test suite for no gain.
+    // esnext: transform syntax only (drop types), never lower JS features,
+    // so emitted code stays the author's JS on a modern Bun runtime.
+    target: 'esnext',
+    logLevel: 'silent',
+  }).code;
+}
+
 function toRuntime(source, mapSpecifier = (spec) => `${spec}.mjs`) {
-  const stripped = stripTypeScriptTypes(source, {
-    filename: 'module.ts',
-  });
-  // stripTypeScriptTypes blanks stripped type-only constructs (import type,
-  // export type, interface) with whitespace, which would otherwise leave
-  // trailing-whitespace lines in every type-heavy module (git's --check flags
-  // them). The src tree has no trailing whitespace, so trimming every line is
-  // semantically safe — no template-literal content changes.
+  const stripped = stripTypes(source);
+  // Esbuild output can carry trailing whitespace on lines where type-only
+  // constructs were removed (git's --check flags them). The src tree has no
+  // trailing whitespace, so trimming every line is semantically safe — no
+  // template-literal content changes.
   return rewriteImports(stripped.replaceAll(/[ \t]+$/gm, ''), mapSpecifier);
 }
 
@@ -66,8 +80,15 @@ function browserSpecifier(spec) {
 // module source, brace-matched while ignoring braces inside strings, template
 // literals, and comments.
 function extractExportedFunction(source, name) {
-  const marker = `export function ${name}(`;
-  const start = source.indexOf(marker);
+  // Esbuild may drop the inline `export` keyword (export lists are kept),
+  // so match the declaration with or without it.
+  const needle = `function ${name}(`;
+  let start = -1;
+  for (let at = source.indexOf(needle); at !== -1; at = source.indexOf(needle, at + 1)) {
+    const lineStart = source.lastIndexOf('\n', at) + 1;
+    const prefix = source.slice(lineStart, at);
+    if (prefix === '' || prefix === 'export ') { start = lineStart; break; }
+  }
   if (start === -1) throw new Error(`emit-ts: ${name} is not exported by source`);
   let depth = 0;
   let mode = 'code';
@@ -110,9 +131,8 @@ function extractExportedFunction(source, name) {
 // expose. Deriving it (rather than hand-copying) keeps the browser bound to the
 // single server-side grammar.
 function structuralEndpointValidator() {
-  const familySource = stripTypeScriptTypes(
+  const familySource = stripTypes(
     readFileSync(join(srcRoot, 'annotated-text-family.ts'), 'utf8'),
-    { filename: 'annotated-text-family.ts' },
   ).replaceAll(/[ \t]+$/gm, '');
   const body = extractExportedFunction(familySource, 'assertStructuralEndpoint')
     .replace(/^export\s+/, '');

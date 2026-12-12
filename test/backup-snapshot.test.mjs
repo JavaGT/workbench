@@ -657,7 +657,7 @@ test('backup and recovery share one crash-safety authority', { timeout: 120000 }
   // Structural: both emitted loops import the shared module and neither keeps
   // a private copy of the invariants.
   for (const [name, code] of [['backup', backupRuntime], ['recovery', recoveryRuntime]]) {
-    assert.match(code, /from '\.\/backup\/safety\.mjs'/, `${name} imports the shared authority`);
+    assert.match(code, /from ['"]\.\/backup\/safety\.mjs['"]/, `${name} imports the shared authority`);
     for (const local of [
       'isCompleteBackupDir', 'isDirectory', 'quickCheckOf', 'schemaIdentityOf',
       'verifyMaterialization', 'verifyRestoreMaterialization', 'moveToQuarantine', 'formatTimestamp',

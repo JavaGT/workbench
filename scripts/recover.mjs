@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // S1/A4 recovery CLI entry (spec 3): drive the library recover() API from the
 // command line without interactive prompting (the Operator — Scope, S8 — owns
 // interactive prompting).

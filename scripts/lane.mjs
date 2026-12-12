@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Managed Workbench lanes keep authoring out of the canonical checkout.
 // A lane is a worktree plus an explicit path claim; GitHub or an owner-authorized
 // local fast-forward is the integration step, so this tool never merges silently.

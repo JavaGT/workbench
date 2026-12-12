@@ -97,6 +97,14 @@ Map of modules to loops: `docs/architecture-map.md`.
   (`pnpm setup:hooks`, [issue #129](https://github.com/JavaGT/workbench/issues/129)) still
   re-emits and refuses pushes when the committed generated `public/` leaves
   are stale.
+- **Bun is the only supported runtime** (`engines.bun >=1.4.5`): no Node
+  driver branch, no node:test runner, no Node CI jobs. The `ws` package remains
+  as a library running on Bun inside `listen()`'s HTTP-server skin;
+  `Bun.serve` hosts use `live-delivery-bun-ws.ts` instead. Adding a second
+  runtime back needs a consumer who actually runs it. CI installs use
+  standalone pnpm; pnpm may still invoke runner-provided Node for dependency
+  lifecycle scripts (e.g. esbuild's postinstall) — no Workbench code, test,
+  or typecheck runs on Node.
 
 ### Grammar modules are load-bearing
 

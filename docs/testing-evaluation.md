@@ -11,21 +11,22 @@ consumer, already runs Bun only — proven from its `package.json`:
 `engines: { bun: >=1.4.5 }` and dev/build/preview scripts all via
 `bun`/`bunx --bun`. So Bun-only does not break the real consumer.
 Consequence for testing: the Node rows in the table below are legacy
-transition state, not a promise. The follow-up code slice removes the
-Node SQLite driver branch and dialect wrapper, the Node WebSocket
-skin (`ws`) beside the Bun.serve skin, the Node CI matrix and
-setup-node steps, `engines.node`, and the node:test runner script.
-Until that slice lands, Node runs are unexpected-failure signal only.
+transition state, not a promise. Follow-up landed 2026-12-13 in the
+bun-only lane: Node SQLite driver branch and dialect wrapper, Node CI
+matrix and setup-node steps, `engines.node`, and the node:test runner
+script are removed. The `ws` package stays as a library running on Bun
+inside `listen()`'s HTTP-server skin (Bun.serve hosts use the Bun.serve
+skin); it is not a second runtime.
 
 ## What runs today
 
 | Gate | Runs | Misses |
 | --- | --- | --- |
-| `pnpm verify:concise` (local) | lint, typecheck, browser typecheck, 5 `check:*` scripts, full `pnpm test` | coverage, Bun, Tear model, Playwright, bench |
-| CI `test` job | `emit:ts`, then the full node:test suite on Node 24 and 26 with `--test-coverage-lines=85` | browser typecheck |
-| CI `test-bun` job | the full suite again under Bun | — |
-| CI `lint`, `typecheck` jobs | lint; node typecheck only | browser typecheck |
-| Opt-in only | `test:tear*` (model `.tear.ts` only; property `*-pbt.test.mjs` files run in the default suite), `test:playwright` (1 spec, serial), all `bench:*` | none of these gate a merge locally (CI separately gates on its `test-bun` job) |
+| `pnpm verify:concise` (local) | lint, typecheck, browser typecheck, 5 `check:*` scripts, full `pnpm test` | coverage gate (separate script), Tear model, Playwright, bench |
+| CI `test` job | `pnpm install`, then `bun scripts/check-coverage.mjs` (full Bun suite + 85% coverage gate, one run) | — |
+| CI `lint` job | `bunx --bun eslint` full repo | — |
+| CI `typecheck` job | `bunx --bun tsrs` + browser tsrs | — |
+| Opt-in only | `test:tear*` (model `.tear.ts` only; property `*-pbt.test.mjs` files run in the default suite), `test:playwright` (1 spec, serial), all `bench:*` | none of these gate a merge, locally or in CI |
 
 Proven numbers on this base. Universe: the `scripts/run-tests.mjs` glob
 — 457 `test/**/*.test.mjs` + 1 `scripts/**/*.test.mjs`, browser spec
@@ -39,6 +40,8 @@ directory with `mkdtemp`. There is one helper file in `test/helpers/`.
 1. **Two coverage truths.** Local `test:coverage` runs
    `check-coverage.mjs 0` — a 0% threshold cannot fail. CI enforces 85%
    through a node flag on a different script. Same project, two answers.
+   (Fixed in the bun-only lane: one threshold in `check-coverage.mjs`,
+   local and CI identical.)
 2. **Timing is guessed in tests.** 87 files reach for `setTimeout`.
    Recent merges replaced fixed sleeps with polling deadlines
    (for example #68 and #427). Each such fix proves the pattern recurs.
@@ -103,7 +106,7 @@ the behaviour goes to Tier 1, the pin goes to the loop suite.
 
 ### Tier 3 — expensive proof. Scheduled, labelled. Never quoted stale.
 
-Tear model runs, legacy Node parity (deleted with the Node code),
+Tear model runs,
 Playwright, full benchmarks.
 Each run records commit SHA, machine, and seed where relevant.
 A result with no commit is labelled directional, in the file that

@@ -1,16 +1,9 @@
-// sqlite-driver.ts — cross-runtime SQLite driver seam (issue #284).
+// sqlite-driver.ts — Bun SQLite driver seam (issue #284).
 //
-// CONTRACT: Workbench targets both Node (`node:sqlite`) and Bun (`bun:sqlite`).
-// This module is the single runtime-detection seam that loads the active
-// engine's built-in SQLite module and presents a uniform `node:sqlite`
-// `DatabaseSync`-compatible surface across both runtimes.
-//
-// On Node: `openSqliteDatabase()` returns the native `DatabaseSync` instance
-// directly (zero wrapper overhead; `instanceof DatabaseSync` stays true) and
-// `backupDatabase()` delegates directly to `node:sqlite`'s `backup()`.
-//
-// On Bun: `openSqliteDatabase()` wraps `bun:sqlite`'s `Database` behind a thin
-// `DatabaseSync`-shaped facade that normalizes all 6 engine divergences:
+// CONTRACT: Bun is the only supported runtime. This module loads
+// `bun:sqlite` and wraps its `Database` behind a thin
+// `DatabaseSync`-shaped facade (the surface callers were written against
+// when Node was also supported) that normalizes all 6 engine divergences:
 //   1. Strict named parameter binding (`{ strict: true, readonly, create }`):
 //      un-prefixed `{ param: val }` objects bind to `:param` identically to
 //      `node:sqlite`, and missing parameters throw instead of binding NULL.
@@ -33,14 +26,11 @@
 
 import { randomUUID } from 'node:crypto';
 import { renameSync, rmSync } from 'node:fs';
-import type { DatabaseSync as NodeDatabaseSync, DatabaseSyncOptions as NodeDatabaseSyncOptions } from 'node:sqlite';
 import { setForeignKeys, type DbHandle } from './driver.ts';
 
-export type SqliteRuntime = 'bun' | 'node';
+export type SqliteRuntime = 'bun';
 
-const isBunRuntime = typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined';
-
-export const SQLITE_RUNTIME: SqliteRuntime = isBunRuntime ? 'bun' : 'node';
+export const SQLITE_RUNTIME: SqliteRuntime = 'bun';
 
 export interface SqliteOpenOptions {
   readonly readOnly?: boolean;
@@ -116,26 +106,7 @@ interface BunSqliteModule {
   ) => BunRawDatabase;
 }
 
-interface NodeSqliteModule {
-  DatabaseSync: new (location: string, options?: NodeDatabaseSyncOptions) => NodeDatabaseSync;
-  backup: (
-    sourceDb: NodeDatabaseSync,
-    path: string,
-    options?: SqliteBackupOptions,
-  ) => Promise<number>;
-}
-
-const NODE_SQLITE_SPECIFIER = 'node:sqlite';
-const BUN_SQLITE_SPECIFIER = 'bun:sqlite';
-
-let nodeSqlite: NodeSqliteModule | null = null;
-let bunSqlite: BunSqliteModule | null = null;
-
-if (isBunRuntime) {
-  bunSqlite = (await import(BUN_SQLITE_SPECIFIER)) as BunSqliteModule;
-} else {
-  nodeSqlite = (await import(NODE_SQLITE_SPECIFIER)) as NodeSqliteModule;
-}
+const bunSqlite = (await import('bun:sqlite')) as unknown as BunSqliteModule;
 
 // ---- Bun facade -----------------------------------------------------------
 
@@ -233,8 +204,8 @@ class BunSqliteDatabase implements SqliteDatabase {
     }
 
     this.#raw = readOnlyMemory
-      ? new bunSqlite!.Database(effectiveLocation, { strict: true })
-      : new bunSqlite!.Database(effectiveLocation, {
+      ? new bunSqlite.Database(effectiveLocation, { strict: true })
+      : new bunSqlite.Database(effectiveLocation, {
           strict: true,
           readonly: readOnly,
           create: !readOnly,
@@ -331,25 +302,7 @@ class BunSqliteDatabase implements SqliteDatabase {
 // ---- Public API -----------------------------------------------------------
 
 export function openSqliteDatabase(location: string, options?: SqliteOpenOptions): SqliteDatabase {
-  if (isBunRuntime) {
-    return new BunSqliteDatabase(location, options);
-  }
-  const db = options === undefined
-    ? new nodeSqlite!.DatabaseSync(location)
-    : new nodeSqlite!.DatabaseSync(location, nodeOpenOptions(options));
-  return db as unknown as SqliteDatabase;
-}
-
-// `SqliteOpenOptions` also carries Bun-only flags (`open`, `defensive`). Passing
-// them through to Node would change behavior — `open: false` creates a CLOSED
-// DatabaseSync — so only the options Node actually understands cross the seam.
-function nodeOpenOptions(options: SqliteOpenOptions): NodeDatabaseSyncOptions {
-  const filtered: NodeDatabaseSyncOptions = {};
-  if (options.readOnly !== undefined) filtered.readOnly = options.readOnly;
-  if (options.enableForeignKeyConstraints !== undefined) filtered.enableForeignKeyConstraints = options.enableForeignKeyConstraints;
-  if (options.allowExtension !== undefined) filtered.allowExtension = options.allowExtension;
-  if (options.timeout !== undefined) filtered.timeout = options.timeout;
-  return filtered;
+  return new BunSqliteDatabase(location, options);
 }
 
 function quotedSqlString(value: string): string {
@@ -361,28 +314,20 @@ function isSafeSchemaIdentifier(name: string): boolean {
 }
 
 /**
- * WAL-safe online snapshot of `db` into `destination`.
- *
- * On Node: delegates to `node:sqlite`'s `backup()`.
- * On Bun: the atomic `VACUUM INTO` path below.
+ * WAL-safe online snapshot of `db` into `destination` via the atomic
+ * `VACUUM INTO` path below.
  */
 export async function backupDatabase(
   db: SqliteDatabase,
   destination: string,
   options?: SqliteBackupOptions,
 ): Promise<number> {
-  if (!isBunRuntime) {
-    const nativeDb = db as unknown as NodeDatabaseSync;
-    return options === undefined
-      ? nodeSqlite!.backup(nativeDb, destination)
-      : nodeSqlite!.backup(nativeDb, destination, options);
-  }
   return backupDatabaseViaVacuum(db, destination, options);
 }
 
 /**
- * The Bun `VACUUM INTO` backup path, separated from runtime detection so its
- * atomicity contract is directly testable on any runtime. `VACUUM INTO` captures
+ * The `VACUUM INTO` backup path, separated so its atomicity contract is
+ * directly testable. `VACUUM INTO` captures
  * a consistent online snapshot including committed WAL frames; the snapshot is
  * written to a sibling temp path and published with one atomic rename, so a
  * pre-existing destination is either the old complete file or the new complete

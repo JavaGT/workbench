@@ -26,7 +26,7 @@
 import assert from 'node:assert/strict';
 import { test, after } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 
 import workbench, { entity, inherit, ref, text, grant, read, subscribe, scope, everyone, snapshot } from '../build/index.mjs';
@@ -318,23 +318,25 @@ test('B3 GATE WIRING: the #157 structural-counter gates pass (re-run of the targ
   // test/composite-patch-targeted-capture.test.mjs (#157). This suite does not
   // duplicate them — it RE-RUNS them in a child process and fails if their
   // invariant regresses, making them part of the benchmark gate set.
-  const node = process.versions.bun ? (process.env.WORKBENCH_NODE_BIN ?? 'node') : process.execPath;
-  const output = execFileSync(node, ['--test', 'test/composite-patch-targeted-capture.test.mjs'], {
-    // node --test runs this file from the package root; the child re-runs in
-    // the same root so its relative specifiers resolve identically.
+  // Same-runtime child via `bun test`. spawnSync + combined stdout/stderr:
+  // bun test writes results to stderr, execFileSync would return stdout only.
+  const child = spawnSync(process.execPath, ['test', 'test/composite-patch-targeted-capture.test.mjs'], {
+    // The child re-runs in the package root so relative specifiers resolve
+    // identically.
     cwd: process.cwd(),
     timeout: 60_000,
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 16 * 1024 * 1024,
     // The inner run is an independent test process: an inherited
     // NODE_TEST_CONTEXT makes the nested `node --test` skip file execution as
     // "recursive" (empty output), so the variable is REMOVED for the child.
     env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_TEST_CONTEXT')),
   });
+  const output = `${child.stdout ?? ''}\n${child.stderr ?? ''}`;
   if (process.env.BENCH_TIMINGS) console.error('[bench] gate child tail:\n' + output.trimEnd().split('\n').slice(-12).join('\n'));
-  // Parse the spec reporter's summary lines ("ℹ pass 7" / "ℹ fail 0").
-  const passed = Number(output.match(/^ℹ pass (\d+)$/m)?.[1] ?? '0');
-  const failed = Number(output.match(/^ℹ fail (\d+)$/m)?.[1] ?? '1');
+  // Parse bun's summary lines ("7 pass" / "0 fail").
+  const passed = Number(output.match(/^\s*(\d+)\s+pass\s*$/m)?.[1] ?? '0');
+  const failed = Number(output.match(/^\s*(\d+)\s+fail\s*$/m)?.[1] ?? '1');
   const gateTests = ['GATE anchor rename', 'GATE member rename'].every((name) => output.includes(name));
   assert.equal(failed, 0, `targeted-capture gate suite regressed:\n${output.split('\n').filter((line) => line.startsWith('not ok') || line.includes('AssertionError')).join('\n')}`);
   assert.ok(passed >= 7, `expected the full targeted-capture suite (>=7 tests), got ${passed}`);

@@ -6,14 +6,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
 import { entity, text, ref, grant, read, write, subscribe, scope } from '../build/index.mjs';
 import { createSqliteAdapter } from '../build/sqlite-adapter.mjs';
 import workbench from '../build/internal.mjs';
-import { SQLITE_RUNTIME } from '../build/sqlite-driver.mjs';
 
 function assertOpenHandle(db) {
-  if (SQLITE_RUNTIME === 'node') assert.ok(db instanceof DatabaseSync);
   assert.equal(db.prepare('SELECT 1 AS value').get().value, 1);
 }
 

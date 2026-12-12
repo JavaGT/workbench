@@ -1,7 +1,7 @@
-// sqlite-cross-runtime.test.mjs — cross-runtime SQLite driver seam (#284).
+// sqlite-cross-runtime.test.mjs — Bun SQLite driver seam (#284).
 //
-// Runs identically under BOTH Node (`node --test`) and Bun (`bun test`),
-// exercising `sqlite-driver.mjs`, `driver.mjs`, `directory-lock.mjs`,
+// Runs under Bun (`bun test`) — the only supported runtime — exercising
+// `sqlite-driver.mjs`, `driver.mjs`, `directory-lock.mjs`,
 // `read-mirror.mjs`, `backup.mjs`, `recovery.mjs`, `migration-ledger.mjs`,
 // and a full Workbench `app.start()` + `app.dispatch()` lifecycle.
 
@@ -52,9 +52,8 @@ function tempRoot(prefix = 'wb-cross-runtime-') {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-test('SQLITE_RUNTIME auto-detects the active JS runtime', () => {
-  const expected = typeof globalThis.Bun !== 'undefined' ? 'bun' : 'node';
-  assert.equal(SQLITE_RUNTIME, expected);
+test('SQLITE_RUNTIME is bun (the only supported runtime)', () => {
+  assert.equal(SQLITE_RUNTIME, 'bun');
 });
 
 test('openSqliteDatabase normalizes open, location, isOpen, isTransaction, strict :param, get() miss, run() shape, and close()', () => {

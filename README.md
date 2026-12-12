@@ -14,9 +14,9 @@ Structurally it is a **small machine** (compile → commit → deliver) wearing 
 ## Status
 
 **Implemented.** Minimal, focused runtime dependencies (see
-[`AGENTS.md`](AGENTS.md#dependencies)) built on Node 24.10+ (26 recommended)
-built-ins (`node:http`, `node:crypto`, `node:sqlite`, `node:fs`) and Bun.
-Suite: `npm test`.
+[`AGENTS.md`](AGENTS.md#dependencies)). Bun is the only supported runtime
+(≥1.4.5): node-compatible built-ins (`node:http`, `node:crypto`, `node:fs`)
+plus native `bun:sqlite`. Suite: `pnpm test` (Bun).
 
 ## Quick start
 
@@ -24,18 +24,18 @@ Suite: `npm test`.
 
 ```sh
 # Minimal Note API (curl)
-node examples/minimal-note.mjs
+bun examples/minimal-note.mjs
 # → http://127.0.0.1:3456  — POST /notes {"title":"hello"}
 
 # Chat sample (two browser tabs, live sync)
-node projects/chat/server.mjs
+bun projects/chat/server.mjs
 # → http://localhost:3000
 ```
 
 ```sh
-npm test                 # full suite
-npm run test:coverage    # suite + Node experimental coverage
-npm run bench             # compile/commit/deliver performance report
+pnpm test                # full suite (Bun)
+pnpm test:coverage       # suite + coverage gate (85%)
+pnpm bench               # compile/commit/deliver performance report
 ```
 
 ## Functionality reference

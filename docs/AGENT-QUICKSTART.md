@@ -51,13 +51,13 @@ Run from the lane worktree:
 | --- | --- |
 | `pnpm build` | after any `src/**/*.ts` change (regenerates `build/`) |
 | `pnpm verify:concise` | full gate at wave-close / release: lint, typecheck, browser typecheck, all `check:*`, full test suite |
-| `pnpm test:bun` | Bun driver / WebSocket parity tests |
+| `pnpm test:bun` | Bun driver/WebSocket subset (fast); the full suite is Bun by default |
 | `pnpm check:dep-graph` | dependency direction: browser purity, SQL ownership, import-cycle ratchet |
 | `pnpm check:file-sizes` | 500-line ceiling and legacy-file ratchet |
 | `pnpm check:dts-parity` | runtime exports match published `.d.ts` surfaces |
 
 While iterating: `pnpm build` once after a fresh clone (or after pulling src
-changes), then `node --test test/<file>.test.mjs`. `pnpm test` always emits
+changes), then `bun test test/<file>.test.mjs`. `pnpm test` always emits
 first. The `check:*` scripts read `build/` and never emit, so build first on
 `--ignore-scripts` installs. Git installs need devDependencies for `prepare`
 (`esbuild`, `idb`, `xstate`); pnpm git installs also need an `allowBuilds`

@@ -24,9 +24,9 @@ evidence under `projects/<name>/PAIN-POINTS.md`).
 > node-compatible built-ins `node:http`/`crypto`/`fs`, native
 > `bun:sqlite`) plus six small runtime dependencies (`ws`, `cookie`,
 > `@mjackson/multipart-parser`, `msgpackr`, `rou3`, `lru-cache` — see
-> `package.json`). Bun only is the target runtime (owner decision,
-> 2026-12-13); removal of the legacy Node driver, Node test runner,
-> and Node CI jobs is a follow-up slice — see
+> `package.json`). Bun only is the runtime (owner decision,
+> 2026-12-13); the legacy Node driver, Node test runner, and Node CI
+> jobs were removed in the bun-only lane — see
 > `docs/testing-evaluation.md`. The
 > binding exemplars (`doc.mjs`, `gdoc.mjs`, `note.mjs`, `comment.mjs`,
 > `todo.mjs`, `session.mjs`) are running code. Some sections below still use

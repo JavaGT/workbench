@@ -156,7 +156,7 @@ const csrfGuard = (req: any, trustedProxies: TrustedProxies = false) =>
 // so an unconfigured server is fail-closed (the default-on route gate denies
 // every anonymous request). When an app has a db, `listen` supplies session
 // hydration as the principal source (sessionPrincipalOf) — the SAME admission
-// path, not a second one. `db` is the app-level node:sqlite handle the
+// path, not a second one. `db` is the app-level bun:sqlite-facade handle the
 // dispatcher runs against.
 //
 // This default is the ONE `principalOf` injection point for a custom principal

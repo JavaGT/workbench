@@ -6,6 +6,7 @@
 
 import { generateDDL } from './ddl.ts';
 import { frameworkEntities } from './auth-seam.ts';
+import './auth/auth-plugin.ts';
 import {
   collectTableNamesFromDdl as collectNames,
   collectObjectNamesFromDdl,

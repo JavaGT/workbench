@@ -25,7 +25,7 @@
 // the UI (button, prompt, error display).
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { router } from '../app.ts';
+import { router } from '../router.ts';
 import { allowAnonymous, requireUser } from '../route-gate.ts';
 import { createInvitationApi, rowAdminAuthority } from './invitation.ts';
 import {

@@ -270,10 +270,20 @@ export function runDepGraphCheck(base = root) {
     }
   }
 
-  const AUTH_ENTRY_SURFACES = new Set(['src/index.ts', 'src/internal.ts', 'src/server.ts']);
+  const AUTH_ENTRY_SURFACES = new Map([
+    ['src/index.ts', [/\//]],
+    ['src/internal.ts', [/\//]],
+    ['src/server.ts', [/\//]],
+    // Assembly-engagement owners may import ONLY the registration module,
+    // never auth implementation modules.
+    ['src/app.ts', [/^\.\/auth\/auth-plugin\.ts$/]],
+    ['src/schema-table-census.ts', [/^\.\/auth\/auth-plugin\.ts$/]],
+  ]);
   for (const file of srcFiles) {
-    if (file.startsWith('src/auth/') || AUTH_ENTRY_SURFACES.has(file)) continue;
+    if (file.startsWith('src/auth/')) continue;
+    const allowedAuth = AUTH_ENTRY_SURFACES.get(file);
     for (const im of findImportSpecifiers(read(file))) {
+      if (allowedAuth?.some((re) => re.test(im.specifier))) continue;
       if (/(^|\/)auth\//.test(im.specifier)) {
         failures.push(`${file}:${im.line} core module imports auth plugin module '${im.specifier}' (use the auth seam)`);
       }

@@ -7,6 +7,9 @@ import workbench, { durableHistory, erasureDirective, erasureDirectivePreparatio
 import { generateFrameworkDDL, prepareErasureDirective } from '../build/internal.mjs';
 import { frameworkTableNames } from '../build/server.mjs';
 import { frameworkTableNamesWithoutAuthCompile } from '../build/framework-table-names.mjs';
+import { purgeErasedAnnotatedTextState } from '../build/erasure-directive.mjs';
+import { applyTextOp, createTextState, textCheckpoint } from '../build/annotated-text.mjs';
+import { createTextFamily, materializeText, restoreTextFamilySerialized, serializeCompactTextFamilyCheckpoint } from '../build/annotated-text-continuous.mjs';
 import { defineSqliteSchema } from '../build/server.mjs';
 
 // Fixture tables the tests create out-of-band (application domain tables plus
@@ -670,4 +673,60 @@ test('erasure prunes durableHistory frame cursors and erases private facts so er
     .run(JSON.stringify([{ rootActionId: 'doc-a1', headActionId: 'doc-a1' }]), '[]', scope);
   const rogue = await instance.history.cursor(cursorArgs);
   await assert.rejects(instance.history.undo({ ...cursorArgs, actionId: 'undo-rogue', revision: rogue.revision }), /no longer retained/);
+});
+
+test('erasure purge deletes the erased document checkpoint and annotation rows, leaving other documents intact (D-F4)', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE Doc (id TEXT PRIMARY KEY);
+      CREATE TABLE Doc_body_state (document_id TEXT PRIMARY KEY, structure_version INTEGER NOT NULL, family_checkpoint TEXT NOT NULL);
+      CREATE TABLE Doc_body_annotation (id TEXT PRIMARY KEY, document_id TEXT NOT NULL);
+      CREATE TABLE Doc_body_annotation_note (annotation_id TEXT PRIMARY KEY, body TEXT);
+      CREATE TABLE Doc_body_annotation_orphan_state (annotation_id TEXT PRIMARY KEY, saved_quote TEXT NOT NULL, last_range TEXT);
+      CREATE TABLE Doc_body_annotation_protected_target (annotation_id TEXT NOT NULL, target_annotation_id TEXT NOT NULL);
+      CREATE TABLE Doc_body_range (id INTEGER PRIMARY KEY, document_id TEXT NOT NULL, start_point TEXT, end_point TEXT);
+      CREATE TABLE Doc_body_membership (annotation_id TEXT NOT NULL, range_id INTEGER NOT NULL, document_id TEXT NOT NULL);
+      CREATE TABLE Doc_body_measurement (id TEXT PRIMARY KEY, document_id TEXT NOT NULL, family TEXT, format_version INTEGER, payload TEXT);
+      CREATE TABLE Doc2_body_state (document_id TEXT PRIMARY KEY, structure_version INTEGER NOT NULL, family_checkpoint TEXT NOT NULL);
+    `);
+    const actor = 'a'.repeat(32);
+    const checkpointBytes = (documentId, text) => {
+      const state = applyTextOp(createTextState(), ['workbench.text', 1, [actor, 1], 1, [], ['insert', ['root'], text]]);
+      return serializeCompactTextFamilyCheckpoint(createTextFamily(documentId, textCheckpoint(state)));
+    };
+    const secretCheckpoint = checkpointBytes('d1', 'secret erased words');
+    const keptCheckpoint = checkpointBytes('d2', 'kept words');
+    assert.ok(secretCheckpoint.includes('secret erased words'));
+    db.prepare('INSERT INTO Doc (id) VALUES (?), (?)').run('d1', 'd2');
+    db.prepare('INSERT INTO Doc_body_state (document_id, structure_version, family_checkpoint) VALUES (?, 1, ?), (?, 1, ?)').run('d1', secretCheckpoint, 'd2', keptCheckpoint);
+    db.prepare('INSERT INTO Doc2_body_state (document_id, structure_version, family_checkpoint) VALUES (?, 1, ?)').run('d1', secretCheckpoint);
+    db.prepare("INSERT INTO Doc_body_annotation (id, document_id) VALUES ('ann-1', 'd1'), ('ann-2', 'd2')").run();
+    db.prepare("INSERT INTO Doc_body_annotation_note (annotation_id, body) VALUES ('ann-1', 'secret note'), ('ann-2', 'kept note')").run();
+    db.prepare("INSERT INTO Doc_body_annotation_orphan_state (annotation_id, saved_quote, last_range) VALUES ('ann-1', 'secret erased words', '[]'), ('ann-2', 'kept words', '[]')").run();
+    db.prepare("INSERT INTO Doc_body_annotation_protected_target (annotation_id, target_annotation_id) VALUES ('ann-2', 'ann-1')").run();
+    db.prepare("INSERT INTO Doc_body_range (id, document_id, start_point, end_point) VALUES (1, 'd1', '[]', '[]'), (2, 'd2', '[]', '[]')").run();
+    db.prepare("INSERT INTO Doc_body_membership (annotation_id, range_id, document_id) VALUES ('ann-1', 1, 'd1'), ('ann-2', 2, 'd2')").run();
+    db.prepare("INSERT INTO Doc_body_measurement (id, document_id, family, format_version, payload) VALUES ('m1', 'd1', 'f', 1, '{}'), ('m2', 'd2', 'f', 1, '{}')").run();
+
+    const removed = purgeErasedAnnotatedTextState(db, { entity: 'Doc', id: 'd1' });
+    assert.ok(removed >= 7, `expected per-document rows purged, removed=${removed}`);
+    // Erased text is absent from every remaining checkpoint byte and row dump.
+    const remainingDump = JSON.stringify(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'Doc\\_%' AND name NOT LIKE 'Doc2%' ESCAPE '\\'").all().map((row) => db.prepare(`SELECT * FROM "${row.name}"`).all()));
+    assert.ok(!remainingDump.includes('secret erased words'), 'erased text must not survive in any table bytes');
+    assert.equal(db.prepare('SELECT 1 FROM Doc_body_state WHERE document_id = ?').get('d1'), undefined);
+    assert.equal(db.prepare('SELECT 1 FROM Doc_body_annotation WHERE document_id = ?').get('d1'), undefined);
+    // Non-erased document is untouched and its checkpoint still restores.
+    const kept = db.prepare('SELECT family_checkpoint FROM Doc_body_state WHERE document_id = ?').get('d2');
+    assert.equal(materializeText(restoreTextFamilySerialized(kept.family_checkpoint)), 'kept words');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM Doc_body_annotation WHERE document_id = ?').get('d2').count, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM Doc_body_range WHERE document_id = ?').get('d2').count, 1);
+    // A different entity whose name merely shares a prefix is not this purge's business.
+    assert.ok(db.prepare('SELECT 1 FROM Doc2_body_state WHERE document_id = ?').get('d1'), 'Doc2 is a different entity namespace');
+    // Purging again is a no-op.
+    assert.equal(purgeErasedAnnotatedTextState(db, { entity: 'Doc', id: 'd1' }), 0);
+    assert.throws(() => purgeErasedAnnotatedTextState(db, { entity: 'bad name', id: 'd1' }), /entity must be an identifier/);
+  } finally {
+    db.close();
+  }
 });

@@ -189,7 +189,7 @@ describe('index-capability runtime portability', () => {
 });
 
 describe('FTS5 scale hardening (>12k rows, single-query MATCH, no payload UNINDEXED)', () => {
-  test('rebuilds and shadow-rebuilds >12,000 rows without tripping default maxRows=10,000', async (t) => {
+  test('rebuilds and shadow-rebuilds >12,000 rows without tripping default maxRows=10,000', { timeout: 120_000 }, async (t) => {
     const kit = await setupSearchSuite({ withVector: false, snippetLength: 80 });
     t.after(() => kit.close());
 

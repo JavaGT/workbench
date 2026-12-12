@@ -1,3 +1,7 @@
+// Engages the plugin assembly (annotated-text contribution registration)
+// before exercising leaf modules that resolve hooks through the registry.
+import '../build/internal.mjs';
+
 // Phase B erasure-invalidation tests (#134, delete-undo design §5/§9/§11).
 //
 // Covers the design §9 erasure-invalidation matrix: v2 typed-subject

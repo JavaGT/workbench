@@ -38,11 +38,12 @@ test('strategy/index does not statically import the annotated-text field kind', 
     assert.doesNotMatch(source, /\bANNOTATED_TEXT_FIELD_KIND_CONTRIBUTION\b/, path);
   }
   assert.match(
-    sourceOf('src/annotated-text-field.ts'),
+    sourceOf('src/annotated-text-contribution.ts'),
     /registerFieldKindContribution\(ANNOTATED_TEXT_FIELD_KIND_CONTRIBUTION\)/,
-    'the kind owns its own registration',
+    'the plugin assembly owns registration',
   );
-  assert.match(sourceOf('build/annotated-text-field.mjs'), /registerFieldKindContribution\(ANNOTATED_TEXT_FIELD_KIND_CONTRIBUTION\)/);
+  assert.match(sourceOf('build/annotated-text-contribution.mjs'), /registerFieldKindContribution\(ANNOTATED_TEXT_FIELD_KIND_CONTRIBUTION\)/);
+  assert.doesNotMatch(sourceOf('src/annotated-text-field.ts'), /registerFieldKindContribution\(/, 'field module must not register (assembly owns it)');
 });
 
 // ---- 2. field-kind contributions register through the SPI ------------------

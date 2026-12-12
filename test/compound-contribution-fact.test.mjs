@@ -1,3 +1,7 @@
+// Engages the plugin assembly (annotated-text contribution registration)
+// before exercising leaf modules that resolve hooks through the registry.
+import '../build/internal.mjs';
+
 // W2 origin envelope + application-transition validator (scope#992 rev 3/4).
 // Unit tests for the compound-contribution-fact grammar: exact-key origin and
 // compensation envelopes, the eight semantic transition rules, canonical JSON

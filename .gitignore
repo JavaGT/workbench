@@ -8,8 +8,10 @@ todo.db*
 .council/
 examples/*.db
 examples/*.db-*
+examples/*.sqlite*
 gdoc.db*
 projects/chat/*.db*
 projects/annotated-doc/*.db*
+projects/annotated-doc/*.sqlite*
 .agents/
 .tear-failures/

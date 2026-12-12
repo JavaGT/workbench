@@ -1,3 +1,7 @@
+// Engages the plugin assembly (annotated-text contribution registration)
+// before exercising leaf modules that resolve hooks through the registry.
+import '../build/internal.mjs';
+
 // W2 application-transition contract (scope#992 rev 3 §1 / Finding 3 origin).
 // The package-owned validator runs inside the coordinated transaction on a
 // history move, before _PrivateActionFact canonicalization. W2 owns the

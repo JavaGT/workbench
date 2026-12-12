@@ -27,11 +27,10 @@ function fieldKindSnapshot(): readonly FieldKindContribution[] {
 export var FIELD_KIND_CONTRIBUTIONS: readonly FieldKindContribution[] = fieldKindSnapshot();
 
 /**
- * Register a kind contribution. A second registration for the same kind
- * MERGES hooks (later wins per key) instead of throwing: a kind's base
- * module registers its declaration/DDL hooks, and the plugin assembly
- * module registers the heavy seams (crud/projection/kernel/live) that
- * would otherwise close import cycles through the base module.
+ * Register a kind contribution. Exactly one registration per kind: the
+ * plugin assembly module registers the full annotatedText contribution
+ * (base declaration hooks + heavy seams), so a duplicate registration
+ * is a programming error and throws.
  */
 export function registerFieldKindContribution(contribution: FieldKindContribution): void {
   if (!contribution || typeof contribution !== 'object'
@@ -42,7 +41,7 @@ export function registerFieldKindContribution(contribution: FieldKindContributio
   const existing = registry.get(contribution.kind);
   if (existing === contribution) return;
   if (existing !== undefined) {
-    registry.set(contribution.kind, Object.freeze({ ...existing, ...contribution }));
+    throw new Error(`field-kind contribution '${contribution.kind}' is already registered`);
   } else {
     registry.set(contribution.kind, contribution);
   }

@@ -2,7 +2,7 @@
 // recurse through the SAME named variant (ADR #6, #22).
 
 import type { DbHandle } from './driver.ts';
-import { appendEvents, noHistoryReceiptFor, insertNoHistoryReceipt, bumpRevision, readRevision as readLiveRevision, guardExpectedRevision } from './committed-log.ts';
+import { appendEvents, bumpCommittedRevision, noHistoryReceiptFor, insertNoHistoryReceipt, bumpRevision, readRevision as readLiveRevision, guardExpectedRevision } from './committed-log.ts';
 import { isPlainObject, ValidationError } from './field-strategy.ts';
 import { isAtomicOperation } from './atomic-operations.ts';
 import { writeInvalidationInTxn } from './invalidation-ledger.ts';
@@ -267,6 +267,11 @@ export function liveMutationVariant(options: SharedMutationVariantOptions = {}) 
       const resourceKey = finalizedEvents[0]?.scope ?? (owningScope as string);
       const committedRevision = touched.get(resourceKey) ?? readLiveRevision(db, resourceKey);
       const actor = principal as { type?: unknown; id?: unknown } | null | undefined;
+      // D-F3: the global committed-revision token also advances on live-tier
+      // commits (the durable lane bumps it in insertReceipt). Without this,
+      // query snapshot readers validate stale snapshots against an unchanged
+      // revision after a live-only mutation.
+      bumpCommittedRevision(db);
       insertNoHistoryReceipt(db, {
         scope: owningScope as string,
         actionId,

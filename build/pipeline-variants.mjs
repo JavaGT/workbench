@@ -2,7 +2,7 @@
 // recurse through the SAME named variant (ADR #6, #22).
 
 
-import { appendEvents, noHistoryReceiptFor, insertNoHistoryReceipt, bumpRevision, readRevision as readLiveRevision, guardExpectedRevision } from './committed-log.mjs';
+import { appendEvents, bumpCommittedRevision, noHistoryReceiptFor, insertNoHistoryReceipt, bumpRevision, readRevision as readLiveRevision, guardExpectedRevision } from './committed-log.mjs';
 import { isPlainObject, ValidationError } from './field-strategy.mjs';
 import { isAtomicOperation } from './atomic-operations.mjs';
 import { writeInvalidationInTxn } from './invalidation-ledger.mjs';
@@ -267,6 +267,11 @@ export function liveMutationVariant(options                               = {}) 
       const resourceKey = finalizedEvents[0]?.scope ?? (owningScope          );
       const committedRevision = touched.get(resourceKey) ?? readLiveRevision(db, resourceKey);
       const actor = principal                                                       ;
+      // D-F3: the global committed-revision token also advances on live-tier
+      // commits (the durable lane bumps it in insertReceipt). Without this,
+      // query snapshot readers validate stale snapshots against an unchanged
+      // revision after a live-only mutation.
+      bumpCommittedRevision(db);
       insertNoHistoryReceipt(db, {
         scope: owningScope          ,
         actionId,

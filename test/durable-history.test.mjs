@@ -812,6 +812,25 @@ test('annotated history reads deny through privateHistoryScopes before materiali
   assert.partialDeepStrictEqual(await server.history.cursor({ scope: 'AnnotatedDoc:1', principal, session: 'tab-a' }), { undo: 0, redo: 0 });
 });
 
+test('retention prune bumps _CommittedRevision only when it changed rows (D-F3)', async () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    executeFrameworkDDL(db);
+    const revision = () => db.prepare("SELECT revision FROM _CommittedRevision WHERE name = 'actions'").get().revision;
+    insertReceipt(db, 'Document:1', 'old-action', '2020-01-01T00:00:00.000Z', []);
+    assert.equal(revision(), 1, 'durable receipt bumps the global token');
+    // A prune that nulls the expired receipt's actionData advances the token
+    // in the same transaction, so snapshot readers cannot validate stale.
+    await retentionPrune(db, '2021-01-01T00:00:00.000Z');
+    assert.equal(revision(), 2, 'effective prune bumps the global token');
+    // A second prune over the same cutoff changes nothing and must not move it.
+    await retentionPrune(db, '2021-01-01T00:00:00.000Z');
+    assert.equal(revision(), 2, 'no-op prune leaves the token alone');
+  } finally {
+    db.close();
+  }
+});
+
 test('history reads do not scan receipts for annotated refs (retired scanner is gone)', async () => {
   const db = new DatabaseSync(':memory:');
   executeFrameworkDDL(db);

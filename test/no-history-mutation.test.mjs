@@ -243,8 +243,11 @@ test('the receipt holds only the enumerated fields — no payload, no prior valu
   // No _ActionReceipt row either (it would retain the payload).
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _ActionReceipt').get().count, 0);
 
-  // Revisions bumped exactly once.
+  // Revisions bumped exactly once — per-resource AND the global
+  // _CommittedRevision token (D-F3: live-tier commits must advance the
+  // snapshot token query readers validate against).
   assert.equal(revisionOf(db, 'Note:n1'), 1);
+  assert.equal(db.prepare("SELECT revision FROM _CommittedRevision WHERE name = 'actions'").get().revision, 1);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM _LiveRevision').get().count, 1);
   db.close();
 });
@@ -273,6 +276,7 @@ test('a retried actionId settles to the same outcome without a second apply', as
   // The row changed exactly once and the revision bumped exactly once.
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM Note').get().count, 1);
   assert.equal(revisionOf(db, 'Note:n1'), 1);
+  assert.equal(db.prepare("SELECT revision FROM _CommittedRevision WHERE name = 'actions'").get().revision, 1, 'deduped retry must not bump the global revision again (D-F3)');
   assert.equal(receiptRows(db).length, 1);
   assert.equal(logRows(db).length, 0);
   db.close();

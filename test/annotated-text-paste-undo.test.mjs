@@ -14,7 +14,7 @@ import workbench, {
   annotatedText, annotation, durableHistory, entity, everyone, executeDDL, executeFrameworkDDL,
   grant, read, ref, scope, write,
 } from '../build/internal.mjs';
-import { createdAnnotationFromMarker } from '../build/entity/crud.mjs';
+import { createdAnnotationFromMarker } from '../build/annotated-text-crud.mjs';
 import { materializeText, restoreTextFamily } from '../build/annotated-text-continuous.mjs';
 import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 

@@ -5,8 +5,7 @@
 import type { DbHandle } from './driver.ts';
 import { writeQueueForDatabase } from './pipeline-write-queue.ts';
 import { recordFactDependencies } from './private-action-fact-dependency.ts';
-import { isContributedDeleteFact } from './strategy/index.ts';
-import { parseAnnotationTransition } from './annotation-transition.ts';
+import { isContributedDeleteFact, parseAnnotationTransitionViaContribution } from './strategy/index.ts';
 import { decodeLogRowData } from './committed-log.ts';
 import {
   applicationPrivateFactView,
@@ -176,7 +175,7 @@ function annotatedPrivateFact(fact: PrivateFactLike): boolean {
     if (!exactKeys(fact, contributionKeys) || !annotatedContribution(fact.contribution) || !factLevelOverlapValid(fact)) return false;
     if (Object.hasOwn(fact, 'annotationTransition')) {
       try {
-        parseAnnotationTransition((fact as { annotationTransition?: unknown }).annotationTransition);
+        parseAnnotationTransitionViaContribution((fact as { annotationTransition?: unknown }).annotationTransition);
       } catch {
         return false;
       }

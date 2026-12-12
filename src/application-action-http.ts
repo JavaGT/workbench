@@ -5,8 +5,7 @@
 import { BodyError, readRequestBody } from './http-body.ts';
 import { failure, isWorkbenchFailure, type WorkbenchFailure } from './outcome.ts';
 import { sendFailure, type SendJson } from './http-failure.ts';
-import { annotatedTextHistorySession } from './annotated-text-field.ts';
-import { owningScopeForContributedField } from './strategy/index.ts';
+import { historySessionViaContribution, owningScopeForContributedField } from './strategy/index.ts';
 import { scopeOf } from './scope-handle.ts';
 import { parseGeneratedCrudActionType } from './generated-crud-action.ts';
 import { rawRow } from './entity/query.ts';
@@ -439,7 +438,7 @@ export async function handleApplicationActionHttp(
     }
     request.scope = scope;
     if (url.pathname === HISTORY_PATH) {
-      request.session = annotatedTextHistorySession(request.session as string, document);
+      request.session = historySessionViaContribution(request.session as string, document);
     }
     delete request.document;
   }
@@ -478,7 +477,7 @@ export async function handleApplicationActionHttp(
              session: request.clientId,
              ...(() => {
                const document = annotatedTextActionIdentity(app, request);
-               return document ? { identity: annotatedTextHistorySession(request.clientId, document) } : {};
+               return document ? { identity: historySessionViaContribution(request.clientId, document) } : {};
              })(),
            },
          }) });

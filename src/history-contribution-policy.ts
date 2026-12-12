@@ -28,7 +28,7 @@
 import type { DbHandle } from './driver.ts';
 import type { CompoundContributionEnvelope } from './compound-contribution-fact.ts';
 import { canonicalJsonEqual, parseCompoundContributionFact } from './compound-contribution-fact.ts';
-import { assertV9AnnotatedTextOffsetEditPayload } from './entity/crud.ts';
+import { assertOffsetEditViaContribution } from './strategy/index.ts';
 import { forbidden } from './outcome.ts';
 
 export type ContributionPolicyFilter = 'eligible' | 'barrier' | 'excluded';
@@ -235,7 +235,7 @@ function classifyNativeInsert(handle: ContributionHandle, payload: unknown): Con
   // when the live state moved on.
   let command: { edit: { kind: string; text?: string } };
   try {
-    command = assertV9AnnotatedTextOffsetEditPayload(handle.entity, handle.fieldName, payload);
+    command = assertOffsetEditViaContribution(handle.entity, handle.fieldName, payload);
   } catch {
     return 'barrier';
   }

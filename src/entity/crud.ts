@@ -22,20 +22,10 @@ import { write } from '../grant.ts';
 import { forbidden } from '../outcome.ts';
 import { admitsInvitationRemoval, admitInvitationAcceptance } from '../auth/invitation-acceptance-authority.ts';
 import { rawRow } from './query.ts';
-import {
-  ANNOTATED_COMPENSATION_INPUT,
-  assertV9AnnotatedTextOffsetEditPayload,
-  createdAnnotationFromMarker,
-} from '../annotated-text-crud.ts';
 import type { DbHandle } from '../driver.ts';
 import type { AuthorizationAdapter } from '../authorization-adapter.ts';
 
 export const CRUD_CURSOR_POLICY = Symbol('workbench.crud-cursor-policy');
-export {
-  ANNOTATED_COMPENSATION_INPUT,
-  assertV9AnnotatedTextOffsetEditPayload,
-  createdAnnotationFromMarker,
-};
 
 // The generated lifecycle handlers run on the dispatch pipeline's handler
 // context (see pipeline-commit.ts CommitHandlerContext): `db` is the driver

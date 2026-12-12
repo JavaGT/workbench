@@ -330,6 +330,12 @@ export interface FieldKindContribution {
   buildFoldEnvelopes?(context: any, deps: any): Promise<any>;
   /** Create the ephemeral caret-presence live seam for this kind. */
   createCaretLive?(context: any): any;
+  /** Storage/history session identity for a document of this kind. */
+  historySession?(session: string, identity: { entity: string; field: string; documentId: string }): string;
+  /** Strict v9 offset-edit payload validation; returns the validated command, throws on invalid. */
+  assertOffsetEditPayload?(entity: string, fieldName: string, payload: unknown): any;
+  /** Parse an annotation transition postimage pair; throws on invalid input. */
+  parseAnnotationTransition?(value: unknown): unknown;
   /** Canonical-check a delete-contribution fact owned by this kind. */
   isDeleteFact?(value: unknown): boolean;
   /** Parse a delete-contribution fact owned by this kind; throws on invalid input. */
@@ -466,6 +472,30 @@ export function familyCheckpointCodecViaContribution(): NonNullable<FieldKindCon
     if (c.familyCheckpointCodec) return c.familyCheckpointCodec;
   }
   throw new Error('no engaged field-kind contribution provides a family checkpoint codec');
+}
+
+/** History session identity via the first engaged contribution that can. */
+export function historySessionViaContribution(session: string, identity: { entity: string; field: string; documentId: string }): string {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.historySession) return c.historySession(session, identity);
+  }
+  throw new Error('no engaged field-kind contribution mints history sessions');
+}
+
+/** Strict offset-edit validation via the first engaged contribution that can. */
+export function assertOffsetEditViaContribution(entity: string, fieldName: string, payload: unknown): any {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.assertOffsetEditPayload) return c.assertOffsetEditPayload(entity, fieldName, payload);
+  }
+  throw new Error('no engaged field-kind contribution validates offset-edit payloads');
+}
+
+/** Annotation-transition parse via the first engaged contribution that can. */
+export function parseAnnotationTransitionViaContribution(value: unknown): unknown {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.parseAnnotationTransition) return c.parseAnnotationTransition(value);
+  }
+  throw new Error('no engaged field-kind contribution parses annotation transitions');
 }
 
 /** Canonicalize a text operation via the first engaged contribution that can. */

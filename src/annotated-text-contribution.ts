@@ -1,10 +1,11 @@
-// Plugin assembly for annotated text: registers the heavy seams
-// (crud, projection, kernel, admission, log codec, live delivery,
-// caret presence, checkpoint codecs) as a second FieldKindContribution
-// for kind 'annotatedText', merged into the base contribution the
-// field module registers (see strategy/registry.ts merge semantics).
+// Plugin assembly for annotated text: registers the full
+// FieldKindContribution for kind 'annotatedText' — base declaration
+// hooks (DDL, owning scope, metadata: implemented in the field module
+// and imported here) plus the heavy seams (crud, projection, kernel,
+// admission, log codec, live delivery, caret presence, checkpoint
+// codecs). This is the SOLE registration for the kind.
 //
-// This module exists to keep the import graph acyclic: the base field
+// This module exists to keep the import graph acyclic: the field
 // module (declarations/DDL/metadata) must not import the seam modules
 // (crud -> field, kernel -> admission -> ...), so the seam wiring lives
 // here and is engaged by importing this module from the package entry

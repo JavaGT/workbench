@@ -31,6 +31,7 @@ import { installRemovalCascades } from './entity/removal-cascade.ts';
 import { rawRow } from './entity/query.ts';
 import { readDeletedRowAnchor } from './deleted-row-anchor.ts';
 import { FIELD_KIND_CONTRIBUTIONS } from './strategy/index.ts';
+import { NON_STRATEGY_FIELD_KINDS } from './field-strategy.ts';
 import { createHistoryContributionPolicyRegistry } from './history-contribution-policy.ts';
 import { validateProtectedArtefactsDeclaration } from './protected-artefact-store.ts';
 
@@ -536,7 +537,9 @@ export function buildKernel(app: any) {
   );
 
   const registeredActions = new Map<string, any>((app.actions ?? []).map((action: any) => [action.type, action]));
-  const annotatedKernel: any = FIELD_KIND_CONTRIBUTIONS.map((c) => c.createKernelSeam?.(entities)).find(Boolean) ?? { historyActions: {}, nativeInsertPolicies: [], privateHistoryScopes: new Set<string>(), commitHook: undefined, authorize: async () => null, admitProject: async () => true };
+  let annotatedKernel: any = FIELD_KIND_CONTRIBUTIONS.map((c) => c.createKernelSeam?.(entities)).find(Boolean) ?? null;
+  if (!annotatedKernel && [...entities.values()].some((e: any) => Object.values(e.fields ?? {}).some((f: any) => NON_STRATEGY_FIELD_KINDS.has(f.kind)))) throw new Error('entities with plugin-owned field kinds require the plugin kernel seam (not engaged); import the package entry (workbench) that loads it');
+  annotatedKernel ??= { historyActions: {}, nativeInsertPolicies: [], privateHistoryScopes: new Set<string>(), commitHook: undefined, authorize: async () => null, admitProject: async () => true };
   Object.assign(generatedHistoryActions, annotatedKernel.historyActions);
 
   // Assemble the compile-produced contribution-policy registry (scope#992

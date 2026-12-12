@@ -44,10 +44,8 @@ import { createCrudHandlers, materializeCreateDefaults } from './crud.ts';
 import { installEntityQueries, rawRow } from './query.ts';
 import { validateScheduleTrigger, autoStateScheduleTrigger, stateEffectEntries, assertSqlIdentifier, mintToken } from './schedule-compile.ts';
 import {
-  fieldKindContribution,
-  hasFieldKindFeature,
-  resolveFieldKindEventScope,
-  validateFieldKindEntities,
+  FIELD_KIND_CONTRIBUTIONS, fieldKindContribution, hasFieldKindFeature,
+  resolveFieldKindEventScope, validateFieldKindEntities,
 } from '../strategy/index.ts';
 import { scopeOf } from '../scope-handle.ts';
 import { normalizeTierDeclaration } from '../live-tier.ts';
@@ -334,8 +332,9 @@ export function entity<const Name extends string, const Declaration extends Reco
 
   validateFieldKindEntities(name, fields);
   for (const [fieldName, descriptor] of Object.entries(fields)) {
-    const kind = (descriptor as { kind?: unknown } | undefined)?.kind;
-    if (typeof kind === 'string' && kind !== 'ephemeral' && NON_STRATEGY_FIELD_KINDS.has(kind) && !fieldKindContribution(kind)) throw new Error(`field '${name}.${fieldName}' kind '${kind}' requires its plugin contribution registered; import the package entry (workbench) that loads it`);
+    const { kind, type } = (descriptor as { kind?: unknown; type?: unknown } | undefined) ?? {};
+    const needsPlugin = (typeof kind === 'string' && kind !== 'ephemeral' && NON_STRATEGY_FIELD_KINDS.has(kind) && !fieldKindContribution(kind)) || (kind === 'crdt' && type === 'text' && !FIELD_KIND_CONTRIBUTIONS.some((c) => c.textStateCodec));
+    if (needsPlugin) throw new Error(`field '${name}.${fieldName}' kind '${String(kind)}' requires its plugin contribution registered; import the package entry (workbench) that loads it`);
   }
 
   const { registry, readScope, scopeAst, clauses } = compileEntityAuthz(name, {

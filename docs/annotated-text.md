@@ -170,6 +170,30 @@ redacted projections use the applicable non-anchored wire version. Treat
 `version` and field presence as a schema boundary; do not guess a wire shape or
 construct these fields yourself.
 
+#### Version map and deprecations
+
+Several independent version numbers exist; none implies another:
+
+| Surface | Version | Notes |
+|---|---|---|
+| Canonical document | 1 | `workbench.annotatedText.canonical` |
+| Recipient wire | 1 | Offset ranges; the only redacted/restricted form emitted |
+| Recipient wire | 2 | Structural-endpoint object ranges; read-legacy (the producer no longer emits it; the materializer still accepts it) |
+| Recipient wire | 3 | Compact tuple ranges plus `points`/`frontiers`; fully-visible anchored only |
+| Operation payload (`annotatedTextAction`) | 9 | |
+| Region edit descriptor | 10 | `parseRegionEditDescriptor` |
+| Authoring binding / structural-extension spec / measurement validation input / create source | 1 | Each is its own v1 |
+
+Deprecation policy: a shape marked `@deprecated` (currently only the legacy
+unified `AnnotatedTextRecipientDocument` name) may be removed only in a
+breaking change with a changelog entry and migration note; there is no fixed
+removal window — consumers pin a commit SHA (see `CHANGELOG.md`). The
+internal canonical adapter `projectAnnotatedTextForRecipient` is a retained
+deprecated shim: new code uses `projectAnnotatedTextRecipient` with a minted
+recipient source. The authoring `AuthoringDatabase.prepare` seam is not
+deprecated: `issueAuthoringBinding` requires that minimal structural handle
+(a Bun/Node SQLite shaped `{ prepare, exec }` satisfies it).
+
 ### Client materialized document
 
 `materializeAnnotatedTextSnapshot` converts wire `capabilityHints` into the
@@ -191,9 +215,17 @@ and projects the result before delivery:
 - a denied range has its text removed and receives the declared placeholder
   metadata in `redactions`, at the projected position;
 - overlapping denied ranges form one union, so their boundaries and nesting do
-  not leak; and
-- ordinary annotations may remain visible over the placeholder, but the
-  protector's identity and protected-target structure are not exposed.
+  not leak;
+- measurement payloads are withheld from a redacted recipient unless the
+  measurement extension declares a `projectForRecipient` hook returning
+  recipient-safe aggregate data (or `undefined` to withhold) — payloads are
+  validated against the whole canonical document and can embed hidden text;
+  fully-visible recipients receive payloads unchanged; and
+- an ordinary annotation fully inside a redaction may show through at the
+  zero-width marker per its family's `showThrough` declaration
+  (`'hideFields'` by default: marker and record kept, fields stripped;
+  `'marker'`: fields kept; `'hide'`: dropped). The protector's identity and
+  protected-target structure are never exposed.
 
 The denied text, its length, and the denied span's shape never reach an
 unauthorized client. A placeholder is a non-editable gap: unauthorized edits

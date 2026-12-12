@@ -512,7 +512,12 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
   return Object.freeze(result);
 }
 
-/** Canonical-array adapter retained for caret projection and existing package tests. */
+/**
+ * @deprecated Retained canonical-array adapter (caret projection and existing
+ * package tests still consume it). New code uses `projectAnnotatedTextRecipient`
+ * with a minted `createAnnotatedTextRecipientSource` capability. Removal is a
+ * breaking change requiring a changelog entry — see docs/annotated-text.md.
+ */
 export function projectAnnotatedTextForRecipient(canonical: CanonicalAnnotatedText, descriptor: any, decisions: AnnotatedTextRecipientDecisions): any {
   const canonicalKeys = ['kind', 'version', 'text', 'annotations', 'ranges', 'measurements', 'capabilityHints'];
   if (Object.hasOwn(canonical ?? {}, 'orphans')) canonicalKeys.push('orphans');

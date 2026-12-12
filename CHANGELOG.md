@@ -33,6 +33,12 @@ and tag are assigned at the next release.
 - `readSnapshotPosition` (`entity-snapshot-position.ts`): a snapshot's row, stored
   row and committed cursor are read inside one read transaction rather than in an
   await-free block, so the bootstrap pair cannot be split by a concurrent commit.
+- Annotated-text API hardening: `ValidationError` is now exported (root and
+  `workbench/annotated-text`) with a typed `failure` and the closed
+  `AnnotatedTextErrorCode` union (`position-stale`, `position-redacted`, …);
+  measurement extensions may declare `projectForRecipient`;
+  structural-extension `edit`/`partition`/`combine` are optional (validate-only
+  extensions are legal); annotations may declare `showThrough`.
 
 ### Fixed
 
@@ -42,6 +48,14 @@ and tag are assigned at the next release.
 - A snapshot that races a concurrent write answers 503 on both the single and the
   bulk route. It previously answered 403 on the single route, which told a client
   it was forbidden to read a scope it is allowed to read.
+- Annotated-text recipient wire types now represent actual producer output:
+  `AnnotatedTextRecipientWireDocument` is a discriminated v1 (offset ranges) /
+  v2 (endpoint ranges, read-legacy) / v3 (`points`/`frontiers` plus compact
+  tuple ranges) union. Behaviour changes (fail-closed): measurement payloads
+  are withheld from redacted recipients unless a
+  `projectForRecipient` hook projects them, and annotations retained only at a
+  redaction marker lose their fields by default (`showThrough:
+  'hideFields'`; opt back in with `'marker'`).
 
 - Static serving policy options: `app.static(prefix, dir, options?)` and
   `serveStatic(dir, options)` now accept `cacheControl` (exact-path > path-prefix >

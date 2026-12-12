@@ -15,7 +15,7 @@ export interface AuthoringStatement {
 }
 
 export interface AuthoringDatabase {
-  /** @deprecated Use Workbench-owned accessors instead of issuing schema SQL directly. */
+  /** Required structural seam: `issueAuthoringBinding` and the authoring helpers in this entry require a `prepare` handle (any Bun/Node-compatible SQLite shaped `{ prepare, exec }` satisfies it). This is not deprecated — it is the only door for issuing bindings. Direct schema SQL belongs in Workbench-owned code, not app code; this seam exists so the authoring helpers can run against the caller's driver. */
   prepare(sql: string): AuthoringStatement;
   exec(sql: string): unknown;
 }

@@ -10,8 +10,10 @@
 // text, annotations, ranges, measurements, capabilityHints, orphans?}; the
 // recipient projection is {kind:'workbench.annotatedText.recipient', version:3
 // (fully-visible, anchored ranges) or version:1 (redacted/restricted, offset
-// ranges), text, ranges, annotations, measurements, capabilityHints}. The block-era
-// shapes and family shims below are marked `@deprecated`.
+// ranges), text, ranges, annotations, measurements, capabilityHints}. Version
+// map and deprecation policy: docs/annotated-text.md (`Version map and
+// deprecations`); only the legacy unified `AnnotatedTextRecipientDocument`
+// name below is `@deprecated`.
 
 export {
   annotatedText,

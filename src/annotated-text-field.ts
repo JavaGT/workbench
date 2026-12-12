@@ -7,24 +7,12 @@ import { write } from './grant.ts';
 import type { Capability } from './grant.ts';
 import type { FieldDescriptor as WorkbenchFieldDescriptor, FieldMode } from './field.ts';
 import type { FieldDescriptor, FieldKindContribution, FieldKindEntity } from './strategy/index.ts';
-import { registerFieldKindContribution } from './strategy/index.ts';
+import { registerFieldKindContribution } from './strategy/registry.ts';
 import * as eventHandles from './event-handle.ts';
 import { annotatedTextDeniedPlaceholder } from './field-admission.ts';
 import { markAnnotatedEntityProjection } from './annotated-text-history.ts';
-import { projectAnnotatedTextSnapshot } from './annotated-text-snapshot.ts';
 import { isDeleteFact, parseDeleteFact } from './annotated-text-delete-history.ts';
-import { attachAnnotatedTextCreateMetadata, assertV9AnnotatedTextOffsetEditPayload, extractAnnotatedTextCreateImports, registerAnnotatedTextCrudHandlers } from './annotated-text-crud.ts';
 import { parseAnnotationTransition } from './annotated-text-transition.ts';
-import { annotatedTextProjectionEventTypes, applyAnnotatedTextNativeEvent, assertAnnotatedTextNotRetired, cleanupAnnotatedTextProtectedTargets, initializeAnnotatedText } from './annotated-text-projection.ts';
-import { applyTextOp, canonicalTextOp, createTextState, materializeText, restoreTextCheckpoint, textCheckpoint } from './annotated-text.ts';
-import { restoreTextFamily, serializeCompactTextFamilyCheckpoint } from './annotated-text-continuous.ts';
-import { compileComposedAnnotatedTextAction, createAnnotatedTextKernelSeam } from './annotated-text-kernel.ts';
-import { createAnnotatedTextMutationAdmission } from './annotated-text-admission.ts';
-import { normalizeOperatedEvent, parseStoredV16OperatedEvent, readV16Brand, serializeV16OperatedEvent, v16AdmissionNonce, v16CapabilityBytesDigest } from './annotated-text-operated-event.ts';
-import { acknowledgeAndPruneSnapshot, AUTHORING_STREAM_LIMITS, countLiveLeases, ensureLease, ensureStream, hashClientNonce, resolveLease, resolveStream } from './annotated-text-authoring-stream.ts';
-import { tryBuildAnnotatedTextFoldEnvelopes } from './annotated-text-fold-envelope.ts';
-import { authoringRedactionsForRecipient } from './annotated-text-recipient-projection.ts';
-import { createAnnotatedTextCaretLive } from './annotated-text-caret-live.ts';
 const CAPABILITY_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const SCALAR_TYPES = new Set(['text', 'boolean', 'date', 'number', 'json', 'vector', 'ref']);
 const RESERVED_ANNOTATION_COLUMNS = new Set(['annotation_id', 'id', 'document_id', 'project_id', 'owner_id', 'family']);
@@ -911,44 +899,16 @@ const annotatedTextContribution = {
     return parseDeleteFact(value);
   },
 
-  authoringStream: {
-    ensureStream: (args) => ensureStream(args as never),
-    ensureLease: (args) => ensureLease(args as never),
-    hashClientNonce: (nonce) => hashClientNonce(nonce),
-    resolveStream: (args) => resolveStream(args as never),
-    resolveLease: (args) => resolveLease(args as never),
-    acknowledgeAndPruneSnapshot: (args) => acknowledgeAndPruneSnapshot(args as never),
-    countLiveLeases: (db, prefix, streamId) => countLiveLeases(db as never, prefix, streamId),
-    limits: AUTHORING_STREAM_LIMITS,
-  },
 
-  normalizeOperated(data, context) {
-    return normalizeOperatedEvent(data, context);
-  },
 
-  projectRecipientSnapshot(context) {
-    return projectAnnotatedTextSnapshot(context as never);
-  },
 
-  recipientRedactions(snapshot) {
-    return authoringRedactionsForRecipient(snapshot as never);
-  },
 
-  buildFoldEnvelopes(context, deps) {
-    return tryBuildAnnotatedTextFoldEnvelopes(context, deps);
-  },
 
-  createCaretLive(context) {
-    return createAnnotatedTextCaretLive(context as never);
-  },
 
   historySession(session, identity) {
     return annotatedTextHistorySession(session, identity);
   },
 
-  assertOffsetEditPayload(entity, fieldName, payload) {
-    return assertV9AnnotatedTextOffsetEditPayload(entity, fieldName, payload);
-  },
 
   parseAnnotationTransition(value) {
     return parseAnnotationTransition(value);
@@ -958,76 +918,20 @@ const annotatedTextContribution = {
     validateAnnotatedTextEntityActions(entities as never);
   },
 
-  compileComposedAction(declaration, entities, db) {
-    return compileComposedAnnotatedTextAction(declaration, entities, db);
-  },
 
-  createMutationAdmission(context) {
-    return createAnnotatedTextMutationAdmission(context as never);
-  },
 
-  createKernelSeam(entities) {
-    return createAnnotatedTextKernelSeam(entities);
-  },
 
-  logEventCodec: {
-    isVersionedProbe: (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
-      && (value as { version?: unknown }).version === 16,
-    parseStored: (text, context) => parseStoredV16OperatedEvent(text, context),
-    serialize: (envelope) => serializeV16OperatedEvent(envelope as never),
-    bytesDigest: (canonical) => v16CapabilityBytesDigest(canonical),
-    admissionNonce: (identity, canonical) => v16AdmissionNonce(identity as never, canonical),
-    readBrand: (data) => readV16Brand(data as never),
-  },
 
-  registerCrudHandlers(context) {
-    registerAnnotatedTextCrudHandlers(context as never);
-  },
 
-  extractCreateImports({ entityName, fields, payload }) {
-    return extractAnnotatedTextCreateImports(entityName, fields as never, payload);
-  },
 
-  attachCreateMetadata({ fields, imports, data }) {
-    attachAnnotatedTextCreateMetadata(fields as never, imports, data);
-  },
 
-  canonicalOperation(operation) {
-    return canonicalTextOp(operation);
-  },
 
-  projectionEventTypes(entityName, fields) {
-    return annotatedTextProjectionEventTypes(entityName, fields as never);
-  },
 
-  projectionApply({ entityName, fields, handle, event, db }) {
-    return applyAnnotatedTextNativeEvent({ name: entityName, fields: fields as never, handle, event, db } as never);
-  },
 
-  assertNotRetired({ entityName, fields, db, id }) {
-    assertAnnotatedTextNotRetired(db as never, entityName, fields as never, id);
-  },
 
-  initializeProjection({ entityName, fields, event, db, row, asyncSeed }) {
-    return initializeAnnotatedText({ name: entityName, fields: fields as never, event, db, row, asyncSeed } as never);
-  },
 
-  cleanupOnRemove({ entityName, fields, db, id }) {
-    cleanupAnnotatedTextProtectedTargets(db as never, entityName, fields as never, id);
-  },
 
-  textStateCodec: {
-    create: () => createTextState(),
-    restore: (serialized) => restoreTextCheckpoint(serialized as never),
-    apply: (state, operation) => applyTextOp(state as never, operation as never),
-    checkpoint: (state) => textCheckpoint(state as never),
-    materialize: (state) => materializeText(state as never),
-  },
 
-  familyCheckpointCodec: {
-    restore: (serialized) => restoreTextFamily(serialized as never),
-    serializeCompact: (state) => serializeCompactTextFamilyCheckpoint(state as never),
-  },
 
   compiledMetadataFor(descriptor) {
     return getAnnotatedTextCompiledMetadata(descriptor);
@@ -1084,10 +988,6 @@ const annotatedTextContribution = {
 
   markEntityProjection(projection, fields) {
     if (hasAnnotatedField(fields)) markAnnotatedEntityProjection(projection);
-  },
-
-  async snapshotField(context) {
-    return projectAnnotatedTextSnapshot(context as never);
   },
 
   isOperationEvent(context) {

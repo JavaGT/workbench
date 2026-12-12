@@ -16,7 +16,7 @@
 import { serializeField, structCellColumn } from './field-strategy.ts';
 import type { FieldDescriptor as StrategyFieldDescriptor } from './field-strategy.ts';
 import * as eventHandle from './event-handle.ts';
-import { compiledMetadataForDescriptor } from './strategy/index.ts';
+import { compiledMetadataForDescriptor } from './strategy/registry.ts';
 
 // The logical name of the param a role check (`is.<role>()`) emits — the one
 // placeholder the query layer rebinds per request to the concrete principal id.

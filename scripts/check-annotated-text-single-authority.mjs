@@ -182,7 +182,7 @@ for (const [path, source] of byRel) {
     }
     continue;
   }
-  if (path === V16_CODEC_ADAPTER) {
+  if (path === V16_CODEC_ADAPTER || path === 'src/annotated-text-contribution.ts') {
     if (/export[^{]*(parseStoredV16OperatedEvent|serializeV16OperatedEvent|constructV16RegionEvent)/.test(source)) {
       fail('v16 operated authority', [V16_AUTHORITY_OWNER, path]);
     }

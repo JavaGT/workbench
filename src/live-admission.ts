@@ -17,7 +17,7 @@ import type { PaceProfile, PaceSelectionInput } from './field-pace.ts';
 import { scopeOf, tryParseScopeKey } from './scope-handle.ts';
 import { failure } from './outcome.ts';
 import type { WorkbenchFailure } from './outcome.ts';
-import { compiledMetadataForDescriptor } from './strategy/index.ts';
+import { compiledMetadataForDescriptor } from './strategy/registry.ts';
 import type { LiveConn, LiveDatabase, LiveEntityRecord, LiveFanoutHandle, MayVerb } from './live-fanout.ts';
 import { compileSubscriptionRule } from './subscription-rule.ts';
 import type { CompiledSubscriptionRule } from './subscription-rule.ts';

@@ -5,6 +5,8 @@ import { ORDERED_SIDE_TABLE_STRATEGY } from './ordered.ts';
 import { LOG_SIDE_TABLE_STRATEGY } from './log.ts';
 import { EPHEMERAL_SIDE_TABLE_STRATEGY } from './ephemeral.ts';
 import { FTS_STRATEGY } from '../fts-strategy.ts';
+import { FIELD_KIND_CONTRIBUTIONS, fieldKindContribution } from './registry.ts';
+export { FIELD_KIND_CONTRIBUTIONS, compiledMetadataForDescriptor, fieldKindContribution, registerFieldKindContribution } from './registry.ts';
 
 // Shared strategy helpers. Re-exported here so consumers that import from the
 // strategy barrel (annotated-text-admit, auth/invitation via side-table-strategy)
@@ -344,55 +346,7 @@ export interface FieldKindContribution {
   readonly snapshotControlReason?: string;
 }
 
-// The registry is owned by this module; kind modules contribute themselves when
-// they load (strategy/index must not import a kind). Registration is a module-load
-// concern, never a per-request one.
-//
-// `scope-sql` (a transitive strategy dependency) loads `annotated-text-field`, so
-// a kind can register while this module's dependencies are still evaluating. The
-// hoisted function/`var` bindings keep that cycle safe — a `const` Map would still
-// be in its temporal dead zone at registration time. FIELD_KIND_CONTRIBUTIONS is
-// a frozen snapshot refreshed on registration, so readers always see a frozen
-// array while the registry itself stays extensible.
-var fieldKindRegistryState: Map<string, FieldKindContribution> | undefined;
-
-function fieldKindRegistry(): Map<string, FieldKindContribution> {
-  if (fieldKindRegistryState === undefined) fieldKindRegistryState = new Map();
-  return fieldKindRegistryState;
-}
-
-function fieldKindSnapshot(): readonly FieldKindContribution[] {
-  return Object.freeze([...fieldKindRegistry().values()]);
-}
-
-export var FIELD_KIND_CONTRIBUTIONS: readonly FieldKindContribution[] = fieldKindSnapshot();
-
-export function registerFieldKindContribution(contribution: FieldKindContribution): void {
-  if (!contribution || typeof contribution !== 'object'
-    || typeof contribution.kind !== 'string' || contribution.kind.length === 0) {
-    throw new TypeError('field-kind contribution requires a non-empty kind');
-  }
-  const registry = fieldKindRegistry();
-  const existing = registry.get(contribution.kind);
-  if (existing === contribution) return;
-  if (existing !== undefined) {
-    throw new Error(`field-kind contribution '${contribution.kind}' is already registered`);
-  }
-  registry.set(contribution.kind, contribution);
-  FIELD_KIND_CONTRIBUTIONS = fieldKindSnapshot();
-}
-
-export function fieldKindContribution(kind: unknown): FieldKindContribution | undefined {
-  return typeof kind === 'string' ? fieldKindRegistry().get(kind) : undefined;
-}
-
-/** Compiled metadata for a descriptor via its kind contribution, or null. */
-export function compiledMetadataForDescriptor(descriptor: unknown): unknown {
-  if (!descriptor || typeof descriptor !== 'object') return null;
-  const kind = (descriptor as { kind?: unknown }).kind;
-  if (typeof kind !== 'string') return null;
-  return fieldKindContribution(kind)?.compiledMetadataFor?.(descriptor as FieldDescriptor) ?? null;
-}
+// Registry core lives in ./registry.ts (leaf module); re-exported above.
 
 /** True when any engaged contribution canonical-checks the value as its delete fact. */
 export function isContributedDeleteFact(value: unknown): boolean {
@@ -559,11 +513,11 @@ export function hasFieldKindFeature(
 }
 
 export function validateFieldKindEntities(entity: string, fields: Readonly<Record<string, FieldDescriptor>>): void {
-  for (const contribution of fieldKindRegistry().values()) contribution.validateEntityFields?.(entity, fields);
+  for (const contribution of FIELD_KIND_CONTRIBUTIONS) contribution.validateEntityFields?.(entity, fields);
 }
 
 export function resolveFieldKindEventScope(entity: FieldKindEntity, payload: FieldKindRow): string | null {
-  for (const contribution of fieldKindRegistry().values()) {
+  for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
     if (typeof contribution.resolveEntityEventScope !== 'function') continue;
     const field = Object.values(entity.fields ?? {}).find((descriptor) => descriptor?.kind === contribution.kind);
     if (!field) continue;
@@ -574,7 +528,7 @@ export function resolveFieldKindEventScope(entity: FieldKindEntity, payload: Fie
 }
 
 export function markFieldKindProjections(projection: object, fields: Readonly<Record<string, FieldDescriptor>>): void {
-  for (const contribution of fieldKindRegistry().values()) contribution.markEntityProjection?.(projection, fields);
+  for (const contribution of FIELD_KIND_CONTRIBUTIONS) contribution.markEntityProjection?.(projection, fields);
 }
 
 export function isFieldKindOperationEvent(
@@ -587,7 +541,7 @@ export function isFieldKindOperationEvent(
 }
 
 export function suppressesFieldKindDelta(context: FieldKindDeltaContext): boolean {
-  return [...fieldKindRegistry().values()].some((contribution) => contribution.suppressesDelta?.(context) === true);
+  return [...FIELD_KIND_CONTRIBUTIONS].some((contribution) => contribution.suppressesDelta?.(context) === true);
 }
 
 // ---------------------------------------------------------------------------

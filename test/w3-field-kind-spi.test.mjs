@@ -20,7 +20,7 @@ import {
   suppressesFieldKindDelta,
   validateFieldKindEntities,
 } from '../build/strategy/index.mjs';
-import { ANNOTATED_TEXT_FIELD_KIND_CONTRIBUTION } from '../build/annotated-text-field.mjs';
+import { ANNOTATED_TEXT_FIELD_KIND_CONTRIBUTION } from '../build/annotated-text-contribution.mjs';
 import { EventKind } from '../build/event-handle.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');

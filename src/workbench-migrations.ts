@@ -411,14 +411,13 @@ export const WORKBENCH_MIGRATIONS: readonly Migration[] = Object.freeze([
         if (!tableExists(db, stateTable)) continue;
         const select = db.prepare(`SELECT document_id, family_checkpoint FROM ${stateTable}`);
         const update = db.prepare(`UPDATE ${stateTable} SET family_checkpoint = ? WHERE document_id = ?`);
-        const familyCodec = familyCheckpointCodecViaContribution();
         for (const state of select.all()) {
           const raw = JSON.parse(state.family_checkpoint as string);
           // Legacy block families contain a `blocks` member and are owned by
           // their older migration lane; only blockless continuous families are
           // compacted here.
           if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.hasOwn(raw, 'blocks')) continue;
-          update.run(familyCodec.serializeCompact(familyCodec.restore(raw)), state.document_id);
+          update.run(familyCheckpointCodecViaContribution().serializeCompact(familyCheckpointCodecViaContribution().restore(raw)), state.document_id);
         }
       }
     },

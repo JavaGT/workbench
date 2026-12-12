@@ -89,9 +89,7 @@ function collectAppEntities(app: any) {
   const historyActions: Record<string, any> = {};
   const compoundPolicies: any[] = [];
   const entities: Map<string, any> = new Map(app.entities ?? []);
-  for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
-    contribution.validateActionDeclarations?.(entities.values());
-  }
+  for (const contribution of FIELD_KIND_CONTRIBUTIONS) contribution.validateActionDeclarations?.(entities.values());
   for (const entity of entities.values()) {
     Object.assign(handlers, entity.crudHandlers);
     projections.push(...(entity.projections ?? [entity.projection]));
@@ -131,11 +129,7 @@ function collectAppEntities(app: any) {
 
     // Registered-action composition (scope#992 W2): delegated to the
     // annotated-text kernel seam so kernel.ts stays a thin assembler.
-    let composedAnnotated: any = null;
-    for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
-      composedAnnotated = contribution.compileComposedAction?.(declaration, entities, app.db) ?? null;
-      if (composedAnnotated) break;
-    }
+    const composedAnnotated: any = FIELD_KIND_CONTRIBUTIONS.map((c) => c.compileComposedAction?.(declaration, entities, app.db)).find(Boolean) ?? null;
     const compoundContributionPolicy = composedAnnotated?.compoundContributionPolicy ?? null;
     // Pending-blob claim validation, attestation scanning, and canonical
     // metadata rewriting belong to the module that owns the blob seam
@@ -229,14 +223,7 @@ function buildEffects(entities: Map<string, any>) {
 }
 
 function buildDurableAdmission(app: any, annotatedKernel: any) {
-  let annotatedMutation: any = null;
-  for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
-    annotatedMutation = contribution.createMutationAdmission?.({
-      entities: app.entities ?? new Map(),
-      registration: app._annotatedTextAdmission,
-    }) ?? null;
-    if (annotatedMutation) break;
-  }
+  const annotatedMutation: any = FIELD_KIND_CONTRIBUTIONS.map((c) => c.createMutationAdmission?.({ entities: app.entities ?? new Map(), registration: app._annotatedTextAdmission })).find(Boolean) ?? null;
   // The bypass is keyed on the event type AND on provenance: the event must
   // have come from a registered action (its handler stamped the action type on
   // the event), not from generated CRUD that happens to emit the same event
@@ -549,19 +536,7 @@ export function buildKernel(app: any) {
   );
 
   const registeredActions = new Map<string, any>((app.actions ?? []).map((action: any) => [action.type, action]));
-  let annotatedKernel: any = null;
-  for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
-    annotatedKernel = contribution.createKernelSeam?.(entities) ?? null;
-    if (annotatedKernel) break;
-  }
-  annotatedKernel ??= {
-    historyActions: {},
-    nativeInsertPolicies: [],
-    privateHistoryScopes: new Set<string>(),
-    commitHook: undefined,
-    authorize: async () => null,
-    admitProject: async () => true,
-  };
+  const annotatedKernel: any = FIELD_KIND_CONTRIBUTIONS.map((c) => c.createKernelSeam?.(entities)).find(Boolean) ?? { historyActions: {}, nativeInsertPolicies: [], privateHistoryScopes: new Set<string>(), commitHook: undefined, authorize: async () => null, admitProject: async () => true };
   Object.assign(generatedHistoryActions, annotatedKernel.historyActions);
 
   // Assemble the compile-produced contribution-policy registry (scope#992

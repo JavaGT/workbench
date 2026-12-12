@@ -332,17 +332,10 @@ export function entity<const Name extends string, const Declaration extends Reco
     if (descriptor?.unique === true) addUnique([fieldName], `field '${fieldName}' unique`);
   }
 
-  // Field kinds that need compile-time validation contribute it through the
-  // registry; the compiler owns no per-kind validation branches.
   validateFieldKindEntities(name, fields);
-  // Fail closed when a DDL-owning non-strategy kind has no engaged
-  // contribution: the plugin module was never loaded on this entry path.
-  // (ephemeral owns no DDL and engages the pace seam instead.)
   for (const [fieldName, descriptor] of Object.entries(fields)) {
     const kind = (descriptor as { kind?: unknown } | undefined)?.kind;
-    if (typeof kind === 'string' && kind !== 'ephemeral' && NON_STRATEGY_FIELD_KINDS.has(kind) && !fieldKindContribution(kind)) {
-      throw new Error(`field '${name}.${fieldName}' kind '${kind}' requires its plugin contribution registered; import the package entry (workbench) that loads it`);
-    }
+    if (typeof kind === 'string' && kind !== 'ephemeral' && NON_STRATEGY_FIELD_KINDS.has(kind) && !fieldKindContribution(kind)) throw new Error(`field '${name}.${fieldName}' kind '${kind}' requires its plugin contribution registered; import the package entry (workbench) that loads it`);
   }
 
   const { registry, readScope, scopeAst, clauses } = compileEntityAuthz(name, {

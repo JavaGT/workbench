@@ -6,13 +6,7 @@ import { assertGuarded } from './guard/static.ts';
 import { write } from './grant.ts';
 import type { Capability } from './grant.ts';
 import type { FieldDescriptor as WorkbenchFieldDescriptor, FieldMode } from './field.ts';
-import type { FieldDescriptor, FieldKindContribution, FieldKindEntity } from './strategy/index.ts';
-import { registerFieldKindContribution } from './strategy/registry.ts';
-import * as eventHandles from './event-handle.ts';
-import { annotatedTextDeniedPlaceholder } from './field-admission.ts';
-import { markAnnotatedEntityProjection } from './annotated-text-history.ts';
-import { isDeleteFact, parseDeleteFact } from './annotated-text-delete-history.ts';
-import { parseAnnotationTransition } from './annotated-text-transition.ts';
+import type { FieldDescriptor, FieldKindEntity } from './strategy/index.ts';
 const CAPABILITY_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const SCALAR_TYPES = new Set(['text', 'boolean', 'date', 'number', 'json', 'vector', 'ref']);
 const RESERVED_ANNOTATION_COLUMNS = new Set(['annotation_id', 'id', 'document_id', 'project_id', 'owner_id', 'family']);
@@ -882,131 +876,11 @@ export function annotatedTextDDL(entity: string, field: string, descriptor: Fiel
 // kind string. This is the single authority for "what annotatedText changes in
 // the machine", mirroring annotated-text-kernel.ts for the Kernel/Pipeline seam.
 
-function hasAnnotatedField(fields: Readonly<Record<string, FieldDescriptor>> | null | undefined): boolean {
+export function hasAnnotatedField(fields: Readonly<Record<string, FieldDescriptor>> | null | undefined): boolean {
   return Object.values(fields ?? {}).some((descriptor) => descriptor?.kind === 'annotatedText');
 }
 
-const annotatedTextContribution = {
-  kind: 'annotatedText',
-  blocksConditionalCreateHistory: true,
-  snapshotControlReason: 'annotated-text-snapshot-required',
 
-  isDeleteFact(value) {
-    return isDeleteFact(value);
-  },
-
-  parseDeleteFact(value) {
-    return parseDeleteFact(value);
-  },
-
-
-
-
-
-
-
-  historySession(session, identity) {
-    return annotatedTextHistorySession(session, identity);
-  },
-
-
-  parseAnnotationTransition(value) {
-    return parseAnnotationTransition(value);
-  },
-
-  validateActionDeclarations(entities) {
-    validateAnnotatedTextEntityActions(entities as never);
-  },
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  compiledMetadataFor(descriptor) {
-    return getAnnotatedTextCompiledMetadata(descriptor);
-  },
-
-  resolveOwningScope({ descriptor, fields, row }) {
-    return resolveAnnotatedTextOwningScope(descriptor, fields, row).key;
-  },
-
-  ddlForField({ entity, fieldName, descriptor, fields }) {
-    return [
-      ...annotatedTextDDL(entity, fieldName, descriptor as never, fields as never),
-      ...annotatedTextAuthoringStreamDDL(entity, fieldName),
-    ];
-  },
-
-  validateEntityFields(entity, fields) {
-    for (const [fieldName, descriptor] of Object.entries(fields)) {
-      if (descriptor?.kind !== 'annotatedText') continue;
-      validateAnnotatedTextDeclaration(entity, fieldName, descriptor as unknown as AnnotatedTextFieldDeclaration, fields);
-    }
-    const owningRefs = new Set(Object.values(fields)
-      .filter((descriptor) => descriptor?.kind === 'annotatedText')
-      .map((descriptor) => descriptor.project));
-    if (owningRefs.size > 1) {
-      throw new Error(`entity('${entity}') annotatedText fields must share one owning project ref`);
-    }
-    const caretCells = new Set<string>();
-    for (const descriptor of Object.values(fields)) {
-      if (descriptor?.kind !== 'annotatedText') continue;
-      const caret = getAnnotatedTextCompiledMetadata(descriptor)?.caret;
-      if (!caret) continue;
-      const key = `${caret.field}\u0000${caret.cell}`;
-      if (caretCells.has(key)) {
-        throw new Error(`entity('${entity}') caret cell '${caret.field}.${caret.cell}' is linked to more than one annotatedText field`);
-      }
-      caretCells.add(key);
-    }
-  },
-
-  resolveEntityEventScope(entity, _field, payload) {
-    if (!hasAnnotatedField(entity.fields)) return null;
-    const field = Object.values(entity.fields).find((descriptor) => descriptor?.kind === 'annotatedText')!;
-    return resolveAnnotatedTextOwningScope(field, entity.fields, payload).key;
-  },
-
-  rejectsPlainUpdate(_field) {
-    return 'is an annotated-text field and cannot be set through update payloads';
-  },
-
-  projectRowField() {
-    return annotatedTextDeniedPlaceholder();
-  },
-
-  markEntityProjection(projection, fields) {
-    if (hasAnnotatedField(fields)) markAnnotatedEntityProjection(projection);
-  },
-
-  isOperationEvent(context) {
-    return context.eventScope === context.directScope
-      && context.handle.kind === eventHandles.EventKind.native
-      && context.handle.nativeName === 'operated';
-  },
-
-  suppressesDelta(context) {
-    return !context.scopeAnchored
-      && (context.isOperationEvent || (context.ephemeralField !== null && context.entityHasContributedKind));
-  },
-} satisfies FieldKindContribution;
-
-export const ANNOTATED_TEXT_FIELD_KIND_CONTRIBUTION: FieldKindContribution = Object.freeze(annotatedTextContribution);
-
-// The kind owns its registration: strategy/index stays independent of every
-// field kind, and any entry point that loads this module arms the core loops.
-registerFieldKindContribution(ANNOTATED_TEXT_FIELD_KIND_CONTRIBUTION);
 
 export function annotatedTextAuthoringStreamDDL(entity: string, field: string): string[] {
   const prefix = `${entity}_${field}`;

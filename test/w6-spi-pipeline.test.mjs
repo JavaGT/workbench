@@ -16,7 +16,7 @@ import {
   hasFieldKindFeature,
   registerFieldKindContribution,
 } from '../build/strategy/index.mjs';
-import { ANNOTATED_TEXT_FIELD_KIND_CONTRIBUTION } from '../build/annotated-text-field.mjs';
+import { ANNOTATED_TEXT_FIELD_KIND_CONTRIBUTION } from '../build/annotated-text-contribution.mjs';
 import {
   hasAnnotatedTextFields,
   hasSnapshotProjectedFields,

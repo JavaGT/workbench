@@ -27,6 +27,13 @@ import { createAnnotatedTextCaretLive } from './annotated-text-caret-live.ts';
 import { applyTextOp, canonicalTextOp, createTextState, materializeText, restoreTextCheckpoint, textCheckpoint } from './annotated-text.ts';
 import { restoreTextFamily, serializeCompactTextFamilyCheckpoint } from './annotated-text-continuous.ts';
 import { projectAnnotatedTextSnapshot } from './annotated-text-snapshot.ts';
+import { isDeleteFact, parseDeleteFact } from './annotated-text-delete-history.ts';
+import { parseAnnotationTransition } from './annotated-text-transition.ts';
+import type { AnnotatedTextFieldDeclaration } from './annotated-text-field-types.ts';
+import { annotatedTextAuthoringStreamDDL, annotatedTextDDL, annotatedTextHistorySession, getAnnotatedTextCompiledMetadata, hasAnnotatedField, resolveAnnotatedTextOwningScope, validateAnnotatedTextDeclaration, validateAnnotatedTextEntityActions } from './annotated-text-field.ts';
+import { markAnnotatedEntityProjection } from './annotated-text-history.ts';
+import { annotatedTextDeniedPlaceholder } from './field-admission.ts';
+import * as eventHandles from './event-handle.ts';
 
 const annotatedTextAssemblyContribution = {
   kind: 'annotatedText',
@@ -140,6 +147,120 @@ const annotatedTextAssemblyContribution = {
     restore: (serialized: unknown) => restoreTextFamily(serialized as never),
     serializeCompact: (state: unknown) => serializeCompactTextFamilyCheckpoint(state as never),
   },
+  blocksConditionalCreateHistory: true,
+  snapshotControlReason: 'annotated-text-snapshot-required',
+
+  isDeleteFact(value) {
+    return isDeleteFact(value);
+  },
+
+  parseDeleteFact(value) {
+    return parseDeleteFact(value);
+  },
+
+
+
+
+
+
+
+  historySession(session, identity) {
+    return annotatedTextHistorySession(session, identity);
+  },
+
+
+  parseAnnotationTransition(value) {
+    return parseAnnotationTransition(value);
+  },
+
+  validateActionDeclarations(entities) {
+    validateAnnotatedTextEntityActions(entities as never);
+  },
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  compiledMetadataFor(descriptor) {
+    return getAnnotatedTextCompiledMetadata(descriptor);
+  },
+
+  resolveOwningScope({ descriptor, fields, row }) {
+    return resolveAnnotatedTextOwningScope(descriptor, fields, row).key;
+  },
+
+  ddlForField({ entity, fieldName, descriptor, fields }) {
+    return [
+      ...annotatedTextDDL(entity, fieldName, descriptor as never, fields as never),
+      ...annotatedTextAuthoringStreamDDL(entity, fieldName),
+    ];
+  },
+
+  validateEntityFields(entity, fields) {
+    for (const [fieldName, descriptor] of Object.entries(fields)) {
+      if (descriptor?.kind !== 'annotatedText') continue;
+      validateAnnotatedTextDeclaration(entity, fieldName, descriptor as unknown as AnnotatedTextFieldDeclaration, fields);
+    }
+    const owningRefs = new Set(Object.values(fields)
+      .filter((descriptor) => descriptor?.kind === 'annotatedText')
+      .map((descriptor) => descriptor.project));
+    if (owningRefs.size > 1) {
+      throw new Error(`entity('${entity}') annotatedText fields must share one owning project ref`);
+    }
+    const caretCells = new Set<string>();
+    for (const descriptor of Object.values(fields)) {
+      if (descriptor?.kind !== 'annotatedText') continue;
+      const caret = getAnnotatedTextCompiledMetadata(descriptor)?.caret;
+      if (!caret) continue;
+      const key = `${caret.field}\u0000${caret.cell}`;
+      if (caretCells.has(key)) {
+        throw new Error(`entity('${entity}') caret cell '${caret.field}.${caret.cell}' is linked to more than one annotatedText field`);
+      }
+      caretCells.add(key);
+    }
+  },
+
+  resolveEntityEventScope(entity, _field, payload) {
+    if (!hasAnnotatedField(entity.fields)) return null;
+    const field = Object.values(entity.fields).find((descriptor) => descriptor?.kind === 'annotatedText')!;
+    return resolveAnnotatedTextOwningScope(field, entity.fields, payload).key;
+  },
+
+  rejectsPlainUpdate(_field) {
+    return 'is an annotated-text field and cannot be set through update payloads';
+  },
+
+  projectRowField() {
+    return annotatedTextDeniedPlaceholder();
+  },
+
+  markEntityProjection(projection, fields) {
+    if (hasAnnotatedField(fields)) markAnnotatedEntityProjection(projection);
+  },
+
+  isOperationEvent(context) {
+    return context.eventScope === context.directScope
+      && context.handle.kind === eventHandles.EventKind.native
+      && context.handle.nativeName === 'operated';
+  },
+
+  suppressesDelta(context) {
+    return !context.scopeAnchored
+      && (context.isOperationEvent || (context.ephemeralField !== null && context.entityHasContributedKind));
+  },
 } satisfies FieldKindContribution;
 
-registerFieldKindContribution(annotatedTextAssemblyContribution);
+export const ANNOTATED_TEXT_FIELD_KIND_CONTRIBUTION: FieldKindContribution = Object.freeze(annotatedTextAssemblyContribution);
+
+registerFieldKindContribution(ANNOTATED_TEXT_FIELD_KIND_CONTRIBUTION);

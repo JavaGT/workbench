@@ -102,13 +102,16 @@ export function registerAnnotatedTextContract(contractName: string, contract: An
 }
 
 // -- Structural extension registry --
-// Each registered extension must provide a frozen, closed spec with exactly
-// {version: 1, validate, edit, partition, combine}. Every callback is a
-// named, synchronous function. T4 atomic split/merge orchestration will
-// call these with frozen inputs and expect closed results.
+// Each registered extension must provide a frozen, closed spec with
+// {version: 1, validate} plus any subset of the optional callbacks
+// {edit, partition, combine, projectForRecipient}. Every callback present
+// must be a named, synchronous function. The runtime invokes `validate`
+// on publish/import and `projectForRecipient` under redaction; edit,
+// partition, and combine are reserved and are NOT invoked (validate-only
+// extensions are legal — authors must not be forced to write dead hooks).
 const STRUCTURAL_SPEC_KEYS = ['version', 'validate', 'edit', 'partition', 'combine', 'projectForRecipient'];
-const STRUCTURAL_REQUIRED_FNS = ['validate', 'edit', 'partition', 'combine'];
-const STRUCTURAL_OPTIONAL_FNS = ['projectForRecipient'];
+const STRUCTURAL_REQUIRED_FNS = ['validate'];
+const STRUCTURAL_OPTIONAL_FNS = ['edit', 'partition', 'combine', 'projectForRecipient'];
 const structuralExtensions = new Map<string, AnnotatedTextStructuralExtensionSpec>();
 
 export function registerAnnotatedTextStructuralExtension(extensionName: string, spec: AnnotatedTextStructuralExtensionSpec) {
@@ -129,7 +132,7 @@ export function registerAnnotatedTextStructuralExtension(extensionName: string, 
   if (keys.length < STRUCTURAL_REQUIRED_FNS.length + 1 || keys.length > STRUCTURAL_SPEC_KEYS.length ||
       keys.some((key) => typeof key !== 'string' || !STRUCTURAL_SPEC_KEYS.includes(key)) ||
       !Object.hasOwn(spec, 'version') || STRUCTURAL_REQUIRED_FNS.some((key) => !Object.hasOwn(spec, key))) {
-    throw new Error(`annotatedText structural extension '${extensionName}' must have exactly version, validate, edit, partition, and combine own properties (projectForRecipient optional)`);
+    throw new Error(`annotatedText structural extension '${extensionName}' must have exactly version, validate, edit, partition, and combine own properties (projectForRecipient optional; edit/partition/combine optional)`);
   }
   const descriptors = Object.fromEntries(STRUCTURAL_SPEC_KEYS.map((key) => [key, Object.getOwnPropertyDescriptor(spec, key)]));
   for (const key of keys as string[]) {

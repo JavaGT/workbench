@@ -80,9 +80,12 @@ export interface AnnotatedTextMeasurementRecipientInput {
 export interface AnnotatedTextStructuralExtensionSpec {
   readonly version: 1;
   readonly validate: (input: AnnotatedTextMeasurementValidationInput) => undefined;
-  readonly edit: (input: AnnotatedTextMeasurementEditInput) => AnnotatedTextMeasurementEditResult;
-  readonly partition: (input: AnnotatedTextMeasurementPartitionInput) => AnnotatedTextMeasurementPartitionResult;
-  readonly combine: (input: AnnotatedTextMeasurementCombineInput) => AnnotatedTextMeasurementCombineResult;
+  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
+  readonly edit?: (input: AnnotatedTextMeasurementEditInput) => AnnotatedTextMeasurementEditResult;
+  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
+  readonly partition?: (input: AnnotatedTextMeasurementPartitionInput) => AnnotatedTextMeasurementPartitionResult;
+  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
+  readonly combine?: (input: AnnotatedTextMeasurementCombineInput) => AnnotatedTextMeasurementCombineResult;
   readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => unknown;
 }
 
@@ -91,9 +94,9 @@ export interface AnnotatedTextStructuralExtensionSpec {
 export interface AnnotatedTextMeasurementExtension {
   readonly version: 1;
   readonly validate: (input: unknown) => unknown;
-  readonly edit: (input: unknown) => unknown;
-  readonly partition: (input: unknown) => unknown;
-  readonly combine: (input: unknown) => unknown;
+  readonly edit?: (input: unknown) => unknown;
+  readonly partition?: (input: unknown) => unknown;
+  readonly combine?: (input: unknown) => unknown;
   readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => unknown;
 }
 

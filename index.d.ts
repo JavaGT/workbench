@@ -923,9 +923,12 @@ export interface AnnotatedTextMeasurementRecipientInput {
 export interface AnnotatedTextStructuralExtensionSpec {
   readonly version: 1;
   readonly validate: (input: AnnotatedTextMeasurementValidationInput) => undefined;
-  readonly edit: (input: AnnotatedTextMeasurementEditInput) => AnnotatedTextMeasurementEditResult;
-  readonly partition: (input: AnnotatedTextMeasurementPartitionInput) => AnnotatedTextMeasurementPartitionResult;
-  readonly combine: (input: AnnotatedTextMeasurementCombineInput) => AnnotatedTextMeasurementCombineResult;
+  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
+  readonly edit?: (input: AnnotatedTextMeasurementEditInput) => AnnotatedTextMeasurementEditResult;
+  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
+  readonly partition?: (input: AnnotatedTextMeasurementPartitionInput) => AnnotatedTextMeasurementPartitionResult;
+  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
+  readonly combine?: (input: AnnotatedTextMeasurementCombineInput) => AnnotatedTextMeasurementCombineResult;
   readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => unknown;
 }
 export function registerAnnotatedTextStructuralExtension(extensionName: string, spec: AnnotatedTextStructuralExtensionSpec): void;

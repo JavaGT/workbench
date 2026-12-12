@@ -138,6 +138,11 @@ registerRootAnnotatedTextStructuralExtension('wordMeasurement', {
     return { version: 1, payload: input.left?.payload ?? input.right?.payload ?? null };
   },
 });
+// A-F4: validate-only extensions are legal (edit/partition/combine optional).
+registerAnnotatedTextStructuralExtension('validateOnlyMeasurement', {
+  version: 1,
+  validate: function validate(_input) {},
+});
 registerAnnotatedTextStructuralExtension('invalidReturnMeasurement', {
   version: 1,
   // @ts-expect-error validators return undefined or throw

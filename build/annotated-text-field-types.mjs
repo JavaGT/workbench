@@ -86,6 +86,9 @@
 
 
 
+
+
+
 /** The structural-extension surface measurement runtimes invoke — the shape
  * `annotated-text-action` already consumes this resolver's result as. */
 

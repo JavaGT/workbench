@@ -14,6 +14,14 @@ export interface RecipientRedactionMarker {
 
 const STRICT_JSON_INVALID = Symbol('strict-json-invalid');
 
+function isArraySafely(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function strictJsonCopy(value: unknown, seen: Set<object> = new Set()): unknown {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : STRICT_JSON_INVALID;
@@ -84,7 +92,7 @@ function arrayElementValues(value: unknown[]): unknown[] | null {
 
 function recipientRecord(value: unknown, family: string, fail: (message: string) => never): RecipientMeasurementShape {
   const invalid = (): never => fail(`measurement family '${family}' recipient projection returned an invalid recipient record`);
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid();
+  if (!value || typeof value !== 'object' || isArraySafely(value)) return invalid();
   let fields: Record<string, unknown> | null = null;
   try {
     const prototype = Object.getPrototypeOf(value);
@@ -166,7 +174,7 @@ export function projectMeasurementsForRecipient({ measurements, measurementConfi
       }));
     } catch { fail(`measurement family '${family}' recipient projection failed`); }
     if (result === undefined) continue;
-    if (!Array.isArray(result)) return fail(`measurement family '${family}' recipient projection must return recipient records or undefined`);
+    if (!isArraySafely(result)) return fail(`measurement family '${family}' recipient projection must return recipient records or undefined`);
     const entries = arrayElementValues(result);
     if (entries === null) return fail(`measurement family '${family}' recipient projection returned an invalid recipient record`);
     for (const entry of entries) {

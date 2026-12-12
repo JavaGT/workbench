@@ -235,6 +235,39 @@ test('hook result list elements are read by descriptor, never through getters or
   assert.throws(() => project({ measurements: canonical(['m-1']), hook: () => sparseResult }), /invalid recipient record/);
 });
 
+test('revoked proxies returned by the hook fail closed through fail(), never as a raw TypeError, and no partial result escapes', () => {
+  const revokedProxy = (target) => {
+    const revocable = Proxy.revocable(target, {});
+    revocable.revoke();
+    return revocable.proxy;
+  };
+  const assertFailsClosed = (hook, pattern) => {
+    let caught;
+    try {
+      project({ measurements: canonical(['m-1']), hook });
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(caught instanceof Error);
+    assert.equal(caught instanceof TypeError, false);
+    assert.match(caught.message, pattern);
+  };
+  assertFailsClosed(() => revokedProxy([]), /must return recipient records or undefined/);
+  assertFailsClosed(() => [revokedProxy({})], /invalid recipient record/);
+  assertFailsClosed(
+    () => [{ id: 'safe-1', family: 'words', formatVersion: 1, payload: {} }, revokedProxy({})],
+    /invalid recipient record/,
+  );
+  assertFailsClosed(
+    () => [{ id: 'safe-1', family: 'words', formatVersion: 1, payload: { nested: revokedProxy({}) } }],
+    /not strict JSON data/,
+  );
+  assertFailsClosed(
+    () => [{ id: 'safe-1', family: 'words', formatVersion: 1, payload: { items: [revokedProxy([])] } }],
+    /not strict JSON data/,
+  );
+});
+
 test('recipient records are rebuilt from descriptor values read once, so later mutation of the hook record cannot change the projection', () => {
   const record = { id: 'safe-1', family: 'words', formatVersion: 1, payload: { visibleChars: 7 } };
   const projected = project({ measurements: canonical(['m-1']), hook: () => [record] });

@@ -37,7 +37,7 @@ import { generateDDL } from '../ddl.ts';
 import { resolveRouteGate } from '../route-gate.ts';
 import { effectEntries, validateEffectDeclaration } from '../effect-compiler.ts';
 import { triggerList } from '../schedule.ts';
-import { compileMembershipAuthz } from '../auth/membership.ts';
+import { compileMembershipViaPlugin } from '../auth-seam.ts';
 import { collectSideTableStrategies } from '../side-table-strategy.ts';
 import { createEntityProjection, createConditionalHistoryProjection, createConditionalCreateHistoryProjection, projectRowForRecipient } from './projection.ts';
 import { createCrudHandlers, materializeCreateDefaults } from './crud.ts';
@@ -188,7 +188,7 @@ export function entity<const Name extends string, const Declaration extends Reco
   let declaredChecks = { ...declaredChecksIn };
   let compiledMembershipChecks: any = null;
   if (membershipDecl && (grant === undefined || grant === null)) {
-    const membershipResult = compileMembershipAuthz(name, fields, membershipDecl);
+    const membershipResult = compileMembershipViaPlugin(name, fields, membershipDecl);
     effectiveGrant = membershipResult.grant;
     // Membership checks are already registry entries with harvest + run faces.
     // `declaredChecks` contains app functions which buildCheckRegistry compiles

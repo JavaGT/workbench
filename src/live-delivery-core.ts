@@ -21,12 +21,16 @@ import type { LogEvent } from './committed-log.ts';
 import { prepareCached } from './driver.ts';
 import { readRevision } from './live-revision.ts';
 import { readDeletedRowAnchor } from './deleted-row-anchor.ts';
-import { EventKind, parseEventType } from './event-handle.ts';
+import { isTerminalRemovalEvent } from './event-handle.ts';
+import { readableFieldNames } from './field-admission.ts';
+import { createEphemeralPaceGate, ephemeralFieldSetField, resolveEphemeralDeliverySpec } from './live-delivery-ephemeral.ts';
+import type { EphemeralDeliveryInput, EphemeralPaceGate, ResolvedEphemeralDeliverySpec } from './live-delivery-ephemeral.ts';
+import { createScopeRevocationPublisher, revocationKeyOf, revocationMatchesSub } from './live-delivery-revocation.ts';
 import type { AuthorizationAdapter } from './authorization-adapter.ts';
 import { tryParseScopeKey } from './scope-handle.ts';
 import type { ScopeHandle } from './scope-handle.ts';
 import type { Principal } from './principal.ts';
-import { anonymous, principalKeyOf } from './principal.ts';
+import { anonymous } from './principal.ts';
 import type { FrameworkLog } from './log.ts';
 import type { LiveDatabase, LiveEntityRecord, MayVerb, RevocationListener, RevocationResourceScope } from './live-fanout.ts';
 import { admitSubscribeRow, normalizeRevocationScope } from './live-fanout.ts';
@@ -54,6 +58,9 @@ export interface CoreProjectContext {
   readonly row: Record<string, unknown> | null | undefined;
   readonly scope: string;
   readonly document: unknown;
+  // Named ephemeral-cells variant spec when this subscription selected it
+  // (issue #68); null/absent keeps ephemeral events on resync recovery.
+  readonly ephemeralDelivery?: ResolvedEphemeralDeliverySpec | null;
 }
 
 export interface LiveDeliveryCoreOptions {
@@ -83,6 +90,8 @@ interface CoreSub {
   scope: string;
   active: boolean;
   document: unknown;
+  ephemeralSpec: ResolvedEphemeralDeliverySpec | null;
+  ephemeralGate: EphemeralPaceGate | null;
   projectRecipient: (ctx: CoreProjectContext) => unknown | Promise<unknown>;
   activation?: Promise<number>;
   resyncEnvelope?: unknown;
@@ -109,6 +118,10 @@ export interface CoreSubscribeInput {
   allowTerminal?: boolean;
   document?: unknown;
   rule?: SubscriptionRule | CompiledSubscriptionRule;
+  // Named ephemeral-cells delivery variant spec (fields + pace). Absent =
+  // ephemeral field-set events resync; present = the shared-core variant in
+  // live-delivery-ephemeral.ts delivers projected cells honoring the spec.
+  ephemeralDelivery?: EphemeralDeliveryInput | null;
 }
 
 export interface CoreActivation {
@@ -192,15 +205,6 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
   // exactly once per published revocation, and the affected subscriptions are
   // re-authorized immediately (event-driven, not per-batch).
   const revocationListeners: RevocationListener[] = [];
-  // Exactly-once dedup for ENTITY-scope revocations published from the delivery
-  // path (a committed deletion or a reauthorization denial): keyed by scope +
-  // the last observed seq, so concurrent deliveries of the SAME invalidation
-  // publish exactly once. A later invalidation (new events) gets a new key and
-  // publishes again; entries are pruned when the scope is reauthorized or its
-  // last subscriber detaches. The map is also bounded FIFO below, so a scope
-  // that is revoked and never reauthorized can never pin an entry forever.
-  const PUBLISHED_REVOCATION_MAX_ENTRIES = 128;
-  const publishedRevocations = new Map<string, true>();
 
   // ---- Wake-burst shared committed-batch read --------------------------------
   //
@@ -262,23 +266,6 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
     return events;
   }
 
-  // The canonical key a subscription keys a revocation event on — a distinct
-  // wake set entry per distinct revocation (category-prefixed so an entity
-  // scope and a principal key that happen to share a spelling never collapse).
-  function revocationKey(resourceScope: RevocationResourceScope): string {
-    return resourceScope.category === 'entity'
-      ? `entity:${resourceScope.key}`
-      : `principal:${resourceScope.key}`;
-  }
-
-  // Does a subscription fall inside a published revocation's resource scope?
-  // entity scope ⇒ its scope key equals the key; principal scope ⇒ its
-  // principal's key equals the key.
-  function revocationMatches(sub: CoreSub, resourceScope: RevocationResourceScope): boolean {
-    if (resourceScope.category === 'entity') return sub.scope === resourceScope.key;
-    return principalKeyOf(sub.principal) === resourceScope.key;
-  }
-
   // Publish a revocation: fire the registered listeners once, then immediately
   // wake every affected subscription so it re-reads + re-authorizes NOW (no wait
   // for the next event batch). A woken subscription that then fails
@@ -288,12 +275,12 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
   // revocations published before its next catchUp are both re-authorized, never
   // collapsed into the last one (finding 5).
   function publishRevocation(principal: Principal, resourceScope: RevocationResourceScope): void {
-    const key = revocationKey(resourceScope);
+    const key = revocationKeyOf(resourceScope);
     for (const listener of revocationListeners) {
       try { listener(principal, resourceScope); } catch { /* per-listener isolation */ }
     }
     for (const [subId, sub] of [...subs.entries()]) {
-      if (!sub.active || !revocationMatches(sub, resourceScope)) continue;
+      if (!sub.active || !revocationMatchesSub(sub, resourceScope)) continue;
       if (sub.revokeWakes.has(key)) continue;
       sub.revokeWakes.add(key);
       if (sub.paused) {
@@ -325,32 +312,10 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
     publishRevocation(principal, normalizeRevocationScope(principal, resourceScope));
   }
 
-  // Exactly-once entity-scope publish keyed on the observed state: scope + the
-  // last seq read in the failing catchUp batch (null when nothing was read).
-  // Concurrent deliveries of the same invalidation share the key and only the
-  // first publishes; a later invalidation has a new seq and publishes again.
-  function publishRevocationForScope(scope: string, lastSeq: number | null): void {
-    const dedupKey = lastSeq === null ? scope : `${scope}\u0000${lastSeq}`;
-    if (publishedRevocations.has(dedupKey)) return;
-    publishedRevocations.set(dedupKey, true);
-    // Map iteration order is insertion order, so the oldest key is evicted
-    // first. A scope revoked with no surviving subscriber cannot leak its key.
-    if (publishedRevocations.size > PUBLISHED_REVOCATION_MAX_ENTRIES) {
-      const oldest = publishedRevocations.keys().next().value;
-      if (oldest !== undefined) publishedRevocations.delete(oldest);
-    }
-    revoke(anonymous, { category: 'entity', key: scope });
-  }
-
-  // A successful reauthorization means the grant exists again: the scope's old
-  // invalidation keys are stale and must not suppress a FUTURE invalidation.
-  function prunePublishedRevocations(scope: string): void {
-    if (publishedRevocations.has(scope)) publishedRevocations.delete(scope);
-    const prefix = `${scope}\u0000`;
-    for (const key of [...publishedRevocations.keys()]) {
-      if (key.startsWith(prefix)) publishedRevocations.delete(key);
-    }
-  }
+  // Exactly-once entity-scope publish dedup lives in live-delivery-revocation.
+  const scopeRevocations = createScopeRevocationPublisher((scope) => revoke(anonymous, { category: 'entity', key: scope }));
+  function publishRevocationForScope(scope: string, lastSeq: number | null): void { scopeRevocations.publish(scope, lastSeq); }
+  function prunePublishedRevocations(scope: string): void { scopeRevocations.prune(scope); }
 
   function entityRecord(name: string): LiveEntityRecord {
     const record = resolveEntity(name);
@@ -499,14 +464,16 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
   // no second adapter/mayRow decision path inside the core.
   function checkMayRow(entityRec: LiveEntityRecord, row: Record<string, unknown>, principal: Principal): Promise<boolean> { return admitSubscribeRow(entityRec, row, principal, { mayVerb, authorization }); }
 
-  function isTerminalRemoval(event: { eventType?: unknown; type?: unknown }, entityName: string): boolean {
-    try {
-      const type = event.eventType ?? event.type;
-      const handle = parseEventType(type as string);
-      return handle.entity === entityName && handle.kind === EventKind.removed;
-    } catch {
-      return false;
-    }
+  // Delayed-flush re-authorization for the ephemeral-cells variant (#68):
+  // the CURRENT row must still admit this principal (subscribe) and still
+  // let them read the buffered field before any paced cells are delivered.
+  async function reauthorizeEphemeral(sub: CoreSub, field: string): Promise<boolean> {
+    const handle = tryParseScopeKey(sub.scope);
+    if (!handle) return false;
+    const auth = reauthFor(sub.entityRec, sub.principal, handle);
+    if (!auth || !(await checkMayRow(sub.entityRec, auth.row, sub.principal))) return false;
+    const readable = await readableFieldNames(sub.entityRec as never, auth.row, sub.principal, authorization);
+    return readable.has(field);
   }
 
   // Shared internal detach: marks the subscription inactive, detaches its abort
@@ -517,6 +484,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
     const sub = subs.get(subId);
     if (!sub) return undefined;
     sub.active = false;
+    sub.ephemeralGate?.dispose();
     sub.collection?.close();
     if (sub.signal && typeof sub.signal.removeEventListener === 'function') {
       try { sub.signal.removeEventListener('abort', sub._abortHandler as () => void); } catch { /* ignore */ }
@@ -682,7 +650,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
         // A removal deletes its authorization subject, so it cannot be re-authorized against a current row; only terminal removals for this entity may project, and that subscription is then removed without acking withheld events.
         const hasMore = events.length > maxCatchupEvents;
         // Fail closed on a truncated page: unseen rows could be non-terminal, so hasMore never classifies terminal-removal-only.
-        const terminalRemoval = !auth && !hasMore && events.length > 0 && events.every((event) => isTerminalRemoval(event as { eventType?: unknown; type?: unknown }, sub.entityRec.name));
+        const terminalRemoval = !auth && !hasMore && events.length > 0 && events.every((event) => isTerminalRemovalEvent(event.eventType ?? event.type, sub.entityRec.name));
         const deliverableEvents = auth || terminalRemoval ? events : [];
         if (!auth && !terminalRemoval) {
           // Reauthorization denied: publish the revocation exactly once for this state (unless this wake already was one) so listeners hear it and sibling subscriptions re-authorize immediately.
@@ -698,6 +666,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
           const envelope = pendingResync ?? { type: 'resync', entity: handle.entity, id: handle.id, seq: sub.cursor, reason: 'recipient-snapshot-required' };
           try { await sub.deliver([envelope]); }
           catch (err) { log?.error?.('live', 'delivery callback threw', { scope: sub.scope, err: String(err) }); removeSub(subId); throw new Error(`delivery callback threw for scope '${sub.scope}'`); }
+          sub.ephemeralGate?.account([envelope]);
           if (pendingResync && sub.resyncEnvelope === pendingResync) sub.resyncEnvelope = null;
         };
         // Catch-up budget (#332): re-authorized (terminal-removal batches bypass). Over-budget: deliver only the resync envelope, cursor unmoved. The pre-decode arm skips the page read entirely; the post-read arm still catches commits landing during reauthorization.
@@ -716,7 +685,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
         let projectedBytes = 0; let projectedOverBudget = false;
         for (const event of deliverableEvents) {
           if (!sub.active) return;
-          const ctx = Object.freeze({ entity: sub.entityRec, event: Object.freeze({ ...event }), principal: sub.principal, row: auth?.row, scope: sub.scope, document: sub.document ?? null });
+          const ctx = Object.freeze({ entity: sub.entityRec, event: Object.freeze({ ...event }), principal: sub.principal, row: auth?.row, scope: sub.scope, document: sub.document ?? null, ephemeralDelivery: sub.ephemeralSpec });
           let projected: unknown;
           try {
             projected = await sub.projectRecipient(ctx);
@@ -731,9 +700,24 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
             removeSub(subId);
             throw new Error(`projectRecipient must return an array for scope '${sub.scope}' seq ${event.seq}`);
           }
-          batch.push(...projected);
+          // Ephemeral-cells variant (#68): a builder-gated ephemeral envelope
+          // routes through the per-subscription pace gate (buffered/coalesced,
+          // or an accounted skip); any other envelope first drains owed
+          // coalesced buffers so wire order stays commit order.
+          const gate = sub.ephemeralGate;
+          const ephField = gate && projected.length <= 1
+            ? ephemeralFieldSetField(sub.entityRec, event.eventType ?? event.type)
+            : null;
+          let appended: unknown[];
+          if (ephField) {
+            if (projected.length === 0) { gate!.noteSkipped(event.seq); appended = []; }
+            else appended = gate!.offer(ephField, projected[0] as Record<string, unknown>);
+          } else {
+            appended = gate ? [...gate.drain(), ...gate.account(projected)] : projected;
+          }
+          batch.push(...appended);
           if (auth && !projectedOverBudget) {
-            for (const envelope of projected) {
+            for (const envelope of appended) {
               try { projectedBytes += Buffer.byteLength(JSON.stringify(envelope)); }
               catch (err) { log?.error?.('live', 'projected envelope is not serializable; demoting batch to resync', { scope: sub.scope, err: String(err) }); projectedOverBudget = true; break; }
               if (projectedBytes > maxCatchupBytes) { projectedOverBudget = true; break; }
@@ -792,6 +776,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
       const sub = subs.get(subId);
       if (sub) {
         sub.pending = false;
+        if (sub.active) void sub.ephemeralGate?.flushOwed();
         if (sub.active && sub.dirty) {
           catchUp(subId).catch(() => {
             // nested catchUp failure — subscription already removed
@@ -801,7 +786,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
     }
   }
 
-  async function subscribe({ principal, scope, after = 0, signal, deliver, revoke = null, paused = false, allowTerminal = false, document = null, rule }: CoreSubscribeInput): Promise<CoreActivation | undefined> {
+  async function subscribe({ principal, scope, after = 0, signal, deliver, revoke = null, paused = false, allowTerminal = false, document = null, rule, ephemeralDelivery = null }: CoreSubscribeInput): Promise<CoreActivation | undefined> {
     if (closed) throw new Error('live-delivery-core is closed');
     if (signal?.aborted) return;
     const parsedHandle = tryParseScopeKey(scope);
@@ -820,6 +805,9 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
     const isCollection = !parsedHandle;
     if (isCollection && !rule) throw new Error(`collection scope '${scope}' requires a rule`);
     const handle = parsedHandle;
+    // Named ephemeral-cells variant selection (#68): validated before install
+    // so an unlawful pace/variant rejects fail-closed, never half-selects.
+    const ephemeralSpec = resolveEphemeralDeliverySpec(ephemeralDelivery);
     let auth = handle ? reauthFor(entityRec, principal, handle) : null;
     if (!isCollection && !auth) {
       const terminalAuth = isLiveEntity(entityRec) ? reauthFor(entityRec, principal, parsedHandle!, true) : null;
@@ -827,7 +815,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
       const unread = allowTerminal && !isLiveEntity(entityRec) ? readSincePage(db as never, scope, after, maxCatchupEvents + 1) : [];
       if (terminalAuth && terminalAuth.terminal && readRevision(db as never, scope) > after) {
         auth = terminalAuth;
-      } else if (unread.length > 0 && unread.length <= maxCatchupEvents && unread.every((event) => isTerminalRemoval(event, entityRec.name))) {
+      } else if (unread.length > 0 && unread.length <= maxCatchupEvents && unread.every((event) => isTerminalRemovalEvent(event.eventType, entityRec.name))) {
         // A catch-up may begin immediately after deletion. Only a fully
         // contiguous suffix of this anchor's terminal removals is safe to
         // deliver without a current authorization row.
@@ -857,9 +845,20 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
       scope,
       active: true,
       document,
+      ephemeralSpec,
+      ephemeralGate: null,
       projectRecipient: createProjectRecipient?.() ?? projectRecipient,
       revokeWakes: new Set(),
     };
+    if (ephemeralSpec && !isCollection && !isLiveEntity(entityRec)) {
+      sub.ephemeralGate = createEphemeralPaceGate(ephemeralSpec, {
+        deliver: async (envelopes) => { await sub.deliver(envelopes); },
+        reauthorize: (field) => reauthorizeEphemeral(sub, field),
+        onDenied: () => removeSub(subId),
+        isActive: () => sub.active,
+        isPending: () => sub.pending,
+      });
+    }
     if (isCollection) {
       sub.collection = createCollectionSubscription({
         db,
@@ -988,7 +987,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
     }
     subs.clear();
     byScope.clear();
-    publishedRevocations.clear();
+    scopeRevocations.clear();
     sharedReads.clear();
     reauthRows.clear();
   }
@@ -1011,7 +1010,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
       const unread = entityRec && !isLiveEntity(entityRec) ? readSincePage(db as never, scope, after, maxCatchupEvents + 1) : [];
       if (terminalAuth?.terminal && readRevision(db as never, scope) > after && await checkMayRow(entityRec!, terminalAuth.row, principal)) {
         // The deletion anchor authorizes exactly one terminal absence delivery.
-      } else if (!entityRec || unread.length === 0 || unread.length > maxCatchupEvents || !unread.every((event) => isTerminalRemoval(event, entityRec.name))) {
+      } else if (!entityRec || unread.length === 0 || unread.length > maxCatchupEvents || !unread.every((event) => isTerminalRemovalEvent(event.eventType, entityRec.name))) {
         return { kind: 'revoked' };
       }
     }

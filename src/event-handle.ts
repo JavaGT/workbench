@@ -177,6 +177,16 @@ export function parseEventType(type: string): EventIdentityHandle {
   return handle;
 }
 
+/** True when an event type string is the terminal `removed` lifecycle event for `entityName`. */
+export function isTerminalRemovalEvent(eventType: unknown, entityName: string): boolean {
+  try {
+    const handle = parseEventType(eventType as string);
+    return handle.entity === entityName && handle.kind === EventKind.removed;
+  } catch {
+    return false;
+  }
+}
+
 export function lifecycleVerb(
   handle: EventIdentityHandle | undefined | null,
 ): 'create' | 'update' | 'remove' | undefined {

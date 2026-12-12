@@ -364,7 +364,15 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
     projectRecipient: async (context: CoreProjectContext) => {
       // The public projector must never receive raw _Log eventData. The
       // envelope grammar uses only metadata plus the recipient-hydrated row.
-      const { data: _data, eventData: _eventData, ...event } = context.event;
+      // The one lawful exception is the named ephemeral-cells variant
+      // (issue #68): when this subscription selected it, the decoded payload
+      // rides through so the shared builder can project DECLARED cells under
+      // the spec's interest + field-read gates — the lifecycle grammar still
+      // never reads event.data, it only looks for the variant branch.
+      const { data: _data, eventData: _eventData, ...strippedEvent } = context.event;
+      const event = context.ephemeralDelivery
+        ? { ...strippedEvent, data: _data }
+        : strippedEvent;
       const handle = tryParseScopeKey(context.scope);
       // Field-read projection (S5/A3): the envelope grammar sees only the
       // recipient's readable field subset — lifecycle data, deltas, and reducer

@@ -1,0 +1,321 @@
+// Named ephemeral-cells delivery variant for the shared live-delivery core
+// (issue #68, Terra decision A).
+//
+// ONE variant, not a second path: a subscription spec selects this named
+// variant (`ephemeral-cells`) and the SAME core subscription then delivers
+// lifecycle events and ephemeral field cells through the same re-authorization,
+// recipient projection, envelope grammar, and cursor as every other event.
+// There is no parallel fan-out loop: the pace buffer below only delays
+// envelopes the core already projected and authorised; it never reads the log,
+// never re-derives payloads, and never invents envelopes.
+//
+// SELECTION: `CoreSubscribeInput.ephemeralDelivery` carries the spec (field
+// interest + pace, as already validated at WebSocket subscribe admission).
+// Absent spec — SSE, the public transport-neutral seam, and one-shot
+// `catchup()` replays — keeps the pre-variant behaviour: ephemeral field-set
+// events answer with an opaque resync envelope and no cells cross the wire.
+//
+// SEQ / RECONNECT CONTRACT (load-bearing; pinned by
+// test/ephemeral-delivery-pin.test.mjs):
+//   - Ephemeral `.set` dispatches append to `_Log`, so ephemeral seqs live in
+//     the SAME per-scope sequence space as durable lifecycle seqs. There is
+//     no second sequence.
+//   - Pass-through pace delivers each ephemeral envelope in seq order with
+//     seqSpan [seq, seq], exactly like a lifecycle event.
+//   - Windowed pace (e.g. the declared 15fps profile) coalesces consecutive
+//     updates for one field per subscription to the LATEST envelope, emitted
+//     with seq = last seq and seqSpan [first buffered seq, last seq]. The
+//     buffer flushes on its timer OR before the next envelope of any other
+//     kind/field is appended, so a coalesced span never covers a lifecycle
+//     seq and ordering vs lifecycle events in the same batch is seq order.
+//     That is what keeps the client Replay decision gap-free: the span starts
+//     exactly at the client's next expected seq.
+//   - An ephemeral seq whose cells are gated out for this recipient (field
+//     not in declared interest, or field unreadable for the principal) is
+//     ACCOUNTED, not delivered: the gate remembers the first skipped seq and
+//     extends the next emitted envelope's seqSpan lo back to it. The skipped
+//     seqs carried nothing for this recipient, so accounting them in the span
+//     is truthful — and it is what stops a skipped ephemeral seq from reading
+//     as a false gap (and a forced resync) on the next lifecycle frame.
+//   - Server cursor: the core cursor advances past a seq once its envelope is
+//     projected and accepted (delivered to the batch, or buffered by the pace
+//     gate). A buffered seq is therefore accounted server-side before it is
+//     on the wire; the CLIENT cursor advances only when the coalesced
+//     envelope actually flushes. If the connection drops with a buffer
+//     pending, the buffered ephemeral updates are lost — ephemeral cells are
+//     latest-wins and loss-tolerant by kind definition.
+//   - Delayed-flush re-authorization: a timer flush re-checks the CURRENT row
+//     (subscribe admission + field-read) before delivering; a denial drops the
+//     buffer and terminates the subscription through the core's one removal
+//     path (revoke-at-flush). An in-batch flush (before a following lifecycle
+//     envelope in the same catch-up iteration) rides that iteration's fresh
+//     re-authorization instead.
+//   - Reconnect: a WebSocket resubscribe starts at the scope's current seq
+//     (core `after`), so missed ephemeral seqs are never replayed; a
+//     one-shot catch-up answers resync/snapshot recovery and snapshots carry
+//     no ephemeral cells. The next `.set` after reconnect re-establishes the
+//     live cells. There is deliberately no ephemeral replay log beyond the
+//     ordinary `_Log` the core already reads.
+
+import { EventKind, parseEventType } from './event-handle.mjs';
+import { validatePaceSelection } from './field-pace.mjs';
+
+
+
+export const EPHEMERAL_DELIVERY_VARIANT = 'ephemeral-cells'         ;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function resolvePaceInput(pace                                )              {
+  if (pace === null || pace === undefined) return { window: 0, by: null };
+  const candidate = pace               ;
+  if (typeof candidate.window === 'number') {
+    // Already-resolved profile (WebSocket admission ran validatePaceSelection
+    // before the spec reached the core). Re-check the same bounds fail-closed
+    // instead of trusting the shape: direct core callers must not smuggle an
+    // unbounded window or an unknown coalescer past the variant.
+    const { window, by } = candidate;
+    if (!Number.isFinite(window) || window < 0 || window > 1000) {
+      throw Object.assign(new Error(`pace window ${window} exceeds bounds for kind 'ephemeral'`), { status: 400 });
+    }
+    if (window === 0) return { window: 0, by: null };
+    if (by !== 'latest-wins') {
+      throw Object.assign(new Error(`coalescer '${String(by)}' not lawful for kind 'ephemeral'`), { status: 400 });
+    }
+    return { window, by };
+  }
+  return validatePaceSelection('ephemeral', pace                      );
+}
+
+// Validate + normalize one subscription's variant spec. Returns null when no
+// spec was supplied (the legacy resync behaviour). Throws fail-closed on an
+// unknown variant name or an unlawful pace — a spec that half-selects the
+// variant must never silently degrade to either behaviour.
+export function resolveEphemeralDeliverySpec(input                                           )                                       {
+  if (input === null || input === undefined) return null;
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    throw Object.assign(new Error('ephemeral delivery spec must be data, not a closure'), { status: 400 });
+  }
+  if (input.variant !== undefined && input.variant !== EPHEMERAL_DELIVERY_VARIANT) {
+    throw Object.assign(new Error(`unknown live-delivery variant '${String(input.variant)}'`), { status: 400 });
+  }
+  let fields                              = null;
+  if (input.fields !== null && input.fields !== undefined) {
+    if (typeof input.fields !== 'object' || Array.isArray(input.fields)) {
+      throw Object.assign(new Error('ephemeral delivery fields must be an object'), { status: 400 });
+    }
+    fields = {};
+    for (const [name, value] of Object.entries(input.fields)) {
+      if (value === true) fields[name] = true;
+    }
+  }
+  return Object.freeze({ variant: EPHEMERAL_DELIVERY_VARIANT, fields, pace: resolvePaceInput(input.pace) });
+}
+
+// Classify a committed event type for this variant: returns the ephemeral
+// field name when the event is `<Entity>.<field>.set` on a field declared
+// kind 'ephemeral', else null. Pure grammar + declared-shape check; the
+// caller still runs the ordinary per-batch re-authorization first.
+export function ephemeralFieldSetField(entity                  , eventType         )                {
+  if (typeof eventType !== 'string') return null;
+  let handle;
+  try { handle = parseEventType(eventType); } catch { return null; }
+  if (handle.kind !== EventKind.fieldSet) return null;
+  if (entity.fields?.[handle.field]?.kind !== 'ephemeral') return null;
+  return handle.field;
+}
+
+// Recipient projection for ephemeral cells: keep ONLY the sub-cells the field
+// declaration names (`ephemeral({ points: true, color: true })`). The committed
+// payload's owner/client envelope keys never appear inside the delivered
+// cells, and an undeclared cell key is dropped fail-closed. Returns null when
+// the committed cells are not a plain object (nothing lawful to deliver).
+export function projectEphemeralCells(descriptor                                 , cells         )                                 {
+  if (!cells || typeof cells !== 'object' || Array.isArray(cells)) return null;
+  const declared = descriptor?.cells;
+  const projected                          = {};
+  if (!declared || typeof declared !== 'object' || Array.isArray(declared)) return projected;
+  for (const key of Object.keys(declared)) {
+    if (Object.prototype.hasOwnProperty.call(cells, key)) projected[key] = (cells                           )[key];
+  }
+  return projected;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+function envelopeSpan(envelope         )                          {
+  if (!envelope || typeof envelope !== 'object') return null;
+  const span = (envelope                         ).seqSpan;
+  if (Array.isArray(span) && span.length >= 2 && Number.isSafeInteger(span[0]) && Number.isSafeInteger(span[1])) {
+    return [span[0]          , span[1]          ];
+  }
+  const seq = (envelope                     ).seq;
+  return Number.isSafeInteger(seq) ? [seq          , seq          ] : null;
+}
+
+export function createEphemeralPaceGate(spec                               , deps                   )                    {
+  const buffers = new Map                     ();
+  let skippedFrom                = null;
+  let disposed = false;
+
+  function account(envelopes           )            {
+    if (skippedFrom === null || envelopes.length === 0) return envelopes;
+    const skipped = skippedFrom;
+    const out            = [];
+    for (const envelope of envelopes) {
+      const span = envelopeSpan(envelope);
+      if (!span) { out.push(envelope); continue; }
+      const [lo, hi] = span;
+      if (skipped > hi) { out.push(envelope); continue; }
+      // This envelope accounts every skipped seq up to hi: extend its span lo
+      // back over them (only the span moves — seq and event stay the
+      // envelope's own), then the skip debt is paid.
+      const accountedLo = skipped < lo ? skipped : lo;
+      const record = envelope                           ;
+      out.push(accountedLo === lo ? envelope : { ...record, seqSpan: [accountedLo, hi] });
+      skippedFrom = null;
+    }
+    return out;
+  }
+
+  function coalesced(entry             )                          {
+    return { ...entry.envelope, seq: entry.lastSeq, seqSpan: [entry.firstSeq, entry.lastSeq] };
+  }
+
+  function take(field        )                          {
+    const entry = buffers.get(field);
+    if (!entry) return undefined;
+    buffers.delete(field);
+    if (entry.timer !== null) { clearTimeout(entry.timer); entry.timer = null; }
+    return entry;
+  }
+
+  async function flushField(field        )                {
+    // Never deliver concurrently with an in-flight catch-up batch: owe the
+    // flush instead (the core re-invokes flushOwed when the batch settles).
+    if (deps.isPending()) {
+      const pending = buffers.get(field);
+      if (pending) pending.owed = true;
+      return;
+    }
+    const entry = take(field);
+    if (!entry || disposed || !deps.isActive()) return;
+    let allowed = false;
+    try { allowed = await deps.reauthorize(field); } catch { allowed = false; }
+    if (!deps.isActive()) return;
+    if (!allowed) { deps.onDenied(); return; }
+    try {
+      await deps.deliver(account([coalesced(entry)]));
+    } catch {
+      deps.onDenied();
+    }
+  }
+
+  function onTimer(field        )       {
+    if (disposed || !deps.isActive()) return;
+    // A catch-up is in flight for this subscription: delivering now could
+    // interleave frames out of seq order. Owe the flush; the core drains it
+    // the moment the pending catch-up settles (flushOwed in its finally).
+    if (deps.isPending()) {
+      const entry = buffers.get(field);
+      if (entry) entry.owed = true;
+      return;
+    }
+    void flushField(field);
+  }
+
+  return {
+    offer(field, envelope) {
+      if (spec.pace.window === 0) return account([envelope]);
+      const seq = (envelope.seq          );
+      const existing = buffers.get(field);
+      if (existing) {
+        existing.envelope = envelope;
+        existing.lastSeq = seq;
+      } else {
+        const entry              = { envelope, firstSeq: seq, lastSeq: seq, timer: null, owed: false };
+        buffers.set(field, entry);
+        entry.timer = setTimeout(() => onTimer(field), spec.pace.window);
+        entry.timer.unref?.();
+      }
+      return [];
+    },
+    noteSkipped(seq) {
+      if (skippedFrom === null) skippedFrom = seq;
+    },
+    drain() {
+      if (buffers.size === 0) return [];
+      const entries = [...buffers.entries()].sort((a, b) => a[1].firstSeq - b[1].firstSeq);
+      buffers.clear();
+      const envelopes            = [];
+      for (const [, entry] of entries) {
+        if (entry.timer !== null) { clearTimeout(entry.timer); entry.timer = null; }
+        envelopes.push(coalesced(entry));
+      }
+      return account(envelopes);
+    },
+    account,
+    async flushOwed() {
+      if (disposed || !deps.isActive()) return;
+      const owed = [...buffers.entries()].filter(([, entry]) => entry.owed).map(([field]) => field);
+      for (const field of owed) {
+        await flushField(field);
+        if (disposed || !deps.isActive()) return;
+      }
+    },
+    dispose() {
+      disposed = true;
+      for (const entry of buffers.values()) {
+        if (entry.timer !== null) { clearTimeout(entry.timer); entry.timer = null; }
+      }
+      buffers.clear();
+    },
+  };
+}

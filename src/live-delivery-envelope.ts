@@ -16,6 +16,8 @@ import { createdTextReducerSeeds } from './text-reducer-transport.ts';
 import type { TextReducerSeed } from './text-reducer-transport.ts';
 import { tryParseScopeKey } from './scope-handle.ts';
 import type { CollectionChange } from './collection-subscription.ts';
+import { projectEphemeralCells } from './live-delivery-ephemeral.ts';
+import type { ResolvedEphemeralDeliverySpec } from './live-delivery-ephemeral.ts';
 
 // S3/A7 envelope grammar: feature code distinguishes full-log `event` delivery
 // from live `state` replacement / `state-invalidate` recovery purely by the
@@ -39,6 +41,11 @@ export interface CommittedEventLike {
   eventType?: string;
   type?: string;
   actionId?: string;
+  // Decoded committed payload (core LogEvent.data). Only the named
+  // ephemeral-cells variant reads it, and only to project declared cells —
+  // lifecycle envelopes are rebuilt from the recipient-hydrated row and
+  // never copy this payload.
+  data?: unknown;
 }
 
 export interface EnvelopeContext {
@@ -52,6 +59,10 @@ export interface EnvelopeContext {
   // The principal's readable field subset (S5/A3). When present, native-field
   // deltas and text reducer seeds for unreadable fields are withheld.
   readableFields?: ReadonlySet<string>;
+  // Named ephemeral-cells variant spec for this subscription (issue #68),
+  // when the delivering core/transport selected it. Absent = ephemeral
+  // field-set events keep the opaque resync recovery below.
+  ephemeralDelivery?: ResolvedEphemeralDeliverySpec | null;
 }
 
 export type LiveEnvelopeKind = 'event' | 'state' | 'state-invalidate' | 'resync';
@@ -93,6 +104,43 @@ function assertCommittedSequence(event: CommittedEventLike) {
 
 function recovery(ctx: EnvelopeContext, entity: string, id: string, reason: string): LiveEnvelope[] {
   return [{ type: 'resync', entity, id, seq: ctx.event.seq, reason }];
+}
+
+// Named ephemeral-cells variant (issue #68, Terra decision A): one
+// field-set event on an `ephemeral`-kind field becomes an ordinary `event`
+// envelope whose data is { id, client?, [field]: projectedCells } — the same
+// recipient-shaped data grammar as lifecycle events, never the committed
+// payload verbatim. Interest and field-read admission gate here (fail-closed:
+// absent readable set, absent interest, or non-object cells all return [] —
+// the core accounts the seq in the next envelope's span, see
+// live-delivery-ephemeral.ts). Returns null when the field is not declared
+// ephemeral, leaving the ordinary resync recovery to decide.
+function ephemeralCellsEnvelope(
+  ctx: EnvelopeContext,
+  field: string,
+  loggedEvent: LiveEnvelopeEvent,
+  entityName: string,
+  id: string,
+  evHandle: EventIdentityHandle,
+): LiveEnvelope[] | null {
+  const descriptor = ctx.entity?.fields?.[field] as { kind?: string; cells?: unknown } | undefined;
+  if (descriptor?.kind !== 'ephemeral') return null;
+  if (!ctx.ephemeralDelivery?.fields?.[field]) return [];
+  if (!ctx.readableFields?.has(field)) return [];
+  const committed = ctx.event.data;
+  if (!committed || typeof committed !== 'object' || Array.isArray(committed)) return [];
+  const cells = projectEphemeralCells(descriptor, (committed as { cells?: unknown }).cells);
+  if (!cells) return [];
+  const data: Record<string, unknown> = { id };
+  const client = (committed as { client?: unknown }).client;
+  if (typeof client === 'string' && client.length > 0) data.client = client;
+  data[field] = cells;
+  const event: LiveEnvelopeEvent = { ...loggedEvent, data };
+  Object.defineProperty(event, 'handle', { value: evHandle, enumerable: false });
+  return [{
+    type: 'event', entity: entityName, id,
+    seq: ctx.event.seq, seqSpan: [ctx.event.seq, ctx.event.seq], event,
+  }];
 }
 
 function recipientLifecycleData(ctx: EnvelopeContext, handle: EventIdentityHandle, id: string): Record<string, unknown> | null {
@@ -154,6 +202,15 @@ export function createLiveEnvelopeBuilder({ stateful = true, includeActionId = t
     }
 
     if (!lifecycle) {
+      // Ephemeral-cells variant branches off ONLY here, on the shared grammar:
+      // selecting the variant changes this one classification, never the
+      // authorization or recipient projection upstream. An entity carrying an
+      // annotated-text field never enters the branch (its contributed-kind
+      // snapshot control stays the recovery below, exactly as before).
+      if (ctx.ephemeralDelivery && evHandle.kind === EventKind.fieldSet && ctx.entity.tier !== 'live' && !hasAnnotatedText(ctx.entity)) {
+        const ephemeral = ephemeralCellsEnvelope(ctx, evHandle.field, loggedEvent, entityName, id, evHandle);
+        if (ephemeral) return ephemeral;
+      }
       return recovery(ctx, entityName, id, hasAnnotatedText(ctx.entity)
         ? 'annotated-text-snapshot-required'
         : 'recipient-snapshot-required');

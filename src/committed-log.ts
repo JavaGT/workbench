@@ -304,15 +304,9 @@ export function eventsFromReceipt(db: DbHandle, receipt: ParsedReceipt, parseEve
 }
 
 /**
- * bumpCommittedRevision — advance the global `_CommittedRevision` ('actions')
- * token inside the caller's open transaction (D-F3). This token is the
- * "changed since R" snapshot signal for query-scoped reads and live
- * snapshots, so EVERY committed mutation lane must bump it: the durable
- * receipt lane (insertReceipt), the live/no-history lane (pipeline
- * afterEffects), and retention pruning (which deletes history under
- * readers). Bumping fires the safe direction only — a spurious bump
- * invalidates a cached snapshot, a missing bump serves it stale. The row
- * is seeded if a legacy database never recorded one.
+ * Advance the global `_CommittedRevision` token in the caller's transaction
+ * (D-F3): the "changed since R" snapshot signal, so every mutation lane
+ * (durable receipt, live/no-history, effective retention prune) bumps it.
  */
 export function bumpCommittedRevision(db: DbHandle): void {
   prepareCached(db, "INSERT OR IGNORE INTO _CommittedRevision (name, revision) VALUES ('actions', 0)").run();

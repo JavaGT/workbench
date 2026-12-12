@@ -134,11 +134,7 @@ function canonicalImage(image: RegionAnnotationImage): RegionAnnotationImage {
   return deepFreeze({
     ...image,
     protectedTargetIds: Object.freeze([...image.protectedTargetIds].sort()),
-    prerequisites: Object.freeze([...image.prerequisites].sort((left, right) => (
-      left.entity === right.entity
-        ? compareCodepoints(left.id, right.id)
-        : compareCodepoints(left.entity, right.entity)
-    ))),
+    prerequisites: Object.freeze([...image.prerequisites].sort((left, right) => compareCodepoints(left.entity, right.entity) || compareCodepoints(left.id, right.id))),
   });
 }
 

@@ -14,8 +14,10 @@ Follow links for depth; never load the archived history logs whole.
 | Annotated text | `src/annotated-text*.ts`; `package.json` `exports` | 3 surfaces: `annotated-text`, `-coords`, `-authoring` (coords in `public/`) |
 | Where a module fits | `docs/architecture-map.md` | compile / commit / deliver / coat |
 
-`src/**/*.ts` is authored. `build/**/*.mjs` is emitted by `pnpm build` — never hand-edit it.
-The hand-maintained browser surface is `public/**/*.mjs`.
+`src/**/*.ts` is authored. `build/**/*.mjs` is uncommitted output (gitignored),
+emitted by `pnpm build` and by `prepack`/`prepare` at pack/install time — never
+hand-edit it. The browser surface is `public/**/*.mjs`: hand-maintained modules
+plus generated leaves that stay committed and freshness-checked.
 
 ## Core invariants (do not break)
 
@@ -54,8 +56,13 @@ Run from the lane worktree:
 | `pnpm check:file-sizes` | 500-line ceiling and legacy-file ratchet |
 | `pnpm check:dts-parity` | runtime exports match published `.d.ts` surfaces |
 
-While iterating: `node --test test/<file>.test.mjs`. Green gates and the exact commit SHA are
-the evidence — not a claim that it works.
+While iterating: `pnpm build` once after a fresh clone (or after pulling src
+changes), then `node --test test/<file>.test.mjs`. `pnpm test` always emits
+first. The `check:*` scripts read `build/` and never emit, so build first on
+`--ignore-scripts` installs. Git installs need devDependencies for `prepare`
+(`esbuild`, `idb`, `xstate`); pnpm git installs also need an `allowBuilds`
+entry for workbench (npm needs none). Green gates and the exact commit SHA
+are the evidence — not a claim that it works.
 
 ## Workflow: RPI → Lane → Adversarial P0/P1 sign-off
 

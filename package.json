@@ -52,6 +52,8 @@
 		"check:heavy": "node scripts/heavy-command.mjs",
 		"emit:ts": "node --disable-warning=ExperimentalWarning scripts/emit-ts.mjs",
 		"build": "pnpm emit:ts",
+		"prepack": "node --disable-warning=ExperimentalWarning scripts/emit-ts.mjs",
+		"prepare": "node --disable-warning=ExperimentalWarning scripts/emit-ts.mjs",
 		"setup:hooks": "sh scripts/setup-hooks.sh",
 		"lint": "eslint --max-warnings 0 .",
 		"test": "pnpm emit:ts && node scripts/run-tests.mjs",

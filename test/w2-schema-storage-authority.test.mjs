@@ -204,7 +204,8 @@ test('owner.only() confers the shared OWNER_CAPABILITIES, not a second list', as
   assert.deepEqual(OWNER_CAPABILITIES.map((capability) => capability.capability), ['read', 'write', 'subscribe', 'admin']);
   assert.doesNotMatch(src('owner.ts'), /grant\(read, write, subscribe, admin/);
   assert.match(src('owner.ts'), /OWNER_CAPABILITIES/);
-  assert.match(src('auth/membership.ts'), /export const OWNER_CAPABILITIES/);
+  assert.match(src('owner.ts'), /export const OWNER_CAPABILITIES/);
+  assert.match(src('auth/membership.ts'), /export \{ OWNER_CAPABILITIES \}/);
 
   const OwnerDoc = entity('OwnerCapDoc', {
     body: text(),

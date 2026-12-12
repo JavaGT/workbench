@@ -15,7 +15,7 @@
 
 import { makeRequestHandler } from './serve.ts';
 import type { Principal } from './principal.ts';
-import { sessionPrincipalOf, apiKeyPrincipalOf } from './auth/session.ts';
+import { apiKeyPrincipalResolverForApp, sessionPrincipalResolverForApp } from './auth-seam.ts';
 import { renderError } from './middleware.ts';
 
 // The Node-shaped request the ONE spine sees. It is also the value handed to a
@@ -105,13 +105,13 @@ function toBuffer(chunk: unknown): Buffer {
  */
 export function defaultPrincipalOfForApp(app: any): ((request: any) => Principal) | undefined {
   if (!app?.db) return undefined;
-  const durationMs = app.config?.sessionDurationMs;
-  const sessionResolver = sessionPrincipalOf(app.db, durationMs === undefined ? {} : { durationMs });
-  const apiKeyResolver = apiKeyPrincipalOf(app.db);
+  const sessionResolver = sessionPrincipalResolverForApp(app);
+  const apiKeyResolver = apiKeyPrincipalResolverForApp(app);
+  if (!sessionResolver && !apiKeyResolver) return undefined;
   return (req: any) => {
-    const sessionPrincipal = sessionResolver(req);
-    if (sessionPrincipal.type !== 'anonymous') return sessionPrincipal;
-    return apiKeyResolver(req);
+    const sessionPrincipal = sessionResolver?.(req);
+    if (sessionPrincipal && sessionPrincipal.type !== 'anonymous') return sessionPrincipal;
+    return apiKeyResolver ? apiKeyResolver(req) : sessionPrincipal as Principal;
   };
 }
 

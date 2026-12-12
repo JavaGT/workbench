@@ -7,6 +7,8 @@
 //   3. raw transaction SQL (BEGIN/COMMIT/ROLLBACK) only lives in the two files
 //      that own transaction control;
 //   4. the runtime ES import graph of src/**/*.ts gains no new cycles.
+//   5. core modules (outside src/auth/ and the entry surfaces) never
+//      import the auth plugin; they use the auth seam (src/auth-seam.ts).
 //
 // The cycle rule is a one-way ratchet: the cycles already present in the tree
 // are recorded in BASELINE_CYCLES below, and any cycle whose member set is not
@@ -33,7 +35,6 @@ function cycleKey(members) {
 // dependency cycle, which must be removed in source instead. Delete keys only
 // when the corresponding cycle has actually been broken.
 const BASELINE_CYCLES = new Set([
-  cycleKey(['src/app.ts', 'src/auth/routes.ts']),
   cycleKey(['src/http-fetch.ts', 'src/live-delivery-bun-ws.ts', 'src/serve.ts']),
   cycleKey(['src/schedule-runtime.ts', 'src/schedule.ts']),
 ]);
@@ -66,6 +67,16 @@ function tokenize(source) {
       i += 1;
       let value = '';
       while (i < n && source[i] !== quote) {
+        if (source[i] === '\\' && source[i + 1] === 'u' && source[i + 2] === '{') {
+          const close = source.indexOf('}', i + 3);
+          const cp = close === -1 ? NaN : Number.parseInt(source.slice(i + 3, close), 16);
+          if (Number.isFinite(cp)) { value += String.fromCodePoint(cp); i = close + 1; continue; }
+        }
+        if (source[i] === '\\' && source[i + 1] === 'u' && /^[0-9a-fA-F]{4}$/.test(source.slice(i + 2, i + 6))) {
+          value += String.fromCharCode(Number.parseInt(source.slice(i + 2, i + 6), 16));
+          i += 6;
+          continue;
+        }
         if (source[i] === '\\') { value += source[i + 1] ?? ''; i += 2; } else { value += source[i]; i += 1; }
       }
       i += 1;
@@ -125,15 +136,42 @@ export function findImportSpecifiers(source) {
   const out = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i];
+    if (t.type === 'ident' && t.value === 'createRequire') {
+      // createRequire(... )('specifier') — the called require's argument.
+      let depth = 0;
+      let closedFirstCall = false;
+      for (let k = i + 1; k < tokens.length && k < i + 40; k += 1) {
+        const cur = tokens[k];
+        if (cur.type === 'punct' && cur.value === '(') {
+          if (closedFirstCall) {
+            const spec = tokens[k + 1];
+            if (spec?.type === 'string' || spec?.type === 'template') {
+              out.push({ specifier: spec.value, line: lineOf(spec.start), typeOnly: false, keyword: 'require', dynamic: true });
+            }
+            break;
+          }
+          depth += 1;
+          continue;
+        }
+        if (cur.type === 'punct' && cur.value === ')') {
+          depth -= 1;
+          if (depth === 0) closedFirstCall = true;
+          continue;
+        }
+        if (cur.type === 'punct' && cur.value === ';' && depth === 0) break;
+      }
+      continue;
+    }
     if (t.type !== 'ident' || (t.value !== 'import' && t.value !== 'export')) continue;
     let j = i + 1;
     let typeOnly = false;
     if (tokens[j]?.value === 'type') { typeOnly = true; j += 1; }
     const next = tokens[j];
     if (next?.type === 'punct' && next.value === '(') {
-      // dynamic import('specifier')
+      // dynamic import('specifier') — string or template literal; a
+      // template's value is its static prefix (tokens stop at ${).
       const spec = tokens[j + 1];
-      if (spec?.type === 'string') out.push({ specifier: spec.value, line: lineOf(t.start), typeOnly: false, keyword: 'import', dynamic: true });
+      if (spec?.type === 'string' || spec?.type === 'template') out.push({ specifier: spec.value, line: lineOf(t.start), typeOnly: false, keyword: 'import', dynamic: true });
       continue;
     }
     if (next?.type === 'punct' && next.value === '.') continue; // import.meta
@@ -265,6 +303,27 @@ export function runDepGraphCheck(base = root) {
   if (srcFiles.includes(STRATEGY_INDEX)) {
     for (const im of findStrategyFieldKindImports(read(STRATEGY_INDEX))) {
       failures.push(`${STRATEGY_INDEX}:${im.line} strategy barrel imports field-kind module '${im.specifier}' (SPI inversion)`);
+    }
+  }
+
+  const AUTH_ENTRY_SURFACES = new Map([
+    ['src/index.ts', [/\//]],
+    ['src/internal.ts', [/\//]],
+    ['src/server.ts', [/\//]],
+    // Assembly-engagement owners may import ONLY the registration module,
+    // never auth implementation modules.
+    ['src/app.ts', [/^\.\/auth\/auth-plugin\.ts$/]],
+    ['src/schema-table-census.ts', [/^\.\/auth\/auth-plugin\.ts$/]],
+  ]);
+  for (const file of srcFiles) {
+    if (file.startsWith('src/auth/')) continue;
+    const allowedAuth = AUTH_ENTRY_SURFACES.get(file);
+    for (const im of findImportSpecifiers(read(file))) {
+      const normalizedSpec = im.specifier.toLowerCase();
+      if (allowedAuth?.some((re) => re.test(normalizedSpec))) continue;
+      if (/(^|\/)auth(\/|$)/.test(normalizedSpec)) {
+        failures.push(`${file}:${im.line} core module imports auth plugin module '${im.specifier}' (use the auth seam)`);
+      }
     }
   }
 

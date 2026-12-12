@@ -18,7 +18,7 @@ import { CASCADE_DESCENDANT, CASCADE_PREAUTHORIZED, CASCADE_PREIMAGE } from './r
 import { admitRowTransition, flooredFieldNames } from '../field-admission.ts';
 import { write } from '../grant.ts';
 import { forbidden } from '../outcome.ts';
-import { admitsInvitationRemoval, admitInvitationAcceptance } from '../auth/invitation-acceptance-authority.ts';
+import { admitsInvitationAcceptanceViaPlugin, admitsInvitationRemovalViaPlugin, invitationEntityName } from '../auth-seam.ts';
 import { rawRow } from './query.ts';
 import type { DbHandle } from '../driver.ts';
 import type { AuthorizationAdapter } from '../authorization-adapter.ts';
@@ -98,7 +98,7 @@ export function materializeCreateDefaults(record: any, payload: Record<string, u
 // otherwise). Invitation removal keeps its narrow acceptance authority.
 async function admitGeneratedRemoval(record: any, row: Record<string, unknown> | null | undefined, id: unknown, principal: CrudPrincipal, authorization?: AuthorizationAdapter | null): Promise<boolean> {
   if (!row) return false;
-  if (record.name === 'Invitation' && admitsInvitationRemoval(principal, id)) return true;
+  if (record.name === invitationEntityName() && admitsInvitationRemovalViaPlugin(principal, id)) return true;
   return admitRowTransition({ entity: record, verb: 'remove', before: row, principal, authorization });
 }
 
@@ -233,8 +233,8 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
         // grant runs against BOTH current and proposed rows (deserialized via
         // the record row seam). Invitation-acceptance bypass mirrors the
         // non-history path.
-        const acceptanceManagedUpdate = record.name === 'Invitation'
-          && admitInvitationAcceptance({
+        const acceptanceManagedUpdate = record.name === invitationEntityName()
+          && admitsInvitationAcceptanceViaPlugin({
             event: { handle: verbs.updated.handle as never, data: data as unknown as Record<string, unknown> },
             principal,
           });
@@ -324,8 +324,8 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
         materializedBefore = null;
       }
       // Invitation-acceptance updates run under the acceptance authority.
-      const acceptanceManagedUpdate = record.name === 'Invitation'
-        && admitInvitationAcceptance({
+      const acceptanceManagedUpdate = record.name === invitationEntityName()
+        && admitsInvitationAcceptanceViaPlugin({
           event: { handle: verbs.updated.handle as never, data: data as unknown as Record<string, unknown> },
           principal,
         });

@@ -1,3 +1,5 @@
+import './auth/auth-plugin.ts';
+
 import './annotated-text-contribution.ts';
 
 export { check, resolveDecision, UnawaitedCheckError } from './check.ts';

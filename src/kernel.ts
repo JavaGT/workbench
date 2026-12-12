@@ -8,12 +8,14 @@ import {
 import { createServer, durableMutationVariant, liveMutationVariant, HANDLER_POLICY, type HandlerPolicy } from './pipeline.ts';
 import type { DataTier } from './live-tier.ts';
 import { buildEffectsRegistry, validateEffects, executeEffectsForEvent } from './effect-compiler.ts';
-import { User, Session, Inbox, Credential, Invitation, ApiKey, TwoFactor } from './auth/entities.ts';
 import {
-  admitInvitationAcceptance,
-  admitInvitationCreation,
-  isInvitationCreationAuthority,
-} from './auth/invitation.ts';
+  admitInvitationCreationViaPlugin,
+  admitsInvitationAcceptanceViaPlugin,
+  frameworkEntities,
+  invitationEntityName,
+  isInvitationCreationAuthorityViaPlugin,
+  sessionEntityName,
+} from './auth-seam.ts';
 import { createProjectedAsyncConsumer } from './projected-async.ts';
 import { createSearchStalenessConsumer, reconcileSearchStaleness } from './search-staleness.ts';
 import { buildDurableEffectsRegistry, createDurableEffectsConsumer } from './durable-effects.ts';
@@ -37,9 +39,7 @@ import { validateProtectedArtefactsDeclaration } from './protected-artefact-stor
 
 // Framework auth entities are always-available effect targets (an app's effect
 // may target Inbox without mounting it — auth entities are never request-facing
-// routes). They must be present in the validation set so the admission handshake
-// can resolve them + their `admitsEffects`.
-const FRAMEWORK_ENTITIES = [User, Session, Inbox, Credential, Invitation, ApiKey, TwoFactor];
+// routes). They come from the engaged auth plugin via the seam.
 
 // A registered action's emitted events carry the DECLARING action type on an
 // enumerable symbol. Object spread (pipeline's eventWithHandle / finalizeEvents)
@@ -215,7 +215,7 @@ function buildEffects(entities: Map<string, any>) {
   const effectsRegistry = buildEffectsRegistry([...entities.values()]);
   if (effectsRegistry.size > 0) {
     const forValidation = [...entities.values()];
-    for (const fe of FRAMEWORK_ENTITIES) {
+    for (const fe of frameworkEntities()) {
       if (fe && !entities.has(fe.name)) forValidation.push(fe);
     }
     validateEffects(forValidation);
@@ -276,14 +276,14 @@ function buildDurableAdmission(app: any, annotatedKernel: any) {
     async beforeProjection({ entityName, verb, principal, event, payload, db: hookDb, now }: any) {
       if (isRegisteredActionProjectionEvent(event)) return true;
       if (event?.[CASCADE_PREAUTHORIZED]) return true;
-      if (admitInvitationAcceptance({ event, principal })) return true;
+      if (admitsInvitationAcceptanceViaPlugin({ event, principal })) return true;
       if (
-        entityName === Invitation.name
+        entityName === invitationEntityName()
         && verb === 'create'
-        && isInvitationCreationAuthority(principal)
+        && isInvitationCreationAuthorityViaPlugin(principal)
       ) {
-        return admitInvitationCreation({
-          Invitation: app.entities?.get(Invitation.name),
+        return admitInvitationCreationViaPlugin({
+          Invitation: app.entities?.get(invitationEntityName() as string),
           event,
           principal,
         });
@@ -343,9 +343,9 @@ function buildDurableAdmission(app: any, annotatedKernel: any) {
     async afterProjection({ entityName, verb, principal, event, db: hookDb }: any) {
       if (isRegisteredActionProjectionEvent(event)) return true;
       if (
-        entityName === Invitation.name
+        entityName === invitationEntityName()
         && verb === 'create'
-        && isInvitationCreationAuthority(principal)
+        && isInvitationCreationAuthorityViaPlugin(principal)
       ) return true;
       if (verb === 'remove') {
         clearRemovedScheduleReceipts({
@@ -466,7 +466,8 @@ export function buildKernel(app: any) {
     if (entity.createHistoryActionRule) generatedHistoryActions[`${entity.name}.create`] = entity.createHistoryActionRule;
   }
   Object.assign(generatedHistoryActions, composedHistoryActions);
-  const sessionEntity = entities.get(Session.name);
+  const sessionName = sessionEntityName();
+  const sessionEntity = sessionName ? entities.get(sessionName) : undefined;
   if (sessionEntity && app._sessionSchedule) {
     Object.defineProperty(sessionEntity, 'schedule', {
       value: app._sessionSchedule,
@@ -474,7 +475,7 @@ export function buildKernel(app: any) {
       configurable: true,
     });
   }
-  for (const fe of FRAMEWORK_ENTITIES) {
+  for (const fe of frameworkEntities()) {
     if (fe && !entities.has(fe.name)) {
       const bound = app.entity(fe);
       // Session timing is app configuration, so override only the declarative

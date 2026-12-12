@@ -30,7 +30,7 @@ import { mayVerb } from './row-grant.ts';
 import { createAuthorizationAdapter, type AuthorizationAdapter } from './authorization-adapter.ts';
 import { config } from './config.ts';
 import { applySecurityHeaders, renderError, isSameOriginRequest, resolveClientIp, type TrustedProxies } from './middleware.ts';
-import { sessionTokenOf } from './auth/session.ts';
+import { sessionTokenForRateLimit } from './auth-seam.ts';
 import { createWebSocketLiveDelivery } from './live-delivery.ts';
 import { getLog, withLog } from './log.ts';
 import { createRateLimiter } from './rate-limit.ts';
@@ -496,7 +496,7 @@ export function makeRequestHandler(source: any, { principalOf = anonymousPrincip
       // cheaply with no DB lookup, before principal hydration; the IP gate is the
       // non-spoofable base that holds when no cookie is present.
       if (rateLimiter) {
-        const r = rateLimiter.check({ ip: resolveClientIp(req, trustedProxies), sessionId: sessionTokenOf(req) });
+        const r = rateLimiter.check({ ip: resolveClientIp(req, trustedProxies), sessionId: sessionTokenForRateLimit(req) });
         if (!r.allowed) {
           res.setHeader('Retry-After', String(Math.ceil(r.retryAfterMs / 1000)));
           sendFailure(

@@ -6,6 +6,17 @@ goal. Avoid large. Focus on performance and DX/AgentX (ease for developers
 and for agents). This file is the evaluation. The reset tiers below are the
 plan. No test behaviour changes in this slice.
 
+Later owner decision (same day): Bun only. Scope, the realistic
+consumer, already runs Bun only — proven from its `package.json`:
+`engines: { bun: >=1.4.5 }` and dev/build/preview scripts all via
+`bun`/`bunx --bun`. So Bun-only does not break the real consumer.
+Consequence for testing: the Node rows in the table below are legacy
+transition state, not a promise. The follow-up code slice removes the
+Node SQLite driver branch and dialect wrapper, the Node WebSocket
+skin (`ws`) beside the Bun.serve skin, the Node CI matrix and
+setup-node steps, `engines.node`, and the node:test runner script.
+Until that slice lands, Node runs are unexpected-failure signal only.
+
 ## What runs today
 
 | Gate | Runs | Misses |
@@ -90,7 +101,8 @@ the behaviour goes to Tier 1, the pin goes to the loop suite.
 
 ### Tier 3 — expensive proof. Scheduled, labelled. Never quoted stale.
 
-Tear model runs, full Bun parity, Playwright, full benchmarks.
+Tear model runs, legacy Node parity (deleted with the Node code),
+Playwright, full benchmarks.
 Each run records commit SHA, machine, and seed where relevant.
 A result with no commit is labelled directional, in the file that
 quotes it. A benchmark headline older than the code it describes
@@ -131,6 +143,8 @@ Proven (this base, counted or read): gate table, coverage 0 vs 85,
 silent-broken pack.
 Guessed: per-file runtimes (not measured here), which Tier 2 files
 pin recurring bugs (needs a git-history pass per file), Scope's own
-test use (no Scope checkout on this machine).
+test use (no Scope checkout on this machine). Proven separately:
+Scope runtime is Bun-only (`engines.bun >=1.4.5`, all scripts
+`bun`/`bunx --bun`, read via `gh api` from scope2-ia-prototype).
 Not checked: full suite runtime on this machine, Playwright and Tear
 model runs, coverage percentage by loop.

@@ -15,6 +15,7 @@ export {
 } from './annotated-text-field.ts';
 export {
   annotatedTextAction,
+  annotatedTextPosition,
   annotatedTextCreateAction,
   annotatedTextRetireAction,
 } from './annotated-text-action.ts';

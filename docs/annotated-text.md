@@ -115,6 +115,13 @@ Positions are absolute UTF-16 offsets in the one continuous text plus a
 invalid. An editor may use the public editor binding, but it must submit
 through the document session rather than dispatching raw events.
 
+Server-side `annotatedTextAction` commands use the v9 token grammar
+(`{ positionToken, offset, affinity }`); build positions with the validating
+`annotatedTextPosition` constructor. A same-token start after its end is
+rejected at build time. This is a different grammar from the legacy v1
+thread action (`annotatedTextAnnotationAction`), which takes raw
+`from`/`to` offsets plus an opaque `basis` string — do not mix the two.
+
 Each accepted edit is authorized against the current document and project,
 committed once, and eventually confirmed by authoritative delivery. The
 session's `status`, `ready`, document updates, and recovery behavior provide

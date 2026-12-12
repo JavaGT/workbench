@@ -970,6 +970,8 @@ export interface AnnotatedTextPosition {
   readonly offset: number;
   readonly affinity: 'left' | 'right';
 }
+/** Validate and freeze one v9 position for `annotatedTextAction` commands (the token grammar). Throws on a malformed token, offset, or affinity. The legacy v1 thread-action grammar (raw `{ from, to }` offsets) is a different door and does not use this constructor. */
+export function annotatedTextPosition(position: AnnotatedTextPosition): AnnotatedTextPosition;
 /** The authoring binding every v9 command carries: one document-scoped
  * position frame, minted server-side from a stream + lease. */
 export interface AnnotatedTextAuthoringBinding {

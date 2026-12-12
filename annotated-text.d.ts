@@ -26,6 +26,7 @@ export {
   registerAnnotatedTextContract,
   registerAnnotatedTextStructuralExtension,
   annotatedTextAction,
+  annotatedTextPosition,
   annotatedTextAnnotationAction,
   annotatedTextCreateAction,
   annotatedTextRetireAction,

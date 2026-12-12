@@ -2,6 +2,7 @@ import { assertUtf16Offset, assertWellFormedText } from './annotated-text.mjs';
 import { resolveDeclarationMeasurementExtension } from './annotated-text-field.mjs';
 import { frozenJsonSnapshot } from './frozen-json.mjs';
 import { annotatedTextAction as buildAnnotatedTextAction } from './annotated-text-action-builder.mjs';
+export { annotatedTextPosition } from './annotated-text-action-builder.mjs';
 
 
 

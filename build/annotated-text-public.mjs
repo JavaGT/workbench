@@ -15,6 +15,7 @@ export {
 } from './annotated-text-field.mjs';
 export {
   annotatedTextAction,
+  annotatedTextPosition,
   annotatedTextCreateAction,
   annotatedTextRetireAction,
 } from './annotated-text-action.mjs';

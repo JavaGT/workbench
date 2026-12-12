@@ -8,7 +8,7 @@ import workbench, {
   createAuditor, createDenialAuditor, isOpaqueId, sanitizeOpaqueId, noopAuditSink,
   matchRoute, noopTransport, serveStatic, sessionCookie, sessionPrincipalOf,
   sessionTokenOf, registerAnnotatedTextStructuralExtension as registerRootAnnotatedTextStructuralExtension,
-  durableHistory, ValidationError,
+  durableHistory, ValidationError, annotatedTextPosition,
   acknowledge, atomicOperation, claim, executeAtomicOperation, executeAtomicOperations, increment,
   isAtomicOperation, setAdd, setRemove, toggleTo,
   normalizeTierDeclaration, tierOf, isDataTier, isEntityTier, DATA_TIERS, ENTITY_TIERS, TIER_DESCRIPTIONS,
@@ -352,6 +352,13 @@ const caughtCode: string | undefined = caughtFailure?.code;
 declare const redactedPositionError: AnnotatedTextRedactedPositionError;
 const redactedCode: 'position-redacted' = redactedPositionError.code;
 void [annotatedTextErrorCodes, unknownErrorCode, caughtCode, redactedCode];
+
+// A-F9: position constructor for the v9 token grammar.
+const builtPosition = annotatedTextPosition({ positionToken: 'token', offset: 2, affinity: 'left' });
+const builtOffset: number = builtPosition.offset;
+// @ts-expect-error affinity is a closed 'left' | 'right' choice
+annotatedTextPosition({ positionToken: 'token', offset: 2, affinity: 'middle' });
+void builtOffset;
 
 declare const projectedAnnotatedTextSnapshot: Record<string, unknown>;
 declare const compiledAnnotatedTextHandle: AnnotatedTextFieldHandle;

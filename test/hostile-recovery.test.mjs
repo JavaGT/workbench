@@ -138,7 +138,13 @@ test('Contract 4 (detail) — custom-scope snapshot atomicity: cursor read befor
   app.entities.get('Project').insert({ id: 'p1', name: 'alpha', owner: 'u1' });
 
   const snapP = fetch(`${base}/snapshot?scope=project:p1`).then((r) => r.json());
-  for (let i = 0; i < 1000 && !releaseSnapshot; i++) {
+  snapP.catch(() => {}); // awaited below; guard the rejection until then
+  // Poll on a wall-clock deadline, not a fixed spin count: under full-suite
+  // bun load the request legitimately needs more event-loop turns than any
+  // spin budget allows. The park (and the epoch pairing asserted below) is
+  // the contract, not the number of spins spent waiting for it.
+  const parkDeadline = Date.now() + 10000;
+  for (let i = 0; i < 100000 && !releaseSnapshot && Date.now() < parkDeadline; i++) {
     await new Promise((r) => setImmediate(r));
   }
   assert.ok(releaseSnapshot, 'scopeSnapshot parked');

@@ -1,8 +1,5 @@
-// Annotated-text projection handlers — extracted from src/entity/projection.ts
-// so entity projection stays focused on generic row materialization while
-// annotatedText owns its initialization, imported-range seeding, operated-event
-// reducers (text.apply/replace, annotation apply/update/remove, region.edit),
-// retirement, and removal cleanup.
+// Annotated-text projection handlers (extracted from src/entity/projection.ts): annotatedText owns
+// initialization, imported-range seeding, operated-event reducers, retirement, and removal cleanup.
 
 import { serializeField, resolveStrategy } from './field-strategy.ts';
 import * as eventHandle from './event-handle.ts';
@@ -23,8 +20,8 @@ import {
   computeAffectedClosure,
   digestAffectedClosure,
   reduceRegionPostimage,
-  regionDeclarationFingerprint,
   regionImageFromStored,
+  regionOrderingForStoredFingerprint,
   REGION_POSTIMAGE_DISAGREES,
   type RegionAnnotationImage,
   type RegionDeclaration,
@@ -339,10 +336,7 @@ async function seedImportedAnnotationRangesAsync(args: ImportedRangeProjectionAr
   }
 }
 
-/**
- * Handle annotatedText native events (`retired` and `operated`). Returns true
- * when the event was handled by an annotatedText field, false otherwise.
- */
+/** Handle annotatedText native events (`retired`/`operated`); true when handled. */
 export function applyAnnotatedTextNativeEvent({ name, fields, handle, event, db }: {
   name: string;
   fields: Fields;
@@ -1016,9 +1010,14 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
     throw new Error(`${name}.${handle.field}.operated v16 event conflicts with projection state`);
   }
   const declarations = regionDeclarations(descriptor);
+  // Replay ordering is fixed by the stored fingerprint (v2 codepoint for new writes,
+  // v1 locale for older stored events); matching neither fails closed here.
+  const storedFingerprint = canonical.declarationFingerprint;
+  const ordering = regionOrderingForStoredFingerprint(declarations, storedFingerprint);
+  if (ordering === null || storedFingerprint === null) throw new Error('region witness disagrees with operated event');
   const stored = loadAnnotationImages(db, { prefix, documentId: canonical.id, declarations });
   const images: RegionAnnotationImage[] = stored.map((image) => (
-    regionImageFromStored(image, declarations.find((entry) => entry.annotationName === image.family))
+    regionImageFromStored(image, declarations.find((entry) => entry.annotationName === image.family), ordering)
   ));
   const namedIds = canonical.transitions.map((transition) => (
     transition.kind === 'create' ? transition.annotation.id : transition.annotationId
@@ -1030,12 +1029,11 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
     to: canonical.to,
     namedIds,
   });
-  if (digestAffectedClosure(closure) !== canonical.beforeDigest
+  if (digestAffectedClosure(closure, undefined, ordering) !== canonical.beforeDigest
     || JSON.stringify(closure.map((image) => image.id)) !== JSON.stringify(canonical.affectedIds)) {
     throw new Error(REGION_POSTIMAGE_DISAGREES);
   }
-  if (canonical.declarationFingerprint !== regionDeclarationFingerprint(declarations)
-    || JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {
+  if (JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {
     throw new Error('region witness disagrees with operated event');
   }
   let afterFamily;
@@ -1057,7 +1055,7 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
       transitions: canonical.transitions,
       declarations,
       expectedBeforeDigest: canonical.beforeDigest,
-      declarationFingerprint: regionDeclarationFingerprint(declarations),
+      declarationFingerprint: storedFingerprint, ordering,
     });
   } catch {
     throw new Error(REGION_POSTIMAGE_DISAGREES);

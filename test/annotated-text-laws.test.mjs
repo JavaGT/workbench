@@ -255,6 +255,21 @@ test('checkpoint serialization ignores localeCompare (R-F3)', () => {
   assert.equal(materializeText(restoreTextCheckpoint(JSON.parse(expectedFull))), 'cab');
 });
 
+test('checkpoint restore is key-order independent (pre-codepoint checkpoints)', () => {
+  const first = ['workbench.text', 1, [A, 1], 1, [], ['insert', ROOT, 'a']];
+  const second = ['workbench.text', 1, [B, 1], 2, [[A, 1]], ['insert', ['element', [[A, 1], 0]], 'b']];
+  const third = ['workbench.text', 1, [A, 2], 3, [[A, 1], [B, 1]], ['insert', ROOT, 'c']];
+  const state = [first, second, third].reduce(applyTextOp, createTextState());
+  const reversed = (record) => Object.fromEntries(Object.entries(record).reverse());
+  const full = textCheckpoint(state);
+  const oldFull = { ...full, elements: reversed(full.elements), operations: reversed(full.operations), pending: reversed(full.pending) };
+  assert.equal(materializeText(restoreTextCheckpoint(oldFull)), 'cab');
+  assert.deepEqual(textCheckpoint(restoreTextCheckpoint(oldFull)), full);
+  const compact = compactTextCheckpoint(state);
+  const oldCompact = { ...compact, operations: reversed(compact.operations), pending: reversed(compact.pending) };
+  assert.equal(materializeText(restoreTextCheckpoint(oldCompact)), 'cab');
+});
+
 test('checkpoint restore rejects topology or readiness that disagrees with its operations', () => {
   const first = ['workbench.text', 1, [A, 1], 1, [], ['insert', ROOT, 'a']];
   const state = applyTextOp(createTextState(), first);

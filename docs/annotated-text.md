@@ -223,11 +223,16 @@ and projects the result before delivery:
   metadata in `redactions`, at the projected position;
 - overlapping denied ranges form one union, so their boundaries and nesting do
   not leak;
-- measurement payloads are withheld from a redacted recipient unless the
-  measurement extension declares a `projectForRecipient` hook returning
-  recipient-safe aggregate data (or `undefined` to withhold) — payloads are
-  validated against the whole canonical document and can embed hidden text;
-  fully-visible recipients receive payloads unchanged; and
+- measurement collections are withheld from a redacted recipient unless the
+  measurement extension declares a collection-level `projectForRecipient`
+  hook returning the complete recipient record list — IDs, count, and
+  payloads are all chosen by the hook (or `undefined` to withhold the family's
+  collection). Canonical payloads can embed hidden text, and canonical IDs
+  and counts can encode hidden content, so none of them carry into a redacted
+  projection. The hook receives the canonical measurements: extension code
+  is a trusted server-side disclosure boundary, and the hook decides what to
+  disclose. Fully-visible recipients receive measurements unchanged and
+  never invoke the hook; and
 - an ordinary annotation fully inside a redaction may show through at the
   zero-width marker per its family's `showThrough` declaration
   (`'hideFields'` by default: marker and record kept, fields stripped;

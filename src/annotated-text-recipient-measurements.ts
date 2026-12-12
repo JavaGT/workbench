@@ -1,4 +1,4 @@
-import type { AnnotatedTextMeasurementDescriptor, AnnotatedTextMeasurementRecipientInput } from './annotated-text-field-types.ts';
+import type { AnnotatedTextMeasurementDescriptor, AnnotatedTextMeasurementRecipientInput, AnnotatedTextMeasurementRecipientRecord } from './annotated-text-field-types.ts';
 
 export interface RecipientMeasurementShape {
   readonly id: string;
@@ -12,14 +12,6 @@ export interface RecipientRedactionMarker {
   readonly placeholder: string;
 }
 
-/**
- * Fail closed under any redaction, like orphans: a measurement payload is
- * arbitrary extension JSON validated against the whole canonical document,
- * so it can embed hidden text or lengths. Without an explicit recipient
- * hook the measurement is withheld; a hook must return recipient-safe
- * aggregate data (or undefined to withhold). Fully-visible recipients are
- * unchanged and never invoke the hook.
- */
 function isStrictJsonValue(value: unknown, seen: Set<object> = new Set()): boolean {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
   if (typeof value === 'number') return Number.isFinite(value);
@@ -40,33 +32,77 @@ function isStrictJsonValue(value: unknown, seen: Set<object> = new Set()): boole
   }
 }
 
+function recipientRecord(value: unknown, family: string, fail: (message: string) => never): RecipientMeasurementShape {
+  const invalid = (): never => fail(`measurement family '${family}' recipient projection returned an invalid recipient record`);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid();
+  const record = value as Record<string, unknown>;
+  const keys = Reflect.ownKeys(record);
+  if (keys.length !== 4 || keys.some((key) => typeof key !== 'string' || !['id', 'family', 'formatVersion', 'payload'].includes(key))) return invalid();
+  if (typeof record.id !== 'string' || record.id.length === 0) return invalid();
+  if (record.family !== family) return invalid();
+  if (typeof record.formatVersion !== 'number' || !Number.isSafeInteger(record.formatVersion) || record.formatVersion < 1) return invalid();
+  if (!isStrictJsonValue(record.payload)) return fail(`measurement family '${family}' recipient projection is not strict JSON data`);
+  return { id: record.id, family: record.family, formatVersion: record.formatVersion, payload: record.payload };
+}
+
+/**
+ * Fail closed under any redaction, like orphans: a measurement payload is
+ * arbitrary extension JSON validated against the whole canonical document,
+ * so it can embed hidden text or lengths, and measurement IDs and counts
+ * can encode hidden content too. Under redaction the entire collection is
+ * withheld unless the family's extension hook explicitly returns the
+ * complete recipient record list — IDs, count, family, formatVersion, and
+ * payloads are all chosen by the hook. The hook receives the canonical
+ * measurements (payloads included): extension code is a trusted disclosure
+ * boundary running server-side, so this is a disclosure decision by trusted
+ * code, never a claim that only visible inputs were provided. Returning
+ * undefined withholds the family's collection. Fully-visible recipients
+ * are unchanged and never invoke the hook.
+ */
 export function projectMeasurementsForRecipient({ measurements, measurementConfigs, resolveExtension, text, redactions, fail }: {
   measurements: readonly RecipientMeasurementShape[];
   measurementConfigs: Readonly<Record<string, AnnotatedTextMeasurementDescriptor>>;
-  resolveExtension: (config: AnnotatedTextMeasurementDescriptor | undefined) => { readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => unknown } | null;
+  resolveExtension: (config: AnnotatedTextMeasurementDescriptor | undefined) => { readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => readonly AnnotatedTextMeasurementRecipientRecord[] | undefined } | null;
   text: string;
   redactions: readonly RecipientRedactionMarker[];
   fail: (message: string) => never;
 }): RecipientMeasurementShape[] {
-  const projected: RecipientMeasurementShape[] = [];
+  if (!redactions.length) return measurements.map((measurement) => measurement);
+  const byFamily = new Map<string, RecipientMeasurementShape[]>();
   for (const measurement of measurements) {
-    if (!redactions.length) { projected.push(measurement); continue; }
-    const extension = resolveExtension(measurementConfigs[measurement.family]);
+    const group = byFamily.get(measurement.family);
+    if (group) group.push(measurement);
+    else byFamily.set(measurement.family, [measurement]);
+  }
+  const frozenRedactions = Object.freeze(redactions.map((redaction) => Object.freeze({ visibleStart: redaction.visibleStart, placeholder: redaction.placeholder })));
+  const projected: RecipientMeasurementShape[] = [];
+  const seenIds = new Set<string>();
+  for (const [family, group] of byFamily) {
+    const extension = resolveExtension(measurementConfigs[family]);
     const hook = extension?.projectForRecipient;
     if (typeof hook !== 'function') continue;
     let result: unknown;
     try {
       result = hook(Object.freeze({
         version: 1 as const,
-        formatVersion: measurement.formatVersion,
-        payload: measurement.payload,
+        family,
+        measurements: Object.freeze(group.map((measurement) => Object.freeze({
+          id: measurement.id,
+          formatVersion: measurement.formatVersion,
+          payload: measurement.payload,
+        }))),
         text,
-        redactions: Object.freeze(redactions.map((redaction) => Object.freeze({ visibleStart: redaction.visibleStart, placeholder: redaction.placeholder }))),
+        redactions: frozenRedactions,
       }));
-    } catch { fail(`measurement '${measurement.id}' recipient projection failed`); }
+    } catch { fail(`measurement family '${family}' recipient projection failed`); }
     if (result === undefined) continue;
-    if (!isStrictJsonValue(result)) fail(`measurement '${measurement.id}' recipient projection is not strict JSON data`);
-    projected.push({ ...measurement, payload: result });
+    if (!Array.isArray(result)) return fail(`measurement family '${family}' recipient projection must return recipient records or undefined`);
+    for (const entry of result as unknown[]) {
+      const record = recipientRecord(entry, family, fail);
+      if (seenIds.has(record.id)) fail(`measurement family '${family}' recipient projection returned duplicate id '${record.id}'`);
+      seenIds.add(record.id);
+      projected.push(record);
+    }
   }
   return projected;
 }

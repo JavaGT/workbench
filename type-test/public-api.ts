@@ -27,6 +27,7 @@ import workbench, {
   type OrdinaryRegisteredProjection, type PrivateFactRegisteredProjection,
   type DeclaredClaimedBlob, type RegisteredAction, type WorkbenchApp, type WorkbenchEntity, type WriteQueue,
   type AnnotatedTextErrorCode, type ValidationFailureDetails,
+  type AnnotatedTextMeasurementRecipientInput, type AnnotatedTextMeasurementRecipientRecord, type AnnotatedTextMeasurementRecipientSource,
 } from 'workbench';
 import {
   assertNoFrameworkTableSql, compileBlobCensus, createBlobStore, createInvitationApi, createJobQueue, createLiveDelivery, declaredBlobField, declaredTableNames,
@@ -353,6 +354,15 @@ const caughtCode: string | undefined = caughtFailure?.code;
 declare const redactedPositionError: AnnotatedTextRedactedPositionError;
 const redactedCode: 'position-redacted' = redactedPositionError.code;
 void [annotatedTextErrorCodes, unknownErrorCode, caughtCode, redactedCode];
+
+// Collection-level recipient hook: the hook receives canonical measurements
+// (trusted boundary) and returns complete recipient records it chooses.
+declare const recipientHookInput: AnnotatedTextMeasurementRecipientInput;
+const recipientSource: AnnotatedTextMeasurementRecipientSource = recipientHookInput.measurements[0];
+const recipientRecord: AnnotatedTextMeasurementRecipientRecord = { id: 'safe-1', family: recipientHookInput.family, formatVersion: 1, payload: { visibleChars: recipientHookInput.text.length } };
+// @ts-expect-error recipient records must carry an explicit safe ID
+const idlessRecipientRecord: AnnotatedTextMeasurementRecipientRecord = { family: 'words', formatVersion: 1, payload: {} };
+void [recipientSource, recipientRecord, idlessRecipientRecord];
 
 // A-F9: position constructor for the v9 token grammar.
 const builtPosition = annotatedTextPosition({ positionToken: 'token', offset: 2, affinity: 'left' });

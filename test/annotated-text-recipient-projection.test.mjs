@@ -12,8 +12,11 @@ registerAnnotatedTextContract(`${suffix}SafeMeasurement`, Object.freeze({ kind: 
 registerAnnotatedTextStructuralExtension(`${suffix}SafeMeasurement`, Object.freeze({
   version: 1, validate: function validate() {}, edit: function edit() {}, partition: function partition() {}, combine: function combine() {},
   projectForRecipient: function projectForRecipient(input) {
-    if (input.payload?.dropForRecipient === true) return undefined;
-    return { visibleChars: input.text.length, visibleWords: input.text.split(/\s+/).filter(Boolean).length, redactions: input.redactions.length };
+    if (input.measurements.some((m) => m.payload?.dropForRecipient === true)) return undefined;
+    return [{
+      id: 'safe-words-aggregate', family: input.family, formatVersion: 1,
+      payload: { visibleChars: input.text.length, visibleWords: input.text.split(/\s+/).filter(Boolean).length, redactions: input.redactions.length },
+    }];
   },
 }));
 
@@ -211,10 +214,11 @@ test('document-scoped measurements are withheld on partial redaction without a r
   const projected = projectAnnotatedTextForRecipient(c, descriptor(), {
     version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [],
   });
-  // No-hook measurement withheld; hook measurement is the visible-text
-  // aggregate only — no hidden text, no hidden length, no payload fields.
+  // No-hook family withheld; hooked family discloses only the records the
+  // hook explicitly returns — its chosen ID and aggregate payload, with no
+  // canonical ID, no hidden text, no hidden length, and no payload fields.
   assert.deepEqual(projected.measurements, [
-    { id: 'm-b', family: 'safeWords', formatVersion: 1, payload: { visibleChars: 13, visibleWords: 2, redactions: 1 } },
+    { id: 'safe-words-aggregate', family: 'safeWords', formatVersion: 1, payload: { visibleChars: 13, visibleWords: 2, redactions: 1 } },
   ]);
   const serialized = JSON.stringify(projected);
   assert.equal(serialized.includes(hidden), false);
@@ -231,11 +235,30 @@ test('measurement recipient hook may withhold, and fully-visible recipients rece
   const denied = projectAnnotatedTextForRecipient(c, descriptor(), {
     version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [],
   });
-  assert.deepEqual(denied.measurements.map((m) => m.id), ['m-safe']);
+  // Collection-level hook: one drop-marked canonical measurement withholds
+  // the family's whole collection; the plain family is withheld too.
+  assert.deepEqual(denied.measurements, []);
   const allowed = projectAnnotatedTextForRecipient(c, descriptor(), {
     version: 1, protectors: [{ protectorId: 'protect', outcome: 'allow' }], capabilityHints: [],
   });
   assert.deepEqual(allowed.measurements, c.measurements);
+});
+
+test('redacted measurements carry no canonical IDs or count: constant hook output is independent of secret IDs and hidden-dependent count', () => {
+  const decisions = { version: 1, protectors: [{ protectorId: 'protect', outcome: 'deny' }], capabilityHints: [] };
+  const build = (ids) => {
+    const c = inlineCanonical({ hidden: 'SECRET', protectors: [{ id: 'protect', start: 7, end: 13 }] });
+    c.measurements = ids.map((id) => ({ id, family: 'safeWords', formatVersion: 1, payload: { token: 'SECRET' } }));
+    return projectAnnotatedTextForRecipient(c, descriptor(), decisions);
+  };
+  const one = build(['SECRET-one']);
+  const three = build(['SECRET-one', 'SECRET-two-longer', 'SECRET-three']);
+  assert.deepEqual(three.measurements, one.measurements);
+  assert.deepEqual(one.measurements.map((m) => m.id), ['safe-words-aggregate']);
+  const serialized = JSON.stringify(three);
+  assert.equal(serialized.includes('SECRET-one'), false);
+  assert.equal(serialized.includes('SECRET-two'), false);
+  assert.equal(serialized.includes('SECRET-three'), false);
 });
 
 test('overlapping denied ranges merge to one marker and nesting uses every denied span', () => {

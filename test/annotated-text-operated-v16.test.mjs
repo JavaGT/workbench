@@ -152,6 +152,36 @@ test('declaration fingerprint is stable under reordering and sensitive to policy
   );
 });
 
+test('declaration fingerprint and closure digest ignore localeCompare (R-F3)', () => {
+  const base = [
+    { annotationName: 'Note', fields: {}, empty: 'delete', cardinality: 'many' },
+    { annotationName: 'timing-2', fields: { source: {} }, empty: 'orphan', cardinality: 'one' },
+    { annotationName: 'alpha_Z', fields: {}, empty: 'delete', cardinality: 'one' },
+  ];
+  const image = {
+    id: 'ann-1', family: 'Note', fields: {}, protectedTargetIds: [], memberships: [],
+    orphan: null, empty: 'delete', cardinality: 'many',
+    prerequisites: [
+      { entity: 'Zeta', id: 'z-2' },
+      { entity: 'alpha', id: 'a-10' },
+      { entity: 'alpha', id: 'a-2' },
+    ],
+  };
+  const expectedFingerprint = regionDeclarationFingerprint(base);
+  const expectedDigest = digestAffectedClosure([image]);
+  const original = String.prototype.localeCompare;
+  // Hostile stub: reverse codepoint order. Any remaining localeCompare use on
+  // these paths would flip the sort and change both digests.
+  String.prototype.localeCompare = function (other) { return this < other ? 1 : this > other ? -1 : 0; };
+  try {
+    assert.equal(regionDeclarationFingerprint(base), expectedFingerprint);
+    assert.equal(regionDeclarationFingerprint([...base].reverse()), expectedFingerprint);
+    assert.equal(digestAffectedClosure([image]), expectedDigest);
+  } finally {
+    String.prototype.localeCompare = original;
+  }
+});
+
 test('declaration fingerprint accepts compiled annotation field descriptors', () => {
   const timing = annotation('timing', {
     fields: {

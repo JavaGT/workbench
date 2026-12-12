@@ -4,6 +4,7 @@
 // events cannot choose an interpretation: replay recomputes this reducer and
 // requires the event's afterDigest to match before the first side-table write.
 
+import { compareCodepoints } from './annotated-text.mjs';
 import { canonicalEndpointJSON } from './annotated-text-delete-history-shared.mjs';
 
 import {
@@ -135,8 +136,8 @@ function canonicalImage(image                       )                        {
     protectedTargetIds: Object.freeze([...image.protectedTargetIds].sort()),
     prerequisites: Object.freeze([...image.prerequisites].sort((left, right) => (
       left.entity === right.entity
-        ? left.id.localeCompare(right.id)
-        : left.entity.localeCompare(right.entity)
+        ? compareCodepoints(left.id, right.id)
+        : compareCodepoints(left.entity, right.entity)
     ))),
   });
 }
@@ -593,7 +594,7 @@ function declarationFieldShape(value         , stack = new Set        ())       
  * authorization-policy handle. Replay requires the currently compiled value.
  */
 export function regionDeclarationFingerprint(declarations                              )         {
-  const sorted = [...declarations].sort((left, right) => left.annotationName.localeCompare(right.annotationName));
+  const sorted = [...declarations].sort((left, right) => compareCodepoints(left.annotationName, right.annotationName));
   const fields = [REGION_V16_DECLARATION_FINGERPRINT_VERSION === 1 ? 'v1' : 'v?', String(sorted.length)];
   for (const declaration of sorted) {
     const names = Object.keys(declaration.fields ?? {}).sort();

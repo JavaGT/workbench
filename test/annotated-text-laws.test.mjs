@@ -4,7 +4,7 @@ import {
   applyTextOp, assertAnchor, assertFrontier, assertOpId, assertStructuralPoint,
   assertTextOp, assertUtf16Offset, assertUtf16Range, assertWellFormedText,
   canonicalTextOp, compareInsertOrder, compareOpId, frontierDominates, frontierDominatesValidated, scalarCount,
-  createTextState, materializeText, restoreTextCheckpoint, textCheckpoint,
+  compactTextCheckpoint, createTextState, materializeText, restoreTextCheckpoint, textCheckpoint,
 } from '../build/annotated-text.mjs';
 
 const A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -201,6 +201,25 @@ test('canonical behavior-preserving checkpoints restore the exact reducer state'
   const restored = restoreTextCheckpoint(checkpoint);
   assert.deepEqual(textCheckpoint(restored), checkpoint);
   assert.equal(materializeText(restored), '😀');
+});
+
+test('checkpoint serialization ignores localeCompare (R-F3)', () => {
+  const first = ['workbench.text', 1, [A, 1], 1, [], ['insert', ROOT, 'a']];
+  const second = ['workbench.text', 1, [B, 1], 2, [[A, 1]], ['insert', ['element', [[A, 1], 0]], 'b']];
+  const third = ['workbench.text', 1, [A, 2], 3, [[A, 1], [B, 1]], ['insert', ROOT, 'c']];
+  const state = [first, second, third].reduce(applyTextOp, createTextState());
+  const expectedCompact = JSON.stringify(compactTextCheckpoint(state));
+  const expectedFull = JSON.stringify(textCheckpoint(state));
+  const original = String.prototype.localeCompare;
+  String.prototype.localeCompare = function (other) { return this < other ? 1 : this > other ? -1 : 0; };
+  try {
+    assert.equal(JSON.stringify(compactTextCheckpoint(state)), expectedCompact);
+    assert.equal(JSON.stringify(textCheckpoint(state)), expectedFull);
+  } finally {
+    String.prototype.localeCompare = original;
+  }
+  // And the checkpoint still restores the exact state afterwards.
+  assert.equal(materializeText(restoreTextCheckpoint(JSON.parse(expectedFull))), 'cab');
 });
 
 test('checkpoint restore rejects topology or readiness that disagrees with its operations', () => {

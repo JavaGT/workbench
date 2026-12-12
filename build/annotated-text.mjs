@@ -210,6 +210,27 @@ export function compareOpIdValidated(left      , right      )         {
   return leftActor === rightActor ? leftCounter - rightCounter : leftActor < rightActor ? -1 : 1;
 }
 
+/**
+ * Codepoint-order string comparator (R-F3). `localeCompare` ordering depends
+ * on the runtime's default locale, so any hash, fingerprint, or serialized
+ * checkpoint bytes ordered by it differ across machines and runtimes.
+ * This comparator is locale-free: it orders by successive Unicode code
+ * points, then by remaining length. Use it wherever string order feeds a
+ * digest or durable bytes.
+ */
+export function compareCodepoints(left        , right        )         {
+  let leftIndex = 0;
+  let rightIndex = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    const leftPoint = left.codePointAt(leftIndex) ;
+    const rightPoint = right.codePointAt(rightIndex) ;
+    if (leftPoint !== rightPoint) return leftPoint - rightPoint;
+    leftIndex += leftPoint > 0xffff ? 2 : 1;
+    rightIndex += rightPoint > 0xffff ? 2 : 1;
+  }
+  return (left.length - leftIndex) - (right.length - rightIndex);
+}
+
 export function assertFrontier(value         )           {
   if (!Array.isArray(value)) fail('frontier must be an array');
   for (const key of Object.keys(value)) {
@@ -1093,11 +1114,11 @@ function restoreCompactTextCheckpoint(raw                                )      
 
 export function textCheckpoint(state           )            {
   assertState(state);
-  const sortedElements = Object.fromEntries(Object.entries(state.elements).sort(([left], [right]) => left.localeCompare(right)).map(([key, element]) => [key, {
+  const sortedElements = Object.fromEntries(Object.entries(state.elements).sort(([left], [right]) => compareCodepoints(left, right)).map(([key, element]) => [key, {
     op: [...element.op]        , ordinal: element.ordinal, scalar: element.scalar, parent: element.parent,
     lamport: element.lamport, deletedBy: [...element.deletedBy].sort(),
   }]));
-  const registry = (entries                                   ) => Object.fromEntries(Object.entries(entries).sort(([left], [right]) => left.localeCompare(right)).map(([key, entry]) => [key, { digest: entry.digest, op: entry.op }]));
+  const registry = (entries                                   ) => Object.fromEntries(Object.entries(entries).sort(([left], [right]) => compareCodepoints(left, right)).map(([key, entry]) => [key, { digest: entry.digest, op: entry.op }]));
   const frozen = Object.freeze({
     version: 1         ,
     frontier: canonicalFrontier(state.frontier),
@@ -1122,7 +1143,7 @@ export function textCheckpoint(state           )            {
 export function compactTextCheckpoint(state           )                        {
   assertState(state);
   const registry = (entries                                   ) => Object.fromEntries(
-    Object.entries(entries).sort(([left], [right]) => left.localeCompare(right)).map(([key, entry]) => [key, { digest: entry.digest, op: entry.op }]),
+    Object.entries(entries).sort(([left], [right]) => compareCodepoints(left, right)).map(([key, entry]) => [key, { digest: entry.digest, op: entry.op }]),
   );
   return Object.freeze({
     version: 2,

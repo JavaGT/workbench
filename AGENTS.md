@@ -84,9 +84,14 @@ Map of modules to loops: `docs/architecture-map.md`.
   sibling).
 - Public package entrypoints (`package.json` `exports`) resolve into `build/`;
   the hand-maintained browser surface stays in `public/`.
-- Stale committed emissions fail pushes: run `pnpm setup:hooks` once per clone
-  to activate the `.githooks/pre-push` guard ([issue #129](https://github.com/JavaGT/workbench/issues/129)), which re-emits and
-  refuses the push if `git status --porcelain build/` is not clean.
+- `build/` is uncommitted output (gitignored): `package.json` `prepack` and
+  `prepare` regenerate it from `src/` when a tarball is packed or the package
+  is installed from git, so consumers always ship fresh emissions and reviews
+  never diff generated code. Run `pnpm build` once after a fresh clone before
+  running a single test file directly. The `.githooks/pre-push` guard
+  (`pnpm setup:hooks`, [issue #129](https://github.com/JavaGT/workbench/issues/129)) still
+  re-emits and refuses pushes when the committed generated `public/` leaves
+  are stale.
 
 ### Grammar modules are load-bearing
 

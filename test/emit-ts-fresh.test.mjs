@@ -44,6 +44,11 @@ test('no emitted src/**/*.mjs siblings remain (src is source-only)', () => {
 
 test('build/ and public/ are current against src/ (exact image)', async () => {
   if (requireNodeRuntime()) return;
+  // build/ is uncommitted output (gitignored): regenerate it here so the
+  // comparisons below prove emit output matches the plan exactly, on a
+  // fresh clone with no build/ present. Generated public/ leaves stay
+  // committed, so their byte comparisons still guard shipped files.
+  execFileSync(nodeBinary, ['scripts/emit-ts.mjs'], { cwd: root, stdio: 'pipe' });
   const { emitPlan } = await import(pathToFileURL(join(root, 'scripts', 'emit-ts.mjs')).href);
   const { expected: expectedBuild, expectedPublic } = emitPlan();
   assert.ok(expectedBuild.size > 0, 'expected at least one src/**/*.ts module');

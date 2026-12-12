@@ -1,6 +1,7 @@
 .opencode/
 .worktrees/
 node_modules/
+build/
 *.log
 .DS_Store
 todo.db*

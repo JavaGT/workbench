@@ -533,9 +533,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     if (ann.empty !== 'delete' && ann.empty !== 'orphan') {
       fail(entity, field, `annotations.${name}.empty`, "must be 'delete' or 'orphan'");
     }
-    if (ann.kind === 'annotation' && ann.showThrough !== undefined && ann.showThrough !== 'marker' && ann.showThrough !== 'hideFields' && ann.showThrough !== 'hide') {
-      fail(entity, field, `annotations.${name}.showThrough`, "must be 'marker', 'hideFields', or 'hide'");
-    }
+    if (ann.kind === 'annotation' && ann.showThrough !== undefined && !['marker', 'hideFields', 'hide'].includes(ann.showThrough)) fail(entity, field, `annotations.${name}.showThrough`, "must be 'marker', 'hideFields', or 'hide'");
     const entry: AnnotatedTextDeclarationEntry = ann;
     const appliesTo = entry.appliesTo === undefined ? 'text-range' : entry.appliesTo;
     if (appliesTo !== 'text-range') {

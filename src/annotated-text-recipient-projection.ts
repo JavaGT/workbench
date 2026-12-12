@@ -1,12 +1,7 @@
-// Public recipient projection for the blockless annotated-text model (issue #33).
-//
-// The canonical document is ONE continuous text plus document-scoped
-// annotation ranges. A denied protector redacts its range (inline placeholder)
-// or, when unprojectable, restricts the whole document (fail closed — never
-// partial disclosure). Ranges are mapped from canonical offsets to
-// recipient-visible offsets (hidden intervals removed).
+// Public recipient projection (issue #33): one continuous canonical text; a denied protector redacts its range inline or restricts the whole document (fail closed). Ranges map canonical -> recipient-visible offsets.
 
 import { getAnnotatedTextCompiledMetadata, resolveDeclarationMeasurementExtension } from './annotated-text-field.ts';
+import { projectMeasurementsForRecipient } from './annotated-text-recipient-measurements.ts';
 import {
   canonicalToWireIntervals,
   coversWholeDocument,
@@ -23,27 +18,14 @@ export function authoringRedactionsForRecipient(recipient: any) {
   return recipientRedactionIntervals.get(recipient) ?? [];
 }
 
-// The authoring redaction entry a recipient's position frame carries: the
-// hidden interval's CANONICAL [start, end) plus the wire (recipient-visible)
-// marker position `visibleStart` where it renders. This is the inverse
-// coordinate table of the projection: the recipient edits against wire
-// offsets, the server maps them back to canonical before planning.
+// Authoring redaction entry: canonical [start, end) plus wire marker `visibleStart` — the inverse coordinate table (recipient edits wire offsets, server maps back).
 export interface AuthoringRedaction {
   visibleStart: number;
   start: number;
   end: number;
 }
 
-/**
- * Map a redacted recipient's WIRE offset (an index into the projected
- * recipient text, where every denied interval is a zero-width marker at its
- * `visibleStart`) to the canonical offset that offset edits. A collapsed
- * offset AT a marker is the non-editable-gap boundary: affinity selects the
- * visible neighbor ('left' → the interval's canonical start, 'right' → its
- * end). A RANGE endpoint pins to the boundary facing the range's interior
- * (`side` 'right' for a range starting at a marker, 'left' for one ending
- * there), so a selection adjacent to a placeholder deletes visible text only.
- */
+/** Map a WIRE offset to canonical. At a marker, affinity selects the visible neighbor; a range endpoint pins via `side` to the boundary facing its interior, so selections adjacent to a placeholder delete visible text only. */
 export function mapVisibleOffsetToCanonical(offset: number, affinity: 'left' | 'right', redactions: readonly AuthoringRedaction[], side: 'left' | 'right' | null = null): number {
   let hidden = 0;
   for (const redaction of redactions) {
@@ -60,17 +42,7 @@ export function mapVisibleOffsetToCanonical(offset: number, affinity: 'left' | '
 
 function fail(message: string): never { throw new Error(`annotated-text recipient projection: ${message}`); }
 
-/**
- * The one protector-activation policy, shared by canonical snapshot projection
- * and recipient projection. A protecting annotation is active only when it is
- * not orphaned, owns at least one range, and either covers the whole document
- * or intersects a protected target's range. A whole-document protector covers
- * every target; a rangeless protector or target can never activate.
- *
- * Stale protectedTargetIds are invalid canonical state and fail closed through
- * `onUnknownTarget`. All targets are validated before the result is returned,
- * so an early activating target cannot hide a later stale one.
- */
+/** The one protector-activation policy (snapshot + recipient): active only when not orphaned, owning a range, and covering the document or intersecting a target. Stale targets fail closed via `onUnknownTarget`; all targets validate before any result. */
 export function isProtectorActive({
   protectedTargetIds,
   ownRanges,
@@ -360,8 +332,7 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
   const merged = sortAndMergeIntervals(deniedIntervals);
   const wireIntervals = canonicalToWireIntervals(merged);
 
-  // Build the recipient-visible text (hidden intervals replaced by their
-  // placeholder) and map canonical offsets to visible offsets.
+  // Build recipient-visible text and map canonical offsets to visible offsets.
   let text = '';
   let offset = 0;
   const authoring: Array<{ visibleStart: number; start: number; end: number }> = [];
@@ -431,11 +402,7 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
       }
       return;
     }
-    // Show-through: an annotation fully inside the redacted union still shows
-    // at the zero-width marker, unless it is a denied protector's target.
-    // The family's showThrough declaration controls field disclosure: the
-    // fail-safe default 'hideFields' strips fields (they can quote hidden
-    // text); 'marker' retains them (legacy); 'hide' drops range and record.
+    // Show-through at the zero-width marker (unless a denied target); the family's showThrough controls fields: default 'hideFields' strips them, 'marker' retains, 'hide' drops.
     const showThrough = (meta.annotationFields[annotations.get(annotationId)!.family]?.descriptor as { showThrough?: string } | undefined)?.showThrough ?? 'hideFields';
     if (showThrough !== 'hide' && start === end && redactions.some((redaction) => redaction.start === start) && !deniedProtectedTargets.has(annotationId)) {
       retainedAnnotationIds.add(annotationId);
@@ -459,32 +426,14 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
     }
   }
 
-  // Fail closed under any redaction, like orphans: a measurement payload is
-  // arbitrary extension JSON validated against the whole canonical document,
-  // so it can embed hidden text or lengths. Without an explicit recipient
-  // hook the measurement is withheld; a hook must return recipient-safe
-  // aggregate data (or undefined to withhold). Fully-visible recipients are
-  // unchanged and never invoke the hook.
-  const recipientMeasurements: AnnotatedTextRecipientMeasurement[] = [];
-  for (const measurement of measurements) {
-    if (!redactions.length) { recipientMeasurements.push(measurement); continue; }
-    const extension = resolveDeclarationMeasurementExtension(meta.measurementConfigs[measurement.family]);
-    const hook = extension?.projectForRecipient;
-    if (typeof hook !== 'function') continue;
-    let projected: unknown;
-    try {
-      projected = hook(Object.freeze({
-        version: 1 as const,
-        formatVersion: measurement.formatVersion,
-        payload: measurement.payload,
-        text,
-        redactions: Object.freeze(redactions.map((redaction) => Object.freeze({ visibleStart: redaction.start, placeholder: redaction.placeholder }))),
-      }));
-    } catch { fail(`measurement '${measurement.id}' recipient projection failed`); }
-    if (projected === undefined) continue;
-    try { JSON.stringify(projected); } catch { fail(`measurement '${measurement.id}' recipient projection is not JSON data`); }
-    recipientMeasurements.push({ ...measurement, payload: projected });
-  }
+  const recipientMeasurements = projectMeasurementsForRecipient({
+    measurements,
+    measurementConfigs: meta.measurementConfigs,
+    resolveExtension: resolveDeclarationMeasurementExtension,
+    text,
+    redactions: redactions.map((redaction) => ({ visibleStart: redaction.start, placeholder: redaction.placeholder })),
+    fail,
+  });
 
   const result = {
     kind: 'workbench.annotatedText.recipient', version: fullyAnchored ? 3 : 1,
@@ -499,10 +448,7 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
     capabilityHints: freezeArray([...capabilityHints].filter((hint) => (!redactions.length) || hint !== 'body.read')),
     orphans: freezeArray(disclosableOrphans
       .filter((orphan) => !Object.hasOwn(meta.protectingFamilies, orphan.family))
-      // An orphan's savedQuote is HISTORICAL text (the range it lived in is
-      // gone) and cannot be provenance-checked against the current text. Any
-      // redaction for this recipient could have come to cover where that quote
-      // originated, so fail closed: no redacted document discloses orphans.
+      // savedQuote is historical and cannot be provenance-checked; any redaction fail-closes orphan disclosure.
       .filter(() => redactions.length === 0)
       .map(({ id, family, fields, savedQuote, owner }) => freeze({ id, family, fields: { ...fields }, savedQuote, ...(owner ? { owner } : {}) }))),
     ...(redactions.length ? { redactions: freezeArray(redactions.map((redaction) => freeze(redaction))) } : {}),
@@ -512,12 +458,7 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
   return Object.freeze(result);
 }
 
-/**
- * @deprecated Retained canonical-array adapter (caret projection and existing
- * package tests still consume it). New code uses `projectAnnotatedTextRecipient`
- * with a minted `createAnnotatedTextRecipientSource` capability. Removal is a
- * breaking change requiring a changelog entry — see docs/annotated-text.md.
- */
+/** @deprecated Retained canonical-array adapter; new code uses `projectAnnotatedTextRecipient` with a minted source. Removal is breaking (docs/annotated-text.md). */
 export function projectAnnotatedTextForRecipient(canonical: CanonicalAnnotatedText, descriptor: any, decisions: AnnotatedTextRecipientDecisions): any {
   const canonicalKeys = ['kind', 'version', 'text', 'annotations', 'ranges', 'measurements', 'capabilityHints'];
   if (Object.hasOwn(canonical ?? {}, 'orphans')) canonicalKeys.push('orphans');

@@ -1,18 +1,4 @@
-// The field-type persistence strategy table + the validate pipeline stage.
-//
-// SPEC §5.1, §7 (stage 1: validate), §7.2 ("the field-type plugin owns the
-// persistence strategy"). The four KINDS — value/store/crdt/ordered — are named
-// wholes (ADR #9), each owning genuinely distinct {validate, apply, diff}
-// machinery. The strategy is resolved by `kind` from ONE framework-owned table;
-// a descriptor carries only its kind, never an embedded strategy object. This is
-// the deletion test passing: the kind ABSORBS the strategy (no per-field config
-// object that merely relocates the machinery behind a name).
-//
-// Phase 1's blog spine exercises `value` (whole-value diff: text/ref/
-// boolean/date) and the structural-validate half of `crdt` (note.mjs body). The
-// crdt/store/ordered/struct MERGE machinery (per-element deltas, fractional
-// index, per-sub-cell diff) lands in Phase 2 — registered here as named wholes
-// whose diff produces element-level deltas (consult #18/#20).
+// Field-type persistence strategy table + validate stage (SPEC §5.1/§7). The four KINDS (value/store/crdt/ordered, ADR #9) are named wholes resolved by `kind` from ONE framework table — a descriptor carries only its kind (the kind absorbs the strategy). Phase 1 exercises `value` and structural-validate `crdt`; merge machinery is Phase 2.
 
 import { randomBytes, scrypt, scryptSync, timingSafeEqual,                    } from 'node:crypto';
 import { tryBetterAuthHash } from './hash-compat.mjs';
@@ -89,32 +75,17 @@ function parseLegacyHexHash(stored        )                                     
 
 
 
-
-
-
-
-
-
-
-
 /** Structured details attached to a `ValidationError`. `code`, when present, is an `AnnotatedTextErrorCode` on annotated-text server paths; other framework paths may carry different string codes. */
 
 
-
-
-
-// A typed failure for the validate stage. Stage 1 throws this and NOTHING
-// downstream runs (no apply, no persist, no emit) — a bad payload never proceeds
-// (SPEC §7 stage 1, fail closed). The message names the field path + reason.
+// Typed validate-stage failure: stage 1 throws this and nothing downstream runs (SPEC §7, fail closed).
 export class ValidationError extends Error {
   failure                                      ;
 
   constructor(message        , failureDetails                           ) {
     super(message);
     this.name = 'ValidationError';
-    // Optional structured failure details (JSON-safe record) attached to the
-    // invalid-input failure so clients can classify a rejection without
-    // parsing its human-readable message.
+    // Structured details so clients classify without parsing the message.
     if (failureDetails !== undefined) this.failure = failureDetails;
   }
 }

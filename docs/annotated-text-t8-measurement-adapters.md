@@ -50,7 +50,7 @@ registerAnnotatedTextStructuralExtension('myExt', Object.freeze({
 ### Rejection Rules
 
 - `version !== 1` → `requires version exactly 1`
-- Unknown, or missing required (`version`/`validate`), or symbolic key → `must have exactly version, validate, edit, partition, and combine own properties (projectForRecipient optional; edit/partition/combine optional)`
+- Unknown, or missing required (`version`/`validate`), or symbolic key → `must have exactly version and validate as required own properties (edit, partition, combine, and projectForRecipient optional; no other properties allowed)`
 - Non-enumerable or accessor required key → `must be an enumerable own data property`
 - Unnamed function → `must be a named function`
 - Async, bound, or proxied callback → `must be a direct synchronous function`

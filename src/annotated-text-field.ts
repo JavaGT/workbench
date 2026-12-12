@@ -132,7 +132,7 @@ export function registerAnnotatedTextStructuralExtension(extensionName: string, 
   if (keys.length < STRUCTURAL_REQUIRED_FNS.length + 1 || keys.length > STRUCTURAL_SPEC_KEYS.length ||
       keys.some((key) => typeof key !== 'string' || !STRUCTURAL_SPEC_KEYS.includes(key)) ||
       !Object.hasOwn(spec, 'version') || STRUCTURAL_REQUIRED_FNS.some((key) => !Object.hasOwn(spec, key))) {
-    throw new Error(`annotatedText structural extension '${extensionName}' must have exactly version, validate, edit, partition, and combine own properties (projectForRecipient optional; edit/partition/combine optional)`);
+    throw new Error(`annotatedText structural extension '${extensionName}' must have exactly version and validate as required own properties (edit, partition, combine, and projectForRecipient optional; no other properties allowed)`);
   }
   const descriptors = Object.fromEntries(STRUCTURAL_SPEC_KEYS.map((key) => [key, Object.getOwnPropertyDescriptor(spec, key)]));
   for (const key of keys as string[]) {

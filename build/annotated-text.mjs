@@ -95,6 +95,26 @@ function fail(message        )        {
   throw new Error(`invalid annotated-text value: ${message}`);
 }
 
+/**
+ * Typed signal that an operation could not be reduced because the pending
+ * registry is full (R-F6), or because the state already carries the
+ * terminal `rebootstrapRequired` flag from a restored checkpoint. The
+ * rejected operation is NOT dropped silently and the caller's state is
+ * left untouched: the caller must rebootstrap from a checkpoint (or
+ * otherwise handle the overflow) instead of folding on past the gap.
+ */
+export class TextRebootstrapRequiredError extends Error {
+           opId      ;
+           maxPending        ;
+
+  constructor(opId      , maxPending        ) {
+    super(`annotated-text pending registry overflow at operation ${opId[0]}:${opId[1]} (maxPending ${maxPending}) — rebootstrap from a checkpoint is required`);
+    this.name = 'TextRebootstrapRequiredError';
+    this.opId = Object.freeze([...opId]                   );
+    this.maxPending = maxPending;
+  }
+}
+
 const SMALL_INDEX_KEYS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15'];
 
 function assertClosedArray(value         , length        , name        ) {
@@ -1340,13 +1360,12 @@ export function materializeText(state           )         {
 }
 
 // Applies one immutable operation. It is deliberately atomic: an operation is
-// either fully reduced, retained intact in the bounded pending registry, or the
-// replica fails closed and must rebootstrap from a checkpoint.
+// either fully reduced, retained intact in the bounded pending registry, or
+// the apply fails closed with TextRebootstrapRequiredError (R-F6) and the
+// caller's state is left untouched — the operation is never silently dropped
+// into a poisoned replica the caller might keep folding.
 export function applyTextOp(current           , value         )            {
   const validated = assertState(current);
-  // A failed-closed replica freezes in place; cloning the registries before the
-  // early return spent the full per-apply copy for an unchanged result.
-  if (validated.rebootstrapRequired) return Object.freeze(validated);
   const { op, digest } = canonicalTextOpDigest(value);
   const key = opKey(op[2]);
   const known = validated.operations[key] ?? validated.pending[key];
@@ -1354,6 +1373,9 @@ export function applyTextOp(current           , value         )            {
     if (known.digest !== digest) throw new Error('annotated-text operation ID was reused with different content');
     return Object.freeze(validated);
   }
+  // A restored terminal checkpoint (rebootstrapRequired) rejects new work
+  // with the same typed signal instead of silently ignoring the operation.
+  if (validated.rebootstrapRequired) throw new TextRebootstrapRequiredError(op[2], validated.maxPending);
   // A contiguous frontier also makes a counter at or behind it equivocal even
   // if a damaged checkpoint omitted its operation registry entry.
   if (stateFrontierCounter(validated, op[2][0]) >= op[2][1]) throw new Error('annotated-text operation ID is behind the applied frontier');
@@ -1364,7 +1386,10 @@ export function applyTextOp(current           , value         )            {
     else applyReadyToPlainState(state, op, digest);
     drainPending(state, hasRuns ? runs : null);
   } else if (Object.keys(state.pending).length >= state.maxPending) {
-    state.rebootstrapRequired = true;
+    // Pending overflow (R-F6): throw the typed signal and discard the clone.
+    // The caller's state keeps no flag and loses no operation silently; it
+    // must rebootstrap rather than fold past the missing causal history.
+    throw new TextRebootstrapRequiredError(op[2], state.maxPending);
   } else {
     state.pending[key] = Object.freeze({ digest, op });
   }

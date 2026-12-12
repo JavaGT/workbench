@@ -4,7 +4,7 @@ import {
   applyTextOp, assertAnchor, assertFrontier, assertOpId, assertStructuralPoint,
   assertTextOp, assertUtf16Offset, assertUtf16Range, assertWellFormedText,
   canonicalTextOp, compareInsertOrder, compareOpId, frontierDominates, frontierDominatesValidated, scalarCount,
-  compactTextCheckpoint, createTextState, materializeText, restoreTextCheckpoint, textCheckpoint,
+  compactTextCheckpoint, createTextState, materializeText, restoreTextCheckpoint, TextRebootstrapRequiredError, textCheckpoint,
 } from '../build/annotated-text.mjs';
 
 const A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -189,9 +189,21 @@ test('pending readiness is atomic, duplicate IDs are digest-checked, and overflo
   assert.equal(materializeText(state), 'ab');
   assert.throws(() => applyTextOp(state, ['workbench.text', 1, [A, 1], 1, [], ['insert', ROOT, 'z']]), /reused/);
   const overflow = applyTextOp(createTextState({ maxPending: 1 }), dependent);
-  const failed = applyTextOp(overflow, ['workbench.text', 1, [B, 2], 3, [[B, 1]], ['insert', ROOT, 'x']]);
-  assert.equal(textCheckpoint(failed).rebootstrapRequired, true);
-  assert.equal(materializeText(applyTextOp(failed, first)), '');
+  // R-F6: pending overflow throws the typed signal instead of silently
+  // dropping the edit into a flagged replica. The caller's state is
+  // untouched (no flag flip, pending intact) and stays usable.
+  let caught;
+  try {
+    applyTextOp(overflow, ['workbench.text', 1, [B, 2], 3, [[B, 1]], ['insert', ROOT, 'x']]);
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof TextRebootstrapRequiredError);
+  assert.deepEqual(caught.opId, [B, 2]);
+  assert.equal(caught.maxPending, 1);
+  assert.equal(textCheckpoint(overflow).rebootstrapRequired, false);
+  assert.equal(Object.keys(textCheckpoint(overflow).pending).length, 1);
+  assert.equal(materializeText(applyTextOp(overflow, first)), 'ab');
 });
 
 test('canonical behavior-preserving checkpoints restore the exact reducer state', () => {
@@ -245,9 +257,12 @@ test('checkpoint restore reduces operations causally and preserves terminal rebo
   assert.deepEqual(textCheckpoint(restoreTextCheckpoint(textCheckpoint(complete))), textCheckpoint(complete));
 
   const dependent = ['workbench.text', 1, [low, 1], 2, [[high, 1]], ['insert', ['element', [[high, 1], 0]], 'b']];
-  const terminal = applyTextOp(
-    applyTextOp(createTextState({ maxPending: 1 }), dependent),
-    ['workbench.text', 1, [low, 2], 3, [[low, 1], [high, 1]], ['insert', ROOT, 'c']],
-  );
+  // A durable terminal checkpoint (flag set) round-trips through restore,
+  // and applying new work to it throws the typed signal (R-F6) rather than
+  // silently ignoring the operation.
+  const terminalCheckpoint = structuredClone(textCheckpoint(applyTextOp(createTextState({ maxPending: 1 }), dependent)));
+  terminalCheckpoint.rebootstrapRequired = true;
+  const terminal = restoreTextCheckpoint(terminalCheckpoint);
   assert.equal(textCheckpoint(restoreTextCheckpoint(textCheckpoint(terminal))).rebootstrapRequired, true);
+  assert.throws(() => applyTextOp(terminal, first), TextRebootstrapRequiredError);
 });

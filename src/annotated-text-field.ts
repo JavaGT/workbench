@@ -890,6 +890,10 @@ const annotatedTextContribution = {
   blocksConditionalCreateHistory: true,
   snapshotControlReason: 'annotated-text-snapshot-required',
 
+  compiledMetadataFor(descriptor) {
+    return getAnnotatedTextCompiledMetadata(descriptor);
+  },
+
   resolveOwningScope({ descriptor, fields, row }) {
     return resolveAnnotatedTextOwningScope(descriptor, fields, row).key;
   },

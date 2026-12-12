@@ -16,7 +16,7 @@
 import { serializeField, structCellColumn } from './field-strategy.ts';
 import type { FieldDescriptor as StrategyFieldDescriptor } from './field-strategy.ts';
 import * as eventHandle from './event-handle.ts';
-import { getAnnotatedTextCompiledMetadata } from './annotated-text-field.ts';
+import { compiledMetadataForDescriptor } from './strategy/index.ts';
 
 // The logical name of the param a role check (`is.<role>()`) emits — the one
 // placeholder the query layer rebinds per request to the concrete principal id.
@@ -416,7 +416,7 @@ function buildFieldHandle(
         `field '${String(name)}' is an annotatedText field and cannot be compared in scope`,
       );
     };
-    const meta = getAnnotatedTextCompiledMetadata(descriptor) as
+    const meta = compiledMetadataForDescriptor(descriptor) as
       { annotationHandles?: unknown; measurementHandles?: unknown; capabilityHandles?: unknown } | null | undefined;
     const handle: FieldHandle = {
       fieldName: name,

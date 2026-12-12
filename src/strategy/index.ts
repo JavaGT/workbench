@@ -259,6 +259,8 @@ export interface FieldKindContribution {
   ddlForField?(context: FieldKindDdlContext): readonly string[] | null;
   /** Owning scope key for a row of this kind, or null when the kind owns none. Resolver errors propagate (fail closed). */
   resolveOwningScope?(context: FieldKindOwningScopeContext): string | null;
+  /** Compiler-produced metadata for a validated descriptor of this kind, or null. */
+  compiledMetadataFor?(descriptor: FieldDescriptor): unknown;
   /** Delivery reason a generic layer emits when this kind needs a fresh snapshot. */
   readonly snapshotControlReason?: string;
 }
@@ -303,6 +305,14 @@ export function registerFieldKindContribution(contribution: FieldKindContributio
 
 export function fieldKindContribution(kind: unknown): FieldKindContribution | undefined {
   return typeof kind === 'string' ? fieldKindRegistry().get(kind) : undefined;
+}
+
+/** Compiled metadata for a descriptor via its kind contribution, or null. */
+export function compiledMetadataForDescriptor(descriptor: unknown): unknown {
+  if (!descriptor || typeof descriptor !== 'object') return null;
+  const kind = (descriptor as { kind?: unknown }).kind;
+  if (typeof kind !== 'string') return null;
+  return fieldKindContribution(kind)?.compiledMetadataFor?.(descriptor as FieldDescriptor) ?? null;
 }
 
 /**

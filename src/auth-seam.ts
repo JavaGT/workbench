@@ -38,8 +38,17 @@ export function registerAuthPlugin(plugin: AuthPlugin): void {
   if (!plugin || typeof plugin !== 'object'
     || !Array.isArray(plugin.frameworkEntities)
     || typeof plugin.invitationEntityName !== 'string' || plugin.invitationEntityName.length === 0
+    || typeof plugin.sessionEntityName !== 'string' || plugin.sessionEntityName.length === 0
     || typeof plugin.engageAuth !== 'function') {
-    throw new TypeError('auth plugin requires frameworkEntities, invitationEntityName, and engageAuth');
+    throw new TypeError('auth plugin requires frameworkEntities, invitationEntityName, sessionEntityName, and engageAuth');
+  }
+  // Every seam method must be present: helpers call them unguarded, so a
+  // partial plugin must fail here with a named error, not later as an
+  // opaque TypeError inside a resolver.
+  for (const key of ['createSessionPrincipalResolver', 'createApiKeyPrincipalResolver', 'sessionTokenOf', 'compileMembershipAuthz', 'admitsInvitationAcceptance', 'admitsInvitationRemoval', 'admitInvitationCreation', 'isInvitationCreationAuthority'] as const) {
+    if (typeof plugin[key] !== 'function') {
+      throw new TypeError(`auth plugin is missing required method '${key}'`);
+    }
   }
   if (authPluginState === plugin) return;
   if (authPluginState !== undefined) {

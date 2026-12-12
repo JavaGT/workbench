@@ -87,8 +87,13 @@ Map of modules to loops: `docs/architecture-map.md`.
 - `build/` is uncommitted output (gitignored): `package.json` `prepack` and
   `prepare` regenerate it from `src/` when a tarball is packed or the package
   is installed from git, so consumers always ship fresh emissions and reviews
-  never diff generated code. Run `pnpm build` once after a fresh clone before
-  running a single test file directly. The `.githooks/pre-push` guard
+  never diff generated code. Emit needs devDependencies (`esbuild`, `idb`,
+  `xstate`), so git installs must not omit dev deps; registry tarball installs
+  never run `prepare`. npm git installs run `prepare` with no config; pnpm git
+  installs need an `allowBuilds` entry for workbench or prepare is refused.
+  Run `pnpm build` once after a fresh clone before running a single test file
+  directly, or any `check:*` script on an `--ignore-scripts` install (check
+  scripts read `build/` and never emit). The `.githooks/pre-push` guard
   (`pnpm setup:hooks`, [issue #129](https://github.com/JavaGT/workbench/issues/129)) still
   re-emits and refuses pushes when the committed generated `public/` leaves
   are stale.

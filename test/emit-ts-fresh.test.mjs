@@ -44,39 +44,40 @@ test('no emitted src/**/*.mjs siblings remain (src is source-only)', () => {
 
 test('build/ and public/ are current against src/ (exact image)', async () => {
   if (requireNodeRuntime()) return;
-  // build/ is uncommitted output (gitignored): regenerate it here so the
-  // comparisons below prove emit output matches the plan exactly, on a
-  // fresh clone with no build/ present. Generated public/ leaves stay
-  // committed, so their byte comparisons still guard shipped files.
-  execFileSync(nodeBinary, ['scripts/emit-ts.mjs'], { cwd: root, stdio: 'pipe' });
   const { emitPlan } = await import(pathToFileURL(join(root, 'scripts', 'emit-ts.mjs')).href);
   const { expected: expectedBuild, expectedPublic } = emitPlan();
   assert.ok(expectedBuild.size > 0, 'expected at least one src/**/*.ts module');
 
-  const built = walkEmitted(buildRoot).map((p) => relative(buildRoot, p));
-  assert.deepEqual(
-    [...built].sort(),
-    [...expectedBuild.keys()].sort(),
-    'build/ must mirror src/ exactly (run pnpm build)',
-  );
-  for (const [rel, want] of expectedBuild) {
-    assert.equal(
-      readFileSync(join(buildRoot, rel), 'utf8'),
-      want,
-      `build/${rel} is stale; run pnpm build`,
-    );
-  }
-
-  // Every generated public/ leaf (including workbench-annotated-text-continuous.mjs)
-  // must match the fresh emit byte-for-byte, so stale drift in public/ fails too.
-  // public/ also holds hand-maintained modules, so this asserts the generated
-  // set is present and current, not that it is the whole directory.
+  // Generated public/ leaves are committed, so compare them BEFORE any
+  // emit runs: emitting first would overwrite a stale leaf and make this
+  // check tautological. Every generated leaf (including
+  // workbench-annotated-text-continuous.mjs) must match the plan
+  // byte-for-byte as committed. public/ also holds hand-maintained
+  // modules, so this asserts the generated set, not the whole directory.
   assert.ok(expectedPublic.size > 0, 'expected at least one generated public/ module');
   for (const [rel, want] of expectedPublic) {
     assert.equal(
       readFileSync(join(publicRoot, rel), 'utf8'),
       want,
-      `public/${rel} is stale; run pnpm build`,
+      `public/${rel} is stale as committed; run pnpm build and commit public/`,
+    );
+  }
+
+  // build/ is uncommitted output (gitignored), so it may not exist yet:
+  // regenerate it here, then prove the emitted tree matches the plan
+  // exactly, on a fresh clone with no build/ present.
+  execFileSync(nodeBinary, ['scripts/emit-ts.mjs'], { cwd: root, stdio: 'pipe' });
+  const built = walkEmitted(buildRoot).map((p) => relative(buildRoot, p));
+  assert.deepEqual(
+    [...built].sort(),
+    [...expectedBuild.keys()].sort(),
+    'build/ must mirror src/ exactly after emit',
+  );
+  for (const [rel, want] of expectedBuild) {
+    assert.equal(
+      readFileSync(join(buildRoot, rel), 'utf8'),
+      want,
+      `build/${rel} differs from the emit plan`,
     );
   }
 });

@@ -1,4 +1,4 @@
-import { textCheckpoint, createTextState } from './annotated-text.ts';
+import { textStateCodecViaContribution } from './strategy/index.ts';
 
 const TEXT_REDUCER = 'workbench.text';
 
@@ -34,13 +34,14 @@ export interface TextReducerSeed {
 
 export function textReducerSeeds(entity: EntityRecord | null | undefined, id: unknown): TextReducerSeed[] {
   if (id === null || id === undefined) return [];
+  const codec = textStateCodecViaContribution();
   return textFields(entity).map(([field]) => ({
     entity: entity!.name as string,
     id: String(id),
     field,
     reducer: TEXT_REDUCER,
     version: 1,
-    checkpoint: textCheckpoint(createTextState()),
+    checkpoint: codec.checkpoint(codec.create()),
   }));
 }
 

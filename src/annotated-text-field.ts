@@ -15,7 +15,8 @@ import { projectAnnotatedTextSnapshot } from './annotated-text-snapshot.ts';
 import { isDeleteFact, parseDeleteFact } from './annotated-text-delete-history.ts';
 import { attachAnnotatedTextCreateMetadata, extractAnnotatedTextCreateImports, registerAnnotatedTextCrudHandlers } from './annotated-text-crud.ts';
 import { annotatedTextProjectionEventTypes, applyAnnotatedTextNativeEvent, assertAnnotatedTextNotRetired, cleanupAnnotatedTextProtectedTargets, initializeAnnotatedText } from './annotated-text-projection.ts';
-import { applyTextOp, canonicalTextOp, createTextState, restoreTextCheckpoint, textCheckpoint } from './annotated-text.ts';
+import { applyTextOp, canonicalTextOp, createTextState, materializeText, restoreTextCheckpoint, textCheckpoint } from './annotated-text.ts';
+import { restoreTextFamily, serializeCompactTextFamilyCheckpoint } from './annotated-text-continuous.ts';
 import { compileComposedAnnotatedTextAction, createAnnotatedTextKernelSeam } from './annotated-text-kernel.ts';
 import { createAnnotatedTextMutationAdmission } from './annotated-text-admission.ts';
 import { normalizeOperatedEvent, parseStoredV16OperatedEvent, readV16Brand, serializeV16OperatedEvent, v16AdmissionNonce, v16CapabilityBytesDigest } from './annotated-text-operated-event.ts';
@@ -1007,6 +1008,12 @@ const annotatedTextContribution = {
     restore: (serialized) => restoreTextCheckpoint(serialized as never),
     apply: (state, operation) => applyTextOp(state as never, operation as never),
     checkpoint: (state) => textCheckpoint(state as never),
+    materialize: (state) => materializeText(state as never),
+  },
+
+  familyCheckpointCodec: {
+    restore: (serialized) => restoreTextFamily(serialized as never),
+    serializeCompact: (state) => serializeCompactTextFamilyCheckpoint(state as never),
   },
 
   compiledMetadataFor(descriptor) {

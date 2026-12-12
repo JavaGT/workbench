@@ -285,6 +285,12 @@ export interface FieldKindContribution {
     restore(serialized: unknown): unknown;
     apply(state: unknown, operation: unknown): unknown;
     checkpoint(state: unknown): unknown;
+    materialize(state: unknown): unknown;
+  };
+  /** Compact family-checkpoint codec for stored continuous families. */
+  familyCheckpointCodec?: {
+    restore(serialized: unknown): unknown;
+    serializeCompact(state: unknown): string;
   };
   /** Validate declared actions for entities carrying this kind (app assembly). */
   validateActionDeclarations?(entities: Iterable<unknown>): void;
@@ -452,6 +458,14 @@ export function createCaretLiveViaContribution(context: any): any {
     if (c.createCaretLive) return c.createCaretLive(context);
   }
   return undefined;
+}
+
+/** The family-checkpoint codec from the first engaged contribution that provides one. */
+export function familyCheckpointCodecViaContribution(): NonNullable<FieldKindContribution['familyCheckpointCodec']> {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.familyCheckpointCodec) return c.familyCheckpointCodec;
+  }
+  throw new Error('no engaged field-kind contribution provides a family checkpoint codec');
 }
 
 /** Canonicalize a text operation via the first engaged contribution that can. */

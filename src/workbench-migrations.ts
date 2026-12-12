@@ -23,7 +23,7 @@ import {
 } from './migration-ledger.ts';
 import type { DbHandle } from './driver.ts';
 import { actionReceiptHistoryIndexDDL } from './committed-log.ts';
-import { restoreTextFamily, serializeCompactTextFamilyCheckpoint } from './annotated-text-continuous.ts';
+import { familyCheckpointCodecViaContribution } from './strategy/index.ts';
 
 // The package version that supplies the lane, recorded per ledger row. Keep in
 // sync with package.json when releasing.
@@ -411,13 +411,14 @@ export const WORKBENCH_MIGRATIONS: readonly Migration[] = Object.freeze([
         if (!tableExists(db, stateTable)) continue;
         const select = db.prepare(`SELECT document_id, family_checkpoint FROM ${stateTable}`);
         const update = db.prepare(`UPDATE ${stateTable} SET family_checkpoint = ? WHERE document_id = ?`);
+        const familyCodec = familyCheckpointCodecViaContribution();
         for (const state of select.all()) {
           const raw = JSON.parse(state.family_checkpoint as string);
           // Legacy block families contain a `blocks` member and are owned by
           // their older migration lane; only blockless continuous families are
           // compacted here.
           if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.hasOwn(raw, 'blocks')) continue;
-          update.run(serializeCompactTextFamilyCheckpoint(restoreTextFamily(raw)), state.document_id);
+          update.run(familyCodec.serializeCompact(familyCodec.restore(raw)), state.document_id);
         }
       }
     },

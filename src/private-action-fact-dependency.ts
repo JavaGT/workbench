@@ -21,7 +21,7 @@
 // untouched, and an unrelated fact remains undoable.
 
 import type { DbHandle } from './driver.ts';
-import { parseDeleteFact } from './annotated-text-delete-history.ts';
+import { parseContributedDeleteFact } from './strategy/index.ts';
 import { compoundKindOf, parseCompoundContributionFact } from './compound-contribution-fact.ts';
 
 export interface FactDependency {
@@ -63,7 +63,7 @@ export function factDependencies(canonicalFact: unknown): readonly FactDependenc
       throw new TypeError(`compound contribution dependency is malformed: ${(error as Error).message}`);
     }
     for (const contribution of parsed.contributions) {
-      const fact = parseDeleteFact(contribution);
+      const fact = parseContributedDeleteFact<{ documentId: string; contribution: { annotations: Array<{ prerequisites: Array<{ entity: string; id: string }> }> } }>(contribution);
       for (const image of fact.contribution.annotations) {
         for (const prerequisite of image.prerequisites) {
           byKey.set(`${prerequisite.entity}\u0000${prerequisite.id}`, { entity: prerequisite.entity, entityId: prerequisite.id });
@@ -76,7 +76,7 @@ export function factDependencies(canonicalFact: unknown): readonly FactDependenc
   // Only delete-contribution facts carry dependencies; anything CLAIMING that
   // kind must fully validate (fail closed on forged or malformed shapes).
   if (record.kind !== 'annotated-text.delete-contribution') return [];
-  const fact = parseDeleteFact(record);
+  const fact = parseContributedDeleteFact<{ documentId: string; contribution: { annotations: Array<{ prerequisites: Array<{ entity: string; id: string }> }> } }>(record);
   for (const image of fact.contribution.annotations) {
     for (const prerequisite of image.prerequisites) {
       byKey.set(`${prerequisite.entity}\u0000${prerequisite.id}`, { entity: prerequisite.entity, entityId: prerequisite.id });

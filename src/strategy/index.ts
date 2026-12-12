@@ -261,6 +261,10 @@ export interface FieldKindContribution {
   resolveOwningScope?(context: FieldKindOwningScopeContext): string | null;
   /** Compiler-produced metadata for a validated descriptor of this kind, or null. */
   compiledMetadataFor?(descriptor: FieldDescriptor): unknown;
+  /** Canonical-check a delete-contribution fact owned by this kind. */
+  isDeleteFact?(value: unknown): boolean;
+  /** Parse a delete-contribution fact owned by this kind; throws on invalid input. */
+  parseDeleteFact?(value: unknown): unknown;
   /** Delivery reason a generic layer emits when this kind needs a fresh snapshot. */
   readonly snapshotControlReason?: string;
 }
@@ -313,6 +317,22 @@ export function compiledMetadataForDescriptor(descriptor: unknown): unknown {
   const kind = (descriptor as { kind?: unknown }).kind;
   if (typeof kind !== 'string') return null;
   return fieldKindContribution(kind)?.compiledMetadataFor?.(descriptor as FieldDescriptor) ?? null;
+}
+
+/** True when any engaged contribution canonical-checks the value as its delete fact. */
+export function isContributedDeleteFact(value: unknown): boolean {
+  return FIELD_KIND_CONTRIBUTIONS.some((c) => c.isDeleteFact?.(value) === true);
+}
+
+/**
+ * Parse a delete fact via the first engaged contribution that parses facts.
+ * Throws when none is engaged (fail closed) or the value is invalid.
+ */
+export function parseContributedDeleteFact<T = any>(value: unknown): T {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.parseDeleteFact) return c.parseDeleteFact(value) as T;
+  }
+  throw new TypeError('no field-kind contribution can parse delete facts (plugin not engaged)');
 }
 
 /**

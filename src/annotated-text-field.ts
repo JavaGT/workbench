@@ -12,6 +12,7 @@ import * as eventHandles from './event-handle.ts';
 import { annotatedTextDeniedPlaceholder } from './field-admission.ts';
 import { markAnnotatedEntityProjection } from './annotated-text-history.ts';
 import { projectAnnotatedTextSnapshot } from './annotated-text-snapshot.ts';
+import { isDeleteFact, parseDeleteFact } from './annotated-text-delete-history.ts';
 const CAPABILITY_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const SCALAR_TYPES = new Set(['text', 'boolean', 'date', 'number', 'json', 'vector', 'ref']);
 const RESERVED_ANNOTATION_COLUMNS = new Set(['annotation_id', 'id', 'document_id', 'project_id', 'owner_id', 'family']);
@@ -889,6 +890,14 @@ const annotatedTextContribution = {
   kind: 'annotatedText',
   blocksConditionalCreateHistory: true,
   snapshotControlReason: 'annotated-text-snapshot-required',
+
+  isDeleteFact(value) {
+    return isDeleteFact(value);
+  },
+
+  parseDeleteFact(value) {
+    return parseDeleteFact(value);
+  },
 
   compiledMetadataFor(descriptor) {
     return getAnnotatedTextCompiledMetadata(descriptor);

@@ -13,6 +13,9 @@ import { annotatedTextDeniedPlaceholder } from './field-admission.ts';
 import { markAnnotatedEntityProjection } from './annotated-text-history.ts';
 import { projectAnnotatedTextSnapshot } from './annotated-text-snapshot.ts';
 import { isDeleteFact, parseDeleteFact } from './annotated-text-delete-history.ts';
+import { attachAnnotatedTextCreateMetadata, extractAnnotatedTextCreateImports, registerAnnotatedTextCrudHandlers } from './annotated-text-crud.ts';
+import { annotatedTextProjectionEventTypes, applyAnnotatedTextNativeEvent, assertAnnotatedTextNotRetired, cleanupAnnotatedTextProtectedTargets, initializeAnnotatedText } from './annotated-text-projection.ts';
+import { applyTextOp, canonicalTextOp, createTextState, restoreTextCheckpoint, textCheckpoint } from './annotated-text.ts';
 const CAPABILITY_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const SCALAR_TYPES = new Set(['text', 'boolean', 'date', 'number', 'json', 'vector', 'ref']);
 const RESERVED_ANNOTATION_COLUMNS = new Set(['annotation_id', 'id', 'document_id', 'project_id', 'owner_id', 'family']);
@@ -897,6 +900,49 @@ const annotatedTextContribution = {
 
   parseDeleteFact(value) {
     return parseDeleteFact(value);
+  },
+
+  registerCrudHandlers(context) {
+    registerAnnotatedTextCrudHandlers(context as never);
+  },
+
+  extractCreateImports({ entityName, fields, payload }) {
+    return extractAnnotatedTextCreateImports(entityName, fields as never, payload);
+  },
+
+  attachCreateMetadata({ fields, imports, data }) {
+    attachAnnotatedTextCreateMetadata(fields as never, imports, data);
+  },
+
+  canonicalOperation(operation) {
+    return canonicalTextOp(operation);
+  },
+
+  projectionEventTypes(entityName, fields) {
+    return annotatedTextProjectionEventTypes(entityName, fields as never);
+  },
+
+  projectionApply({ entityName, fields, handle, event, db }) {
+    return applyAnnotatedTextNativeEvent({ name: entityName, fields: fields as never, handle, event, db } as never);
+  },
+
+  assertNotRetired({ entityName, fields, db, id }) {
+    assertAnnotatedTextNotRetired(db as never, entityName, fields as never, id);
+  },
+
+  initializeProjection({ entityName, fields, event, db, row, asyncSeed }) {
+    return initializeAnnotatedText({ name: entityName, fields: fields as never, event, db, row, asyncSeed } as never);
+  },
+
+  cleanupOnRemove({ entityName, fields, db, id }) {
+    cleanupAnnotatedTextProtectedTargets(db as never, entityName, fields as never, id);
+  },
+
+  textStateCodec: {
+    create: () => createTextState(),
+    restore: (serialized) => restoreTextCheckpoint(serialized as never),
+    apply: (state, operation) => applyTextOp(state as never, operation as never),
+    checkpoint: (state) => textCheckpoint(state as never),
   },
 
   compiledMetadataFor(descriptor) {

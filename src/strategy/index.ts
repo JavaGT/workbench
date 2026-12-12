@@ -261,6 +261,31 @@ export interface FieldKindContribution {
   resolveOwningScope?(context: FieldKindOwningScopeContext): string | null;
   /** Compiler-produced metadata for a validated descriptor of this kind, or null. */
   compiledMetadataFor?(descriptor: FieldDescriptor): unknown;
+  /** Register extra CRUD handlers on the generated handler map (called once per entity compile). */
+  registerCrudHandlers?(context: { record: any; handlers: Record<string, any>; cursorPolicy: Record<string, string> }): void;
+  /** Extract create-time import metadata for fields of this kind from the create payload. */
+  extractCreateImports?(context: { entityName: string; fields: Readonly<Record<string, FieldDescriptor>>; payload: Record<string, unknown> }): Record<string, unknown>;
+  /** Attach this kind's create metadata onto the row being created. */
+  attachCreateMetadata?(context: { entityName: string; fields: Readonly<Record<string, FieldDescriptor>>; imports: Record<string, unknown>; data: Record<string, unknown> }): void;
+  /** Canonicalize a native text operation payload (crdt/text apply path). */
+  canonicalOperation?(operation: unknown): unknown;
+  /** Extra projection event types contributed by this kind for an entity. */
+  projectionEventTypes?(entityName: string, fields: Readonly<Record<string, FieldDescriptor>>): readonly string[];
+  /** Apply a committed event to storage; true when this kind handled it. */
+  projectionApply?(context: { entityName: string; fields: Readonly<Record<string, FieldDescriptor>>; handle: unknown; event: unknown; db: unknown }): boolean;
+  /** Guard a created event against this kind's retired/deleted state. */
+  assertNotRetired?(context: { entityName: string; fields: Readonly<Record<string, FieldDescriptor>>; db: unknown; id: unknown }): void;
+  /** Initialize kind-owned storage after the entity row insert; may return a promise (async seeding). */
+  initializeProjection?(context: { entityName: string; fields: Readonly<Record<string, FieldDescriptor>>; event: unknown; db: unknown; row: Record<string, unknown>; asyncSeed: boolean }): void | Promise<void>;
+  /** Clean up kind-owned storage when an entity row is removed. */
+  cleanupOnRemove?(context: { entityName: string; fields: Readonly<Record<string, FieldDescriptor>>; db: unknown; id: unknown }): void;
+  /** Pure text-state checkpoint codec shared by crdt/text fields. */
+  textStateCodec?: {
+    create(): unknown;
+    restore(serialized: unknown): unknown;
+    apply(state: unknown, operation: unknown): unknown;
+    checkpoint(state: unknown): unknown;
+  };
   /** Canonical-check a delete-contribution fact owned by this kind. */
   isDeleteFact?(value: unknown): boolean;
   /** Parse a delete-contribution fact owned by this kind; throws on invalid input. */
@@ -333,6 +358,22 @@ export function parseContributedDeleteFact<T = any>(value: unknown): T {
     if (c.parseDeleteFact) return c.parseDeleteFact(value) as T;
   }
   throw new TypeError('no field-kind contribution can parse delete facts (plugin not engaged)');
+}
+
+/** Canonicalize a text operation via the first engaged contribution that can. */
+export function canonicalOperationViaContribution(operation: unknown): unknown {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.canonicalOperation) return c.canonicalOperation(operation);
+  }
+  throw new Error('no engaged field-kind contribution canonicalizes text operations');
+}
+
+/** The pure text-state codec from the first engaged contribution that provides one. */
+export function textStateCodecViaContribution(): NonNullable<FieldKindContribution['textStateCodec']> {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.textStateCodec) return c.textStateCodec;
+  }
+  throw new Error('no engaged field-kind contribution provides a text-state codec');
 }
 
 /**

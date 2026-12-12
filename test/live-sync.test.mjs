@@ -1,9 +1,18 @@
+// Subscription-registry behaviour of createLiveFanout. Delivery semantics
+// that used to be pinned here through fanout.emit moved with issue #68:
+//   - denied subscriber keeps registration (emit-local) -> core revokes and
+//     removes the subscription on re-auth denial (seam R1b);
+//   - removed-row notification skipping re-auth (emit-local) -> core terminal
+//     removal after the authorization row is deleted (core tests);
+//   - fan-out to authorized subscribers / emit skip branches -> the one core
+//     delivery path (live-delivery-seam + live-delivery-core suites).
+// The emit-local "skip but stay registered" behaviour is deleted with the
+// loop, not migrated: a revoked reader's feed now ends (fail-closed), which
+// is the core's already-pinned contract.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createLiveFanout } from '../build/live-fanout.mjs';
-import { anonymous } from '../build/principal.mjs';
-import { entity, text, ref, scope, grant, read, write, subscribe } from '../build/index.mjs';
 
 function makeStubConn(id, principalId) {
   const messages = [];
@@ -16,22 +25,6 @@ function makeStubConn(id, principalId) {
     close() { this.closed = true; },
   };
   return conn;
-}
-
-function ownedNote() {
-  return entity('Note', {
-    body: text(),
-    owner: ref('User', { role: 'owner', readonly: true }),
-    grant: () => [
-      scope(({ is }) => is.owner()).can(async ({ is }) =>
-        (await is.owner()) ? grant(read, write, subscribe) : grant(read),
-      ),
-    ],
-  });
-}
-
-function makeEvent(type, seq = 1) {
-  return { type, seq };
 }
 
 test('a connection can subscribe to an entity row', () => {
@@ -84,58 +77,6 @@ test('removeAll cleans every subscription for that connection', () => {
   assert.ok(fanout.hasSubscription(c2, 'Doc', 'doc-1'));
 });
 
-test('emit fans out an event to every authorized subscriber', async () => {
-  const Note = ownedNote();
-  const mayVerb = () => true;
-  const fanout = createLiveFanout({ mayVerb });
-  const c1 = makeStubConn('c1', 'u1');
-  const c2 = makeStubConn('c2', 'u2');
-  const c3 = makeStubConn('c3', 'u3');
-
-  fanout.addSubscription('Note', 'note-1', c1);
-  fanout.addSubscription('Note', 'note-1', c2);
-
-  const row = { id: 'note-1', body: 'hello', owner: 'u1' };
-  await fanout.emit(Note, 'note-1', row, makeEvent('Note.updated'));
-
-  const msgs1 = c1.drainMessages();
-  const msgs2 = c2.drainMessages();
-  const msgs3 = c3.drainMessages();
-
-  assert.equal(msgs1.length, 1);
-  assert.equal(msgs1[0].entity, 'Note');
-  assert.equal(msgs1[0].id, 'note-1');
-  assert.equal(msgs2.length, 1);
-  assert.equal(msgs3.length, 0);
-});
-
-test('a denied subscriber on a live event is not notified', async () => {
-  const Note = ownedNote();
-  const mayVerb = () => false;
-  const fanout = createLiveFanout({ mayVerb });
-  const c1 = makeStubConn('c1', 'u1');
-
-  fanout.addSubscription('Note', 'note-1', c1);
-  await fanout.emit(Note, 'note-1', { id: 'note-1', body: 'x', owner: 'u2' }, makeEvent('Note.updated'));
-
-  assert.deepEqual(c1.drainMessages(), []);
-  assert.ok(fanout.hasSubscription(c1, 'Note', 'note-1'));
-});
-
-test('removed row event notifies all subscribers (skips re-auth)', async () => {
-  const Note = ownedNote();
-  const mayVerb = () => false;
-  const fanout = createLiveFanout({ mayVerb });
-  const c1 = makeStubConn('c1', 'u1');
-
-  fanout.addSubscription('Note', 'note-1', c1);
-  await fanout.emit(Note, 'note-1', undefined, makeEvent('Note.removed'));
-
-  const msgs = c1.drainMessages();
-  assert.equal(msgs.length, 1);
-  assert.equal(msgs[0].id, 'note-1');
-});
-
 test('removeAll on close cleans the connection', () => {
   const fanout = createLiveFanout();
   const c1 = makeStubConn('c1', 'u1');
@@ -156,73 +97,13 @@ test('fanout.close() clears all state', () => {
   assert.equal(fanout.subscriptionCount(c1), 0);
 });
 
-test('closed connection is not delivered to', async () => {
-  const Note = ownedNote();
-  const mayVerb = () => true;
-  const fanout = createLiveFanout({ mayVerb });
+test('closed connection is excluded from caret recipients', async () => {
+  const fanout = createLiveFanout({ mayVerb: async () => true });
   const c1 = makeStubConn('c1', 'u1');
+  const c2 = makeStubConn('c2', 'u2');
+  fanout.addSubscription('Doc:d1', c1, null, null, { carets: ['body'] });
+  fanout.addSubscription('Doc:d1', c2, null, null, { carets: ['body'] });
   c1.close();
-
-  fanout.addSubscription('Note', 'note-1', c1);
-  await fanout.emit(Note, 'note-1', { id: 'note-1', body: 'x', owner: 'u1' }, makeEvent('Note.updated'));
-
-  assert.deepEqual(c1.drainMessages(), []);
+  assert.deepEqual(fanout.recipients('Doc:d1', 'body').map(([conn]) => conn.id), ['c2']);
 });
 
-test('anonymous principal used when none set on connection', async () => {
-  const Note = ownedNote();
-  const calls = [];
-  const fanout = createLiveFanout({
-    mayVerb: (entity, verb, row, principal) => {
-      calls.push(principal);
-      return true;
-    },
-  });
-  const conn = { id: 'anon', principal: null, closed: false, send() {} };
-
-  fanout.addSubscription('Note', 'note-1', conn);
-  await fanout.emit(Note, 'note-1', { id: 'note-1', body: 'x', owner: 'u1' }, makeEvent('Note.updated'));
-
-  assert.equal(calls.length, 1);
-  assert.strictEqual(calls[0], anonymous);
-});
-
-test('emit skips when entity record has no name', async () => {
-  const _Note = ownedNote();
-  const fanout = createLiveFanout();
-  const c1 = makeStubConn('c1', 'u1');
-  fanout.addSubscription('Note', 'note-1', c1);
-
-  await fanout.emit({ name: '' }, 'note-1', { id: 'note-1' }, makeEvent('Note.updated'));
-  assert.deepEqual(c1.drainMessages(), []);
-});
-
-test('emit skips when event entity does not match record name', async () => {
-  const Note = ownedNote();
-  const fanout = createLiveFanout({ mayVerb: () => true });
-  const c1 = makeStubConn('c1', 'u1');
-  fanout.addSubscription('Doc', 'doc-1', c1);
-
-  await fanout.emit(Note, 'doc-1', { id: 'doc-1' }, makeEvent('Doc.updated'));
-  assert.deepEqual(c1.drainMessages(), []);
-});
-
-test('emit skips when no subscribers for the entity', async () => {
-  const Note = ownedNote();
-  const fanout = createLiveFanout({ mayVerb: () => true });
-  const c1 = makeStubConn('c1', 'u1');
-  fanout.addSubscription('Other', 'n-1', c1);
-
-  await fanout.emit(Note, 'note-1', { id: 'note-1' }, makeEvent('Note.updated'));
-  assert.deepEqual(c1.drainMessages(), []);
-});
-
-test('emit skips when no subscribers for the id', async () => {
-  const Note = ownedNote();
-  const fanout = createLiveFanout({ mayVerb: () => true });
-  const c1 = makeStubConn('c1', 'u1');
-  fanout.addSubscription('Note', 'note-1', c1);
-
-  await fanout.emit(Note, 'note-2', { id: 'note-2' }, makeEvent('Note.updated'));
-  assert.deepEqual(c1.drainMessages(), []);
-});

@@ -39,14 +39,13 @@ import {
   defineSqliteSchema,
 } from '../build/server.mjs';
 import { openSqliteDatabase } from '../build/sqlite-driver.mjs';
-import { createLiveFanout } from '../build/live-fanout.mjs';
+import { createLiveEnvelopeBuilder } from '../build/live-delivery-envelope.mjs';
 import { EventKind } from '../build/event-handle.mjs';
 import { fieldKindContribution, registerFieldKindContribution } from '../build/strategy/index.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const sourceOf = (relativePath) => readFileSync(join(root, relativePath), 'utf8');
 
-const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 
 // ---------------------------------------------------------------------------
 // (a) + (b): one scope2-shaped app, booted with an adopted schema, driven over
@@ -226,54 +225,43 @@ function registerOnce(contribution) {
   if (!fieldKindContribution(contribution.kind)) registerFieldKindContribution(contribution);
 }
 
-function fanoutEntity(kind) {
-  return {
-    name: 'Doc',
-    fields: { body: { kind } },
-    grant: () => [scope().can(() => true)],
-    findById() { return { id: 'd1' }; },
-  };
+function builderEntity(kind) {
+  return { name: 'Doc', fields: { body: { kind } } };
 }
 
-async function emitOperated(kind) {
-  const fanout = createLiveFanout({ mayVerb: async () => true });
-  const messages = [];
-  const conn = {
-    id: 'c1',
-    closed: false,
+// The operated event now reaches the wire only through the shared envelope
+// builder (fanout.emit retired in #68): a contributed kind's snapshot-control
+// reason is no longer consulted on the LIVE path — the builder answers the
+// generic recipient requirement for non-annotated kinds and keeps the
+// annotated-text reason for annotatedText itself. (The SPI reason still
+// drives snapshot projection; see entity-snapshot-projection.)
+function builderOperated(kind) {
+  const builder = createLiveEnvelopeBuilder();
+  return builder.buildEnvelope({
+    entity: builderEntity(kind),
+    event: { seq: 7, scope: 'Doc:d1', eventType: 'Doc.body.operated', committedAt: '2026-12-12T00:00:00.000Z' },
     principal: { type: 'user', id: 'alice' },
-    send(message) { messages.push(message); },
-  };
-  fanout.addSubscription('Doc', 'd1', conn);
-  try {
-    await fanout.emit(fanoutEntity(kind), 'd1', { id: 'd1' }, {
-      type: 'Doc.body.operated',
-      seq: 7,
-      data: { operation: ['secret'], family: { text: 'secret body' } },
-    });
-    await nextTurn();
-    return messages;
-  } finally {
-    fanout.close();
-  }
+    row: { id: 'd1' },
+    scope: 'Doc:d1',
+  });
 }
 
-test('a custom FieldKindContribution drives the live-fanout snapshot control reason', async () => {
+test('a custom FieldKindContribution operated event resyncs generically through the envelope builder', async () => {
   registerOnce(w7Contribution);
   assert.equal(fieldKindContribution(W7_KIND), w7Contribution);
 
-  const messages = await emitOperated(W7_KIND);
+  const messages = builderOperated(W7_KIND);
   assert.deepEqual(messages, [{
     type: 'resync', entity: 'Doc', id: 'd1', seq: 7,
-    reason: W7_REASON,
-  }]);
+    reason: 'recipient-snapshot-required',
+  }], 'contributed live reason retired with fanout.emit; builder generic reason applies');
   assert.equal(JSON.stringify(messages).includes('secret'), false, 'no canonical facts cross the wire');
 });
 
 test('a contributed kind without a declared reason falls back to the generic reason', async () => {
   registerOnce(w7PlainContribution);
 
-  const messages = await emitOperated(W7_PLAIN_KIND);
+  const messages = builderOperated(W7_PLAIN_KIND);
   assert.deepEqual(messages, [{
     type: 'resync', entity: 'Doc', id: 'd1', seq: 7,
     reason: 'recipient-snapshot-required',
@@ -281,17 +269,16 @@ test('a contributed kind without a declared reason falls back to the generic rea
 });
 
 test('the annotatedText kind still contributes its own reason (no regression)', async () => {
-  const messages = await emitOperated('annotatedText');
+  const messages = builderOperated('annotatedText');
   assert.equal(messages.length, 1);
   assert.equal(messages[0].reason, 'annotated-text-snapshot-required');
 });
 
-test('live fan-out resolves the reason through the SPI, with no hardcoded kind string', () => {
+test('the retired fan-out emit loop does not return (deletion pin)', () => {
   for (const path of ['src/live-fanout.ts', 'build/live-fanout.mjs']) {
     const source = sourceOf(path);
-    assert.doesNotMatch(source, /['"]annotated-text-snapshot-required['"]/, path);
-    assert.match(source, /\bfieldKindSnapshotControlReason\b/, `${path} never queries the SPI`);
-    assert.match(source, /['"]recipient-snapshot-required['"]/, `${path} lost its generic fallback`);
+    assert.doesNotMatch(source, /async function emit\b/, `${path} grew an emit loop again`);
+    assert.doesNotMatch(source, /fieldKindSnapshotControlReason/, `${path} queries the snapshot SPI again`);
   }
 });
 

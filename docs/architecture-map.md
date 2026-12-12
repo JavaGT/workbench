@@ -69,9 +69,10 @@ Post-commit → re-auth → wire → client Replay decision → fold.
 | `query-row-filter.mjs` | The JavaScript projection of a compiled contract's filter: same normalized tree, same three-valued rules, for rows a caller already holds (ADR-0009 §6) |
 | `live-delivery.mjs` | Framework WebSocket seam `createWebSocketLiveDelivery` → `{ count, close, createConsumer, wake }` (stateful delta/reducer envelopes) |
 | `live-delivery-public.mjs` | Transport-neutral committed seam `createOwnedLiveDelivery` (public `createLiveDelivery` via `./server`) — stateless recipient envelopes |
-| `live-connection.mjs` / `live-admission.mjs` / `live-fanout.mjs` | Private impl of the seam (conn / subscribe auth / fan-out) |
+| `live-connection.mjs` / `live-admission.mjs` / `live-fanout.mjs` | Private impl of the seam (conn / subscribe auth / subscription registry — delivery itself is the core's) |
 | `websocket.mjs` | Framing |
 | `field-delta.mjs` / `field-pace.mjs` | Delta + pace |
+| `live-delivery-ephemeral.mjs` | Named ephemeral-cells delivery variant (`ephemeral-cells` spec, per-subscription pace gate, seq-span accounting) on the shared core |
 | `replay-decision.mjs` | Pure dup/next/gap (also embedded in client) |
 | `projected-async.mjs` / `durable-effects.mjs` / `email-seam.mjs` | Other post-commit consumers |
 | `blob-lifecycle.mjs` (finalize consumer) | Post-commit blob rename |

@@ -10,6 +10,8 @@ import { createAuthorizationAdapter } from '../build/authorization-adapter.mjs';
 import { executeFrameworkDDL } from '../build/ddl.mjs';
 import { scope } from '../build/scope.mjs';
 import { grant, read, write, subscribe } from '../build/grant.mjs';
+import { createLiveEnvelopeBuilder } from '../build/live-delivery-envelope.mjs';
+import { entity as defineEntity, text as defineText } from '../build/index.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -1218,6 +1220,319 @@ test('(P2) core activation terminal failure emits exactly one terminal frame', a
     assert.equal(terminal.failure?.category, 'denied');
     assert.equal(terminal.failure?.message, 'Subscription revoked.');
     assert.equal(await ws.nextMessage(250), null, 'exactly one terminal frame — no duplicate error');
+  } finally {
+    live.close();
+    httpServer.close();
+    await sleep(50);
+  }
+});
+
+// --- Issue #68: envelope-grammar pins migrated from the retired fanout.emit
+// seam (live-fanout.test, live-fanout-scope-anchored, w7 parity) plus the
+// adapter-at-flush pin migrated from w5-live-carets-cleanup. The builder is
+// the shared grammar every delivery path presents; these pins cover the
+// emit-local semantics that have core equivalents. Emit-only behaviour with
+// NO core equivalent (burst snapshot-control coalescing, contributed-kind
+// live snapshot reasons, scope-anchored foreign payload delivery when every
+// field is readable) is deleted with the loop and disclosed in the PR —
+// the pins below lock the core replacement behaviour instead.
+
+function builderEntity(name, fields) {
+  return {
+    name,
+    hydrate: (row) => ({ ...row }),
+    scopeFilter: () => ({ sql: '1=1', params: {} }),
+    fields,
+    grant: [scope(() => true).can(() => grant(read, write, subscribe))],
+  };
+}
+
+test('envelope builder rebuilds lifecycle data from the row, stripping committed __workbench metadata', () => {
+  const builder = createLiveEnvelopeBuilder();
+  const out = builder.buildEnvelope({
+    entity: builderEntity('Doc', { title: { kind: 'value' } }),
+    event: {
+      seq: 1, scope: 'Doc:d1', eventType: 'Doc.created', committedAt: '2026-12-12T00:00:00.000Z',
+      data: { id: 'd1', __workbench: { annotatedText: { body: { initialBlockId: 'secret' } } } },
+    },
+    principal: { type: 'user', id: 'u1' },
+    row: { id: 'd1', title: 'hello' },
+    scope: 'Doc:d1',
+  });
+  assert.equal(out[0].event.data.__workbench, undefined);
+  assert.deepEqual(out[0].event.data, { id: 'd1', title: 'hello' });
+  assert.equal(JSON.stringify(out).includes('secret'), false);
+});
+
+test('envelope builder resyncs annotated-text operations per event without serializing their facts', () => {
+  const builder = createLiveEnvelopeBuilder();
+  const entity = builderEntity('Doc', { body: { kind: 'annotatedText' } });
+  const operated = (seq) => builder.buildEnvelope({
+    entity,
+    event: {
+      seq, scope: 'Doc:d1', eventType: 'Doc.body.operated', committedAt: '2026-12-12T00:00:00.000Z',
+      data: { operation: ['secret operation'], family: { text: 'secret body' } },
+    },
+    principal: { type: 'user', id: 'u1' },
+    row: { id: 'd1' },
+    scope: 'Doc:d1',
+  });
+  assert.deepEqual(operated(7), [{
+    type: 'resync', entity: 'Doc', id: 'd1', seq: 7, reason: 'annotated-text-snapshot-required',
+  }]);
+  // Per-event resync now (the emit loop coalesced a burst of snapshot
+  // controls to one high-water frame; that optimization died with it).
+  assert.deepEqual(operated(8), [{
+    type: 'resync', entity: 'Doc', id: 'd1', seq: 8, reason: 'annotated-text-snapshot-required',
+  }]);
+  assert.equal(JSON.stringify(operated(9)).includes('secret'), false);
+});
+
+test('envelope builder fails closed on an invalid committed sequence', () => {
+  const builder = createLiveEnvelopeBuilder();
+  assert.throws(() => builder.buildEnvelope({
+    entity: builderEntity('Doc', { title: { kind: 'value' } }),
+    event: { seq: Number.MAX_SAFE_INTEGER + 1, scope: 'Doc:d1', eventType: 'Doc.created', committedAt: '2026-12-12T00:00:00.000Z' },
+    principal: { type: 'user', id: 'u1' },
+    row: { id: 'd1', title: 'hello' },
+    scope: 'Doc:d1',
+  }), /invalid committed event sequence/);
+});
+
+test('envelope builder keeps annotated-text snapshot control over ephemeral cells on annotated entities', () => {
+  const builder = createLiveEnvelopeBuilder();
+  const out = builder.buildEnvelope({
+    entity: builderEntity('Doc', {
+      body: { kind: 'annotatedText' },
+      cursor: { kind: 'ephemeral', cells: { x: true } },
+    }),
+    event: {
+      seq: 8, scope: 'Doc:d1', eventType: 'Doc.cursor.set', committedAt: '2026-12-12T00:00:00.000Z',
+      data: { owner: 'd1', client: 'secret-client', cells: { x: 42 } },
+    },
+    principal: { type: 'user', id: 'u1' },
+    row: { id: 'd1' },
+    scope: 'Doc:d1',
+    readableFields: new Set(['body', 'cursor']),
+    ephemeralDelivery: { variant: 'ephemeral-cells', fields: { cursor: true }, pace: { window: 0, by: null } },
+  });
+  assert.deepEqual(out, [{
+    type: 'resync', entity: 'Doc', id: 'd1', seq: 8, reason: 'annotated-text-snapshot-required',
+  }]);
+  assert.equal(JSON.stringify(out).includes('secret-client'), false);
+});
+
+test('envelope builder resyncs a foreign-entity event on an anchor scope without its payload', () => {
+  const builder = createLiveEnvelopeBuilder();
+  const out = builder.buildEnvelope({
+    entity: builderEntity('Project', { status: { kind: 'value' } }),
+    event: {
+      seq: 1, scope: 'Project:p1', eventType: '_Job.updated', committedAt: '2026-12-12T00:00:00.000Z',
+      data: { id: 'job1', status: 'completed' },
+    },
+    principal: { type: 'user', id: 'u1' },
+    row: { id: 'p1', status: 'completed' },
+    scope: 'Project:p1',
+    readableFields: new Set(['status']),
+  });
+  assert.deepEqual(out, [{
+    type: 'resync', entity: 'Project', id: 'p1', seq: 1, reason: 'recipient-snapshot-required',
+  }]);
+  assert.equal(JSON.stringify(out).includes('completed'), false, 'foreign payload never crosses, even when its fields look readable');
+});
+
+test('envelope builder resyncs native events instead of delivering their payload to any recipient', () => {
+  const builder = createLiveEnvelopeBuilder();
+  const out = builder.buildEnvelope({
+    entity: builderEntity('Note', { title: { kind: 'value' }, secretBody: { kind: 'crdt', type: 'text' } }),
+    event: {
+      seq: 4, scope: 'Note:n1', eventType: 'Note.secretBody.applied', committedAt: '2026-12-12T00:00:00.000Z',
+      data: { id: 'n1', operation: ['workbench.text', 1, ['actor:1'], 1, [], ['insert', ['root'], 'private text']] },
+    },
+    principal: { type: 'user', id: 'u1' },
+    row: { id: 'n1', title: 'hello' },
+    scope: 'Note:n1',
+    readableFields: new Set(['title', 'secretBody']),
+  });
+  assert.deepEqual(out, [{
+    type: 'resync', entity: 'Note', id: 'n1', seq: 4, reason: 'recipient-snapshot-required',
+  }]);
+  assert.equal(JSON.stringify(out).includes('private text'), false);
+});
+
+test('stateful envelope builder confines deltas and reducer seeds to the readable set', () => {
+  const Note = defineEntity('Note', {
+    title: defineText(),
+    body: defineText.crdt(),
+    secret: defineText(),
+    secretBody: defineText.crdt(),
+  });
+  const ownerReadable = new Set(['title', 'body', 'secret', 'secretBody']);
+  const viewerReadable = new Set(['title', 'body']);
+  const created = (builder, row, readableFields) => builder.buildEnvelope({
+    entity: Note,
+    event: { seq: 1, scope: 'Note:n1', eventType: 'Note.created', committedAt: '2026-12-12T00:00:00.000Z', data: { id: 'n1' } },
+    principal: { type: 'user', id: 'viewer' },
+    row,
+    scope: 'Note:n1',
+    readableFields,
+  })[0];
+  const updated = (builder, row, readableFields) => builder.buildEnvelope({
+    entity: Note,
+    event: { seq: 2, scope: 'Note:n1', eventType: 'Note.updated', committedAt: '2026-12-12T00:00:00.000Z', data: { id: 'n1' } },
+    principal: { type: 'user', id: 'viewer' },
+    row,
+    scope: 'Note:n1',
+    readableFields,
+  })[0];
+
+  const ownerBuilder = createLiveEnvelopeBuilder();
+  const ownerCreated = created(ownerBuilder, { id: 'n1', title: 'v1', secret: 's1' }, ownerReadable);
+  assert.deepEqual(ownerCreated.reducers.map((seed) => seed.field).sort(), ['body', 'secretBody']);
+  const ownerDelta = updated(ownerBuilder, { id: 'n1', title: 'v2', secret: 's2' }, ownerReadable);
+  assert.deepEqual(ownerDelta.delta, { title: { set: 'v2' }, secret: { set: 's2' } });
+
+  const viewerBuilder = createLiveEnvelopeBuilder();
+  const viewerCreated = created(viewerBuilder, { id: 'n1', title: 'v1' }, viewerReadable);
+  assert.deepEqual(viewerCreated.reducers.map((seed) => seed.field).sort(), ['body']);
+  const viewerDelta = updated(viewerBuilder, { id: 'n1', title: 'v2' }, viewerReadable);
+  assert.deepEqual(viewerDelta.delta, { title: { set: 'v2' } });
+  assert.equal(JSON.stringify(viewerDelta).includes('s2'), false, 'unreadable delta never reaches the viewer');
+});
+
+function makeCanvasEphemeralEntity() {
+  return {
+    name: 'Canvas',
+    hydrate: (row) => ({ ...row }),
+    scopeFilter: () => ({ sql: '1=1', params: {} }),
+    fields: {
+      title: { kind: 'value' },
+      activeStroke: { kind: 'ephemeral', cells: { points: true, color: true } },
+    },
+    grant: [scope(() => true).can(() => grant(read, write, subscribe))],
+  };
+}
+
+test('ephemeral pace flush re-checks subscribe through the injected authorization adapter', async () => {
+  const db = new DatabaseSync(':memory:');
+  executeFrameworkDDL(db);
+  db.exec(`CREATE TABLE Canvas (id TEXT PRIMARY KEY, title TEXT)`);
+  db.prepare(`INSERT INTO Canvas (id, title) VALUES ('c1', 'Drawing')`).run();
+  appendEvent(db, 'Canvas:c1', 1, 'Canvas.created', { id: 'c1', title: 'Drawing' });
+
+  let allowed = true;
+  const calls = [];
+  const adapter = {
+    admit: async (input) => {
+      calls.push(input);
+      return {
+        admitted: allowed,
+        operation: input.operation ?? null,
+        resourceCategory: input.category,
+        resourceId: input.resourceId ?? null,
+        reasonCode: allowed ? null : 'no-capability',
+        capabilities: [],
+        trace: null,
+      };
+    },
+    registerResource() {},
+  };
+
+  const httpServer = http.createServer();
+  const live = createWebSocketLiveDelivery(httpServer, {
+    mayVerb: async () => true,
+    authorization: adapter,
+    principalOf: () => ({ type: 'user', id: 'u1' }),
+    db,
+    resolveEntity: (name) => name === 'Canvas' ? makeCanvasEphemeralEntity() : null,
+    log: null,
+  });
+  httpServer.listen(0);
+  const port = httpServer.address().port;
+
+  try {
+    const ws = await openRawWS(port);
+    ws.send(JSON.stringify({
+      type: 'subscribe', entity: 'Canvas', id: 'c1',
+      fields: { activeStroke: true }, pace: { coalesce: { window: 500, by: 'latest-wins' } },
+    }));
+    const ack = await ws.nextMessage();
+    assert.equal(ack?.type, 'subscribed', `expected subscribed but got ${JSON.stringify(ack)}`);
+
+    appendEvent(db, 'Canvas:c1', 2, 'Canvas.activeStroke.set', {
+      owner: 'c1', client: 'u1', cells: { points: [{ x: 1, y: 1 }], color: 'adapter-red' },
+    });
+    const consumer = live.createConsumer();
+    await consumer([{ scope: 'Canvas:c1' }]);
+    // Let the catch-up project + buffer the envelope (500ms pace window),
+    // THEN deny — deterministically inside the window, never racing it.
+    await sleep(150);
+    allowed = false;
+    const subscribeCallsAtFlip = calls.filter((c) => c.verb === 'subscribe').length;
+    await sleep(700);
+    const frames = [];
+    let msg;
+    while ((msg = await ws.nextMessage(50))) frames.push(msg);
+    assert.equal(JSON.stringify(frames).includes('adapter-red'), false, 'adapter denial at flush delivers nothing');
+    assert.equal(frames.some((f) => f.type === 'event'), false, 'no ephemeral event frame after flush denial');
+    assert.ok(
+      calls.filter((c) => c.verb === 'subscribe').length > subscribeCallsAtFlip,
+      'the flush re-check went through the adapter, not bare mayVerb',
+    );
+    ws.close();
+  } finally {
+    live.close();
+    httpServer.close();
+    await sleep(50);
+  }
+});
+
+test('scope-anchored foreign event resyncs on the anchor scope; wrong-scope events are never read', async () => {
+  const db = new DatabaseSync(':memory:');
+  executeFrameworkDDL(db);
+  db.exec(`CREATE TABLE Project (id TEXT PRIMARY KEY, title TEXT)`);
+  db.prepare(`INSERT INTO Project (id, title) VALUES ('p1', 'one')`).run();
+  appendEvent(db, 'Project:p1', 1, 'Project.created', { id: 'p1', title: 'one' });
+
+  const httpServer = http.createServer();
+  const live = createWebSocketLiveDelivery(httpServer, {
+    mayVerb: async () => true,
+    principalOf: () => ({ type: 'user', id: 'u1' }),
+    db,
+    resolveEntity: (name) => name === 'Project' ? builderEntity('Project', { title: { kind: 'value' } }) : null,
+    log: null,
+  });
+  httpServer.listen(0);
+  const port = httpServer.address().port;
+
+  try {
+    const ws = await openRawWS(port);
+    ws.send(JSON.stringify({ type: 'subscribe', entity: 'Project', id: 'p1' }));
+    const ack = await ws.nextMessage();
+    assert.equal(ack?.type, 'subscribed', `expected subscribed but got ${JSON.stringify(ack)}`);
+
+    // An event on a DIFFERENT scope is never read for this subscription.
+    appendEvent(db, 'Project:WRONG', 1, 'Project.updated', { id: 'p1', title: 'wrong' });
+    const consumer = live.createConsumer();
+    await consumer([{ scope: 'Project:WRONG' }]);
+    await sleep(150);
+    assert.equal(await ws.nextMessage(50), null, 'wrong-scope event delivers nothing');
+
+    // A foreign-entity event riding the anchor scope resyncs opaquely.
+    appendEvent(db, 'Project:p1', 2, '_Job.updated', { id: 'job1', status: 'completed' });
+    await consumer([{ scope: 'Project:p1' }]);
+    const resync = await ws.nextResync();
+    assert.ok(resync, 'foreign event answered with a resync frame');
+    assert.equal(JSON.stringify(resync).includes('completed'), false, 'foreign payload never crosses');
+
+    // A same-entity event right behind it still delivers normally.
+    db.prepare(`UPDATE Project SET title = 'two' WHERE id = 'p1'`).run();
+    appendEvent(db, 'Project:p1', 3, 'Project.updated', { id: 'p1', title: 'two' });
+    await consumer([{ scope: 'Project:p1' }]);
+    const event = await ws.nextEvent();
+    assert.ok(event, 'same-entity event delivered after the foreign resync');
+    assert.equal(event.event.type, 'Project.updated');
+    ws.close();
   } finally {
     live.close();
     httpServer.close();

@@ -4,7 +4,7 @@ import {
   applyTextOp, assertAnchor, assertFrontier, assertOpId, assertStructuralPoint,
   assertTextOp, assertUtf16Offset, assertUtf16Range, assertWellFormedText,
   canonicalTextOp, compareInsertOrder, compareOpId, frontierDominates, frontierDominatesValidated, scalarCount,
-  compactTextCheckpoint, createTextState, materializeText, restoreTextCheckpoint, TextRebootstrapRequiredError, textCheckpoint,
+  compactTextCheckpoint, createTextState, materializeText, restoreTextCheckpoint, sameFrontier, TextRebootstrapRequiredError, textCheckpoint,
 } from '../build/annotated-text.mjs';
 
 const A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -26,6 +26,27 @@ test('frontiers are sorted, unique contiguous-counter summaries', () => {
   assert.throws(() => assertFrontier([[A, 0]]), /positive/);
   assert.equal(frontierDominates([[A, 2], [B, 1]], [[A, 1]]), true);
   assert.equal(frontierDominates([[A, 1]], [[A, 1], [B, 1]]), false);
+});
+
+test('sameFrontier matches JSON equality on well-formed frontiers and rejects malformed shapes (P-F4)', () => {
+  const cases = [
+    [[], []],
+    [[[A, 1]], [[A, 1]]],
+    [[[A, 1], [B, 4]], [[A, 1], [B, 4]]],
+    [[[A, 1]], [[A, 2]]],
+    [[[A, 1]], [[B, 1]]],
+    [[[A, 1], [B, 4]], [[B, 4], [A, 1]]],
+    [[[A, 1]], [[A, 1], [B, 1]]],
+    [[], [[A, 1]]],
+  ];
+  for (const [left, right] of cases) {
+    assert.equal(sameFrontier(left, right), JSON.stringify(left) === JSON.stringify(right), JSON.stringify([left, right]));
+    assert.equal(sameFrontier(left, left), true, 'identity fast path');
+  }
+  for (const malformed of [null, undefined, 'x', 3, {}, [[A]], [[A, 1, 2]], [['a']]]) {
+    assert.equal(sameFrontier(malformed, [[A, 1]]), false, String(malformed));
+    assert.equal(sameFrontier([[A, 1]], malformed), false, String(malformed));
+  }
 });
 
 test('indexed frontier dominance stays identical to the retired linear scan', () => {

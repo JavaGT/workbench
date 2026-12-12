@@ -6,7 +6,7 @@
 
 import { serializeField, resolveStrategy } from './field-strategy.mjs';
 import * as eventHandle from './event-handle.mjs';
-import { assertWellFormedText, canonicalTextOp } from './annotated-text.mjs';
+import { assertWellFormedText, canonicalTextOp, sameFrontier } from './annotated-text.mjs';
 import {
   applyTextOperation as applyContinuousTextOperation,
   compactTextFamilyCheckpoint,
@@ -470,13 +470,16 @@ function projectBlocklessTextApply({ name, handle, db, descriptor, data }       
   if (!currentRow) throw new Error(`${name}.${handle.field}.operated v14 document does not exist`);
   const current = restoreTextFamilySerialized(currentRow.family_checkpoint          );
   if (currentRow.structure_version !== data.before.structuralRevision ||
-      JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
+      !sameFrontier(current.checkpoint.frontier, data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
   let canonical;
   try { canonical = canonicalTextOp(operation.operation); } catch { throw new Error(`${name}.${handle.field}.operated v14 text operation is invalid`); }
-  if (JSON.stringify(canonical) !== JSON.stringify(operation.operation) || JSON.stringify(canonical[4]) !== JSON.stringify(data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 text operation is not canonical or has the wrong frontier`);
+  // Canonical-form check stays a byte comparison: the event must carry the
+  // operation in canonical form, not merely an equivalent one (P-F4 replaces
+  // only the frontier deep-equality, which is the per-event hot check).
+  if (JSON.stringify(canonical) !== JSON.stringify(operation.operation) || !sameFrontier(canonical[4], data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 text operation is not canonical or has the wrong frontier`);
   let next;
   try { next = applyContinuousTextOperation(current, canonical); } catch { throw new Error(`${name}.${handle.field}.operated v14 text operation is not applicable to prior state`); }
-  if (JSON.stringify(data.after.frontier) !== JSON.stringify(next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v${data.version} family does not match the operation`);
+  if (!sameFrontier(data.after.frontier, next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v${data.version} family does not match the operation`);
   db.prepare(`UPDATE ${prefix}_state SET structure_version = ?, family_checkpoint = ? WHERE document_id = ?`).run(data.after.structuralRevision, serializeCompactTextFamilyCheckpoint(next), data.id);
   applyEmptiedAnnotationDispositions({ name, handle, db, prefix, data });
   applyAnnotationUpdateFacts({ name, handle, db, prefix, descriptor, data });
@@ -511,15 +514,15 @@ function projectBlocklessTextReplace({ name, handle, db, descriptor, data }     
   if (!currentRow) throw new Error(`${name}.${handle.field}.operated v14 document does not exist`);
   const current = restoreTextFamilySerialized(currentRow.family_checkpoint          );
   if (currentRow.structure_version !== data.before.structuralRevision ||
-      JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
+      !sameFrontier(current.checkpoint.frontier, data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
   let next = current;
   for (const raw of operation.operations) {
     let canonical;
     try { canonical = canonicalTextOp(raw); } catch { throw new Error(`${name}.${handle.field}.operated v14 replace operation is invalid`); }
-    if (JSON.stringify(canonical[4]) !== JSON.stringify(next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v14 replace operation has the wrong frontier`);
+    if (!sameFrontier(canonical[4], next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v14 replace operation has the wrong frontier`);
     try { next = applyContinuousTextOperation(next, canonical); } catch { throw new Error(`${name}.${handle.field}.operated v14 replace operation is not applicable to prior state`); }
   }
-  if (JSON.stringify(data.after.frontier) !== JSON.stringify(next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v${data.version} family does not match the replace`);
+  if (!sameFrontier(data.after.frontier, next.checkpoint.frontier)) throw new Error(`${name}.${handle.field}.operated v${data.version} family does not match the replace`);
   db.prepare(`UPDATE ${prefix}_state SET structure_version = ?, family_checkpoint = ? WHERE document_id = ?`).run(data.after.structuralRevision, serializeCompactTextFamilyCheckpoint(next), data.id);
   applyEmptiedAnnotationDispositions({ name, handle, db, prefix, data });
   applyAnnotationUpdateFacts({ name, handle, db, prefix, descriptor, data });
@@ -663,8 +666,8 @@ function projectBlocklessAnnotationApplyRange({ name, handle, db, descriptor, da
   if (!currentRow) throw new Error(`${name}.${handle.field}.operated v14 document does not exist`);
   const current = restoreTextFamilySerialized(currentRow.family_checkpoint          );
   if (currentRow.structure_version !== data.before.structuralRevision ||
-      JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
-  if (JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.after.frontier) ||
+      !sameFrontier(current.checkpoint.frontier, data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
+  if (!sameFrontier(current.checkpoint.frontier, data.after.frontier) ||
       data.after.structuralRevision !== data.before.structuralRevision) throw new Error(`${name}.${handle.field}.operated v14 annotation apply must not change the text family`);
   const row = rawRow(db, name, data.id);
   if (!row) throw new Error(`${name}.${handle.field}.operated v14 document row is missing`);
@@ -815,8 +818,8 @@ function projectBlocklessAnnotationUpdate({ name, handle, db, descriptor, data }
   if (!currentRow) throw new Error(`${name}.${handle.field}.operated v14 document does not exist`);
   const current = restoreTextFamilySerialized(currentRow.family_checkpoint          );
   if (currentRow.structure_version !== data.before.structuralRevision ||
-      JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
-  if (JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.after.frontier) ||
+      !sameFrontier(current.checkpoint.frontier, data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
+  if (!sameFrontier(current.checkpoint.frontier, data.after.frontier) ||
       data.after.structuralRevision !== data.before.structuralRevision) throw new Error(`${name}.${handle.field}.operated v14 annotation update must not change the text family`);
   const row = rawRow(db, name, data.id);
   if (!row) throw new Error(`${name}.${handle.field}.operated v14 document row is missing`);
@@ -949,8 +952,8 @@ function projectBlocklessAnnotationRemove({ name, handle, db, data }            
   if (!currentRow) throw new Error(`${name}.${handle.field}.operated v14 document does not exist`);
   const current = restoreTextFamilySerialized(currentRow.family_checkpoint          );
   if (currentRow.structure_version !== data.before.structuralRevision ||
-      JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
-  if (JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(data.after.frontier) ||
+      !sameFrontier(current.checkpoint.frontier, data.before.frontier)) throw new Error(`${name}.${handle.field}.operated v14 event conflicts with projection state`);
+  if (!sameFrontier(current.checkpoint.frontier, data.after.frontier) ||
       data.after.structuralRevision !== data.before.structuralRevision) throw new Error(`${name}.${handle.field}.operated v14 annotation remove must not change the text family`);
   const annotation = db.prepare(`SELECT id FROM ${prefix}_annotation WHERE id = ? AND document_id = ?`).get(operation.annotationId, data.id);
   if (!annotation) throw new Error(`${name}.${handle.field}.operated v14 annotation to remove does not exist`);
@@ -1012,7 +1015,7 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }
   if (!currentRow) throw new Error(`${name}.${handle.field}.operated v16 document does not exist`);
   const current = restoreTextFamilySerialized(currentRow.family_checkpoint          );
   if (currentRow.structure_version !== canonical.before.structuralRevision
-    || JSON.stringify(current.checkpoint.frontier) !== JSON.stringify(canonical.before.frontier)) {
+    || !sameFrontier(current.checkpoint.frontier, canonical.before.frontier)) {
     throw new Error(`${name}.${handle.field}.operated v16 event conflicts with projection state`);
   }
   const declarations = regionDeclarations(descriptor);
@@ -1044,7 +1047,7 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }
   } catch {
     throw new Error(`${name}.${handle.field}.operated v16 text operation is not applicable to prior state`);
   }
-  if (JSON.stringify(afterFamily.checkpoint.frontier) !== JSON.stringify(canonical.after.frontier)) {
+  if (!sameFrontier(afterFamily.checkpoint.frontier, canonical.after.frontier)) {
     throw new Error(`${name}.${handle.field}.operated v16 family does not match the operation`);
   }
   let postimage;

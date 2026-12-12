@@ -251,6 +251,26 @@ export function compareCodepoints(left        , right        )         {
   return (left.length - leftIndex) - (right.length - rightIndex);
 }
 
+/**
+ * Frontier equality without serializing either side (P-F4). Frontiers are
+ * canonical sorted [actor, counter] pairs, so elementwise OpId equality is
+ * exactly the old JSON.stringify comparison for every well-formed frontier;
+ * the identity fast path covers the repeated before/after checks a single
+ * operated handler makes against the same checkpoint frontier. Non-array
+ * inputs (unvalidated wire values at fold boundaries) compare unequal
+ * instead of throwing, matching the stringify behavior they replace.
+ */
+export function sameFrontier(left         , right         )          {
+  if (left === right) return true;
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]        ;
+    const b = right[index]        ;
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== 2 || b.length !== 2 || a[0] !== b[0] || a[1] !== b[1]) return false;
+  }
+  return true;
+}
+
 export function assertFrontier(value         )           {
   if (!Array.isArray(value)) fail('frontier must be an array');
   for (const key of Object.keys(value)) {

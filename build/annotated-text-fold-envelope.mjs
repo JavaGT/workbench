@@ -27,7 +27,7 @@ import {
   materializeText,
 
 } from './annotated-text-continuous.mjs';
-import { frontierDominates } from './annotated-text.mjs';
+import { frontierDominates, sameFrontier } from './annotated-text.mjs';
 import {
   ensureStream,
   ensureLease,
@@ -178,7 +178,7 @@ function opsWellFormed(operations       , beforeFrontier         )          {
   }
   // The fold applies against the client's PRE-commit copy, so the first
   // operation must name exactly the pre-commit frontier as its basis.
-  return JSON.stringify(operations[0][4]) === JSON.stringify(beforeFrontier);
+  return sameFrontier(operations[0][4], beforeFrontier);
 }
 
 /**
@@ -339,8 +339,8 @@ export async function tryBuildAnnotatedTextFoldEnvelopes(ctx         , { db, doc
   // proven fully visible, its projected text equals `materializeText(committed)`.
   let committedText        ;
   try {
-    if (JSON.stringify(committed.checkpoint.frontier) !== JSON.stringify(data.after.frontier)
-      || JSON.stringify(committed.checkpoint.frontier) === JSON.stringify(data.before.frontier)
+    if (!sameFrontier(committed.checkpoint.frontier, data.after.frontier)
+      || sameFrontier(committed.checkpoint.frontier, data.before.frontier)
       || !frontierDominates(committed.checkpoint.frontier, data.before.frontier)
       || !opsWellFormed(foldable.operations, data.before.frontier)) {
       return recovery(ctx, entityName, id, 'annotated-text-snapshot-required');

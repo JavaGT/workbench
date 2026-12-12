@@ -20,6 +20,26 @@ export interface RecipientRedactionMarker {
  * aggregate data (or undefined to withhold). Fully-visible recipients are
  * unchanged and never invoke the hook.
  */
+function isStrictJsonValue(value: unknown, seen: Set<object> = new Set()): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'object') return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return value.every((item) => isStrictJsonValue(item, seen));
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return false;
+    return Reflect.ownKeys(value).every((key) => {
+      if (typeof key !== 'string') return false;
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      return descriptor !== undefined && 'value' in descriptor && descriptor.enumerable === true && isStrictJsonValue(descriptor.value, seen);
+    });
+  } finally {
+    seen.delete(value);
+  }
+}
+
 export function projectMeasurementsForRecipient({ measurements, measurementConfigs, resolveExtension, text, redactions, fail }: {
   measurements: readonly RecipientMeasurementShape[];
   measurementConfigs: Readonly<Record<string, AnnotatedTextMeasurementDescriptor>>;
@@ -45,7 +65,7 @@ export function projectMeasurementsForRecipient({ measurements, measurementConfi
       }));
     } catch { fail(`measurement '${measurement.id}' recipient projection failed`); }
     if (result === undefined) continue;
-    try { JSON.stringify(result); } catch { fail(`measurement '${measurement.id}' recipient projection is not JSON data`); }
+    if (!isStrictJsonValue(result)) fail(`measurement '${measurement.id}' recipient projection is not strict JSON data`);
     projected.push({ ...measurement, payload: result });
   }
   return projected;

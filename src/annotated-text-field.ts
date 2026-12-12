@@ -16,6 +16,9 @@ import { isDeleteFact, parseDeleteFact } from './annotated-text-delete-history.t
 import { attachAnnotatedTextCreateMetadata, extractAnnotatedTextCreateImports, registerAnnotatedTextCrudHandlers } from './annotated-text-crud.ts';
 import { annotatedTextProjectionEventTypes, applyAnnotatedTextNativeEvent, assertAnnotatedTextNotRetired, cleanupAnnotatedTextProtectedTargets, initializeAnnotatedText } from './annotated-text-projection.ts';
 import { applyTextOp, canonicalTextOp, createTextState, restoreTextCheckpoint, textCheckpoint } from './annotated-text.ts';
+import { compileComposedAnnotatedTextAction, createAnnotatedTextKernelSeam } from './annotated-text-kernel.ts';
+import { createAnnotatedTextMutationAdmission } from './annotated-text-admission.ts';
+import { parseStoredV16OperatedEvent, readV16Brand, serializeV16OperatedEvent, v16AdmissionNonce, v16CapabilityBytesDigest } from './annotated-text-operated-event.ts';
 const CAPABILITY_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const SCALAR_TYPES = new Set(['text', 'boolean', 'date', 'number', 'json', 'vector', 'ref']);
 const RESERVED_ANNOTATION_COLUMNS = new Set(['annotation_id', 'id', 'document_id', 'project_id', 'owner_id', 'family']);
@@ -900,6 +903,32 @@ const annotatedTextContribution = {
 
   parseDeleteFact(value) {
     return parseDeleteFact(value);
+  },
+
+  validateActionDeclarations(entities) {
+    validateAnnotatedTextEntityActions(entities as never);
+  },
+
+  compileComposedAction(declaration, entities, db) {
+    return compileComposedAnnotatedTextAction(declaration, entities, db);
+  },
+
+  createMutationAdmission(context) {
+    return createAnnotatedTextMutationAdmission(context as never);
+  },
+
+  createKernelSeam(entities) {
+    return createAnnotatedTextKernelSeam(entities);
+  },
+
+  logEventCodec: {
+    isVersionedProbe: (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
+      && (value as { version?: unknown }).version === 16,
+    parseStored: (text, context) => parseStoredV16OperatedEvent(text, context),
+    serialize: (envelope) => serializeV16OperatedEvent(envelope as never),
+    bytesDigest: (canonical) => v16CapabilityBytesDigest(canonical),
+    admissionNonce: (identity, canonical) => v16AdmissionNonce(identity as never, canonical),
+    readBrand: (data) => readV16Brand(data as never),
   },
 
   registerCrudHandlers(context) {

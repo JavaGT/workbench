@@ -286,6 +286,23 @@ export interface FieldKindContribution {
     apply(state: unknown, operation: unknown): unknown;
     checkpoint(state: unknown): unknown;
   };
+  /** Validate declared actions for entities carrying this kind (app assembly). */
+  validateActionDeclarations?(entities: Iterable<unknown>): void;
+  /** Compile a registered composed action for this kind, or null when not applicable. */
+  compileComposedAction?(declaration: any, entities: Map<string, any>, db: unknown): any;
+  /** Create the mutation-admission seam for this kind, or null when not applicable. */
+  createMutationAdmission?(context: { entities: Map<string, any>; registration: unknown }): any;
+  /** Create the kernel seam (history actions, policies, authorize/admit hooks) for this kind. */
+  createKernelSeam?(entities: Map<string, any>): any;
+  /** Strict stored-event codec for versioned log payloads owned by this kind. */
+  logEventCodec?: {
+    isVersionedProbe(value: unknown): boolean;
+    parseStored(text: string, context: { entity: string; field: string }): unknown;
+    serialize(envelope: unknown): string;
+    bytesDigest(canonical: string): string;
+    admissionNonce(identity: unknown, canonical: string): string;
+    readBrand(data: unknown): { eventDataText: string; nonce: string } | null;
+  };
   /** Canonical-check a delete-contribution fact owned by this kind. */
   isDeleteFact?(value: unknown): boolean;
   /** Parse a delete-contribution fact owned by this kind; throws on invalid input. */
@@ -358,6 +375,14 @@ export function parseContributedDeleteFact<T = any>(value: unknown): T {
     if (c.parseDeleteFact) return c.parseDeleteFact(value) as T;
   }
   throw new TypeError('no field-kind contribution can parse delete facts (plugin not engaged)');
+}
+
+/** The log-event codec from the first engaged contribution that provides one, if any. */
+export function logEventCodecViaContribution(): NonNullable<FieldKindContribution['logEventCodec']> | undefined {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.logEventCodec) return c.logEventCodec;
+  }
+  return undefined;
 }
 
 /** Canonicalize a text operation via the first engaged contribution that can. */

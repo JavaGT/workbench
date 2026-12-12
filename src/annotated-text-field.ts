@@ -890,6 +890,13 @@ const annotatedTextContribution = {
   blocksConditionalCreateHistory: true,
   snapshotControlReason: 'annotated-text-snapshot-required',
 
+  ddlForField({ entity, fieldName, descriptor, fields }) {
+    return [
+      ...annotatedTextDDL(entity, fieldName, descriptor as never, fields as never),
+      ...annotatedTextAuthoringStreamDDL(entity, fieldName),
+    ];
+  },
+
   validateEntityFields(entity, fields) {
     for (const [fieldName, descriptor] of Object.entries(fields)) {
       if (descriptor?.kind !== 'annotatedText') continue;

@@ -205,6 +205,13 @@ export interface FieldKindDeltaContext {
   readonly entityHasContributedKind: boolean;
 }
 
+export interface FieldKindDdlContext {
+  readonly entity: string;
+  readonly fieldName: string;
+  readonly descriptor: FieldDescriptor;
+  readonly fields: Readonly<Record<string, FieldDescriptor>>;
+}
+
 export interface FieldKindSnapshotEntity extends FieldKindEntity {
   deserializeRow(row: FieldKindRow): FieldKindRow;
 }
@@ -240,6 +247,8 @@ export interface FieldKindContribution {
   isOperationEvent?(context: FieldKindOperationContext): boolean;
   /** Whether this kind requires the delta projection to be skipped. */
   suppressesDelta?(context: FieldKindDeltaContext): boolean;
+  /** DDL statements for one field of this kind, or null when the kind owns none. */
+  ddlForField?(context: FieldKindDdlContext): readonly string[] | null;
   /** Delivery reason a generic layer emits when this kind needs a fresh snapshot. */
   readonly snapshotControlReason?: string;
 }

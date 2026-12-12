@@ -7,6 +7,8 @@
 //   3. raw transaction SQL (BEGIN/COMMIT/ROLLBACK) only lives in the two files
 //      that own transaction control;
 //   4. the runtime ES import graph of src/**/*.ts gains no new cycles.
+//   5. core modules (outside src/auth/ and the entry surfaces) never
+//      import the auth plugin; they use the auth seam (src/auth-seam.ts).
 //
 // The cycle rule is a one-way ratchet: the cycles already present in the tree
 // are recorded in BASELINE_CYCLES below, and any cycle whose member set is not
@@ -265,6 +267,16 @@ export function runDepGraphCheck(base = root) {
   if (srcFiles.includes(STRATEGY_INDEX)) {
     for (const im of findStrategyFieldKindImports(read(STRATEGY_INDEX))) {
       failures.push(`${STRATEGY_INDEX}:${im.line} strategy barrel imports field-kind module '${im.specifier}' (SPI inversion)`);
+    }
+  }
+
+  const AUTH_ENTRY_SURFACES = new Set(['src/index.ts', 'src/internal.ts', 'src/server.ts']);
+  for (const file of srcFiles) {
+    if (file.startsWith('src/auth/') || AUTH_ENTRY_SURFACES.has(file)) continue;
+    for (const im of findImportSpecifiers(read(file))) {
+      if (/(^|\/)auth\//.test(im.specifier)) {
+        failures.push(`${file}:${im.line} core module imports auth plugin module '${im.specifier}' (use the auth seam)`);
+      }
     }
   }
 

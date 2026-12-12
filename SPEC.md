@@ -19,8 +19,10 @@ shipped `scope` workbench proves is buildable) and
 **`projects/STRESS-TEST-FINDINGS.md`** (the 9-app synthesis, with per-app
 evidence under `projects/<name>/PAIN-POINTS.md`).
 
-> **Status: implemented.** The framework is built — zero-dependency (Node 26:
-> `node:http`/`crypto`/`sqlite`/`fs`), suite green under `node --test`. The
+> **Status: implemented.** The framework is built on Node 26 built-ins
+> (`node:http`/`crypto`/`sqlite`/`fs`) plus six small runtime dependencies
+> (`ws`, `cookie`, `@mjackson/multipart-parser`, `msgpackr`, `rou3`,
+> `lru-cache` — see `package.json`), suite green under `node --test`. The
 > binding exemplars (`doc.mjs`, `gdoc.mjs`, `note.mjs`, `comment.mjs`,
 > `todo.mjs`, `session.mjs`) are running code. Some sections below still use
 > future tense from the original roadmap; prefer running code and DECISIONLOG

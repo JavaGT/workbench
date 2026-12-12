@@ -16,6 +16,7 @@ import { annotatedText, createAuthorizationAdapter, durableHistory, entity, ever
 import workbench, { generateDDL } from '../build/internal.mjs';
 import { projectRowForRecipient } from '../build/entity/projection.mjs';
 import { admitInferenceFields, admitRowTransition, annotatedTextDeniedPlaceholder, mayReadField, readableFieldNames } from '../build/field-admission.mjs';
+import { admitRow, mayFieldOp } from '../build/row-grant.mjs';
 import { authorizeFieldOp } from '../build/strategy/shared.mjs';
 import { authorizeSubscription } from '../build/live-admission.mjs';
 import { textCheckpoint, createTextState } from '../build/annotated-text.mjs';
@@ -1092,4 +1093,30 @@ test('no-db update of a floored field is refused by name (no authoritative curre
     payload: { id: 'n1', title: 'Renamed' }, principal: bob,
   });
   assert.equal(plain.ok, true, JSON.stringify(plain));
+});
+
+// ---- #427 review P2-1: raw admitRow boundary + undefined-returning bodies ----
+
+test('admitRow fieldOp denies (never throws) on a throwing body; undefined-returning body denies cleanly', async () => {
+  const Throwing = entity('ThrowAdmitDoc', {
+    title: text(),
+    owner: text(),
+    secret: text().can(() => { throw new Error('body-boom-secret'); }),
+    blank: text().can(async () => undefined),
+    checks: { owner: ({ entity: row, principal }) => row.owner === principal.id },
+    grant: () => [scope(() => everyone()).can(async () => grant(read, write, subscribe))],
+  });
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE ThrowAdmitDoc (id TEXT, title TEXT, owner TEXT, secret TEXT, blank TEXT)');
+  const app = workbench({ db, entities: [Throwing] });
+  const Doc = app.entity(Throwing);
+  const row = Doc.deserializeRow({ id: 'd1', title: 'T', owner: 'alice', secret: 'x', blank: 'y' });
+
+  // The annotated kernel authorizes through admitRow: a throwing field body
+  // must resolve false (generic denial), never reject with the thrown text.
+  assert.equal(await admitRow({ kind: 'fieldOp', entity: Doc, row, principal: alice, fieldName: 'secret', capability: write }), false);
+  // An undefined-returning .can is a malformed decision: deny, do not throw.
+  assert.equal(await mayFieldOp(Doc, 'blank', read, row, alice), false);
+  assert.equal(await admitRow({ kind: 'fieldOp', entity: Doc, row, principal: alice, fieldName: 'blank', capability: read }), false);
+  db.close();
 });

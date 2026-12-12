@@ -663,7 +663,7 @@ export async function fieldCapabilities(
   await resolveDecision(
     async () => {
       decision = (await accessFn({ is, entity: row }, defaults))                 ;
-      return decision.granted;
+      return decision?.granted === true; // undefined-returning body: backstop sees false, denied below
     },
     [],
     { where: `the field .can body on entity('${entityRecord.name}').${fieldName}` },
@@ -712,7 +712,11 @@ export async function admitRow(request                 )                   {
   const { entity, row, principal } = request;
   if (!row) return false;
   if (request.kind === 'fieldOp') {
-    return mayFieldOp(entity, request.fieldName, request.capability, row, principal);
+    try {
+      return await mayFieldOp(entity, request.fieldName, request.capability, row, principal);
+    } catch {
+      return false; // throwing field body denies at this boundary too
+    }
   }
   return mayRow(entity, request.verb, row, principal);
 }

@@ -1085,7 +1085,9 @@ export interface AnnotatedTextOperationRegion {
   (descriptor: unknown): AnnotatedTextRegionEditDescriptor;
   readonly build: (db: WorkbenchDatabase, input: AnnotatedTextRegionBuildInput) => AnnotatedTextRegionEditDescriptor;
 }
+declare const annotatedTextOperationHandleBrand: unique symbol;
 export interface AnnotatedTextOperationHandle {
+  readonly [annotatedTextOperationHandleBrand]: 'annotatedTextOperation';
   readonly __brand: 'annotatedTextOperation';
   readonly entity: string;
   readonly field: string;

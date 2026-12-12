@@ -149,7 +149,10 @@ export interface AuthoringStructuralEndpoint {
   readonly basisFrontier: AuthoringFrontier;
 }
 
+declare const continuousTextFamilyBrand: unique symbol;
+/** Opaque trusted family: obtainable only from `restoreTextFamilySerialized` (runtime-verified by a WeakSet registry; the brand makes hand-built literals unrepresentable in TS). */
 export interface ContinuousTextFamily {
+  readonly [continuousTextFamilyBrand]: 'ContinuousTextFamily';
   readonly id: string;
   readonly checkpoint: unknown;
 }

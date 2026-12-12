@@ -66,6 +66,7 @@ import {
   type AnnotatedTextRecipientWireDocument, type AnnotatedTextRecipientMaterializedDocument,
   type AnnotatedTextRecipientWireV1Document, type AnnotatedTextRecipientWireV3Document,
   type AnnotatedTextRecipientCompactRange, type AnnotatedTextStructuralPoint, type AnnotatedTextFrontier,
+  type AnnotatedTextOperationHandle,
 } from 'workbench/annotated-text';
 import {
   changedRange, classifyDisplayOffset, displayToWirePosition, placeholderDisplayWidth,
@@ -1062,6 +1063,12 @@ const acknowledged = acknowledgeAndPruneSnapshot({
 });
 const acknowledgedFence: number | undefined = acknowledged?.fence;
 const family: ContinuousTextFamily = restoreTextFamilySerialized('{"id":"document-1","checkpoint":{"version":1}}');
+// @ts-expect-error a ContinuousTextFamily cannot be hand-built; it is minted by restoreTextFamilySerialized
+const forgedFamily: ContinuousTextFamily = { id: 'document-1', checkpoint: { version: 1 } };
+void forgedFamily;
+// @ts-expect-error an AnnotatedTextOperationHandle cannot be hand-built; it is minted by annotatedTextOperation
+const forgedOperationHandle: AnnotatedTextOperationHandle = { __brand: 'annotatedTextOperation', entity: 'E', field: 'body', region: Object.assign(() => { throw new Error('x'); }, { build: () => { throw new Error('x'); } }) };
+void forgedOperationHandle;
 const basis = textFamilyBasis(family);
 const basisVersion: 1 = basis.version;
 const basisFrontier: AuthoringFrontier = basis.frontier;

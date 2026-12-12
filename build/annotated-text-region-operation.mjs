@@ -49,6 +49,13 @@ import { sha256Utf8, regionStaleError } from './annotated-text-region-limits.mjs
 
 
 
+/** Runtime mint registry: only handles returned by `annotatedTextOperation` are trusted (the `__brand` string alone is forgeable). */
+const mintedOperationHandles = new WeakSet        ();
+
+export function isMintedAnnotatedTextOperationHandle(handle         )          {
+  return typeof handle === 'object' && handle !== null && mintedOperationHandles.has(handle);
+}
+
 
 
 
@@ -134,12 +141,14 @@ export function annotatedTextOperation                                          
       input,
     }),
   });
-  return Object.freeze({
-    __brand: 'annotatedTextOperation',
+  const handle = Object.freeze({
+    __brand: 'annotatedTextOperation'         ,
     entity: entityName,
     field: fieldName,
     region: Object.freeze(region),
   });
+  mintedOperationHandles.add(handle);
+  return handle;
 }
 
 function compiledDeclarationFor(handle                              , entities                          )                                                                                   {
@@ -277,6 +286,9 @@ export function compileRegionFieldPolicy(
   entities                          ,
   appDb         ,
 )                            {
+  if (!isMintedAnnotatedTextOperationHandle(handle)) {
+    throw new Error('annotatedTextOperation handle was not created by annotatedTextOperation');
+  }
   const { entity, descriptor, compiledMeta, fields } = compiledDeclarationFor(handle, entities);
   const prefix = `${handle.entity}_${handle.field}`;
   const fieldGrantCheck = write;

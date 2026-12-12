@@ -342,7 +342,7 @@ void [producerV1Wire, producerV3Wire, misShapeV3Wire];
 // A-F3: server failures are typed. `ValidationError.failure.code` carries the
 // closed `AnnotatedTextErrorCode` vocabulary on annotated-text server paths.
 const annotatedTextErrorCodes: readonly AnnotatedTextErrorCode[] = [
-  'annotated-text-admission-refused', 'annotated-text-region-limit', 'annotated-text-stale',
+  'annotated-text-admission-refused', 'annotated-text-no-operation', 'annotated-text-region-limit', 'annotated-text-stale',
   'authoring-lease-unavailable', 'authoring-stream-unavailable', 'position-invalid',
   'position-no-longer-visible', 'position-redacted', 'position-stale', 'position-token-unavailable',
 ];

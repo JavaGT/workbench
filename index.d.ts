@@ -954,6 +954,7 @@ export function registerAnnotatedTextStructuralExtension(extensionName: string, 
 /** Closed server error-code vocabulary carried in `ValidationError.failure.code` by the annotated-text server paths (authoring basis, position, region-limit, and admission failures). Classify failures by this code, never by parsing the message. */
 export type AnnotatedTextErrorCode =
   | 'annotated-text-admission-refused'
+  | 'annotated-text-no-operation'
   | 'annotated-text-region-limit'
   | 'annotated-text-stale'
   | 'authoring-lease-unavailable'

@@ -71,7 +71,7 @@ export interface EntityRecord {
 }
 
 /** Closed server error-code vocabulary carried in `ValidationError.failure.code` by the annotated-text server paths. Consumers classify failures by code, never by parsing the human-readable message. */
-export type AnnotatedTextErrorCode = 'annotated-text-admission-refused' | 'annotated-text-region-limit' | 'annotated-text-stale'
+export type AnnotatedTextErrorCode = 'annotated-text-admission-refused' | 'annotated-text-no-operation' | 'annotated-text-region-limit' | 'annotated-text-stale'
   | 'authoring-lease-unavailable' | 'authoring-stream-unavailable' | 'position-invalid' | 'position-no-longer-visible'
   | 'position-redacted' | 'position-stale' | 'position-token-unavailable';
 

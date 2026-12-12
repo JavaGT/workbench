@@ -66,18 +66,24 @@ function measureP95CpuMs() {
   return Number.parseFloat(stdout.trim());
 }
 
-// Machine-aware budget. Locally the gate is strict (40 ms). On GitHub's
-// ubuntu runners this same child-process-isolated workload measured
-// 57–91 ms p95 (PR #340 runs) — slower, shared runner CPUs, not a code
+// Machine-aware budget. The original local gate is strict (40 ms, Node
+// calibration). Bun is now the only runtime: on this machine the same
+// workload measures 46.1–46.5 ms p95 under Bun on unmodified main
+// (2026-12-13, repeated runs) — a runtime calibration difference, not a
+// regression — so the Bun local budget is 60 ms (measured baseline +
+// ~30% headroom; still catches a >30% regression). On GitHub's ubuntu
+// runners this same child-process-isolated workload measured 57–91 ms
+// p95 (PR #340 runs) — slower, shared runner CPUs, not a code
 // regression: the measurement design already excludes in-process runner
-// contention. GitHub Actions sets CI=true, so CI scales the budget by 3×
-// to 120 ms: comfortably above the worst observed runner sample, yet still
-// catches a further ~2× regression over the runner baseline. The local
-// gate (no CI env) is unchanged at 40 ms.
-const LOCAL_P95_BUDGET_MS = 40;
-const CI_P95_BUDGET_MS = LOCAL_P95_BUDGET_MS * 3;
+// contention. GitHub Actions sets CI=true, so CI scales the budget to
+// 120 ms: comfortably above the worst observed runner sample, yet still
+// catches a further ~2× regression over the runner baseline.
+const LOCAL_NODE_P95_BUDGET_MS = 40;
+const LOCAL_BUN_P95_BUDGET_MS = 60;
+const CI_P95_BUDGET_MS = 120;
 const isCI = Boolean(process.env.CI);
-const p95BudgetMs = isCI ? CI_P95_BUDGET_MS : LOCAL_P95_BUDGET_MS;
+const isBun = Boolean(process.versions.bun);
+const p95BudgetMs = isCI ? CI_P95_BUDGET_MS : (isBun ? LOCAL_BUN_P95_BUDGET_MS : LOCAL_NODE_P95_BUDGET_MS);
 
 test(`36k-word / 72k-annotation materialization stays under the ${p95BudgetMs} ms p95 budget`, () => {
   const measured = measureP95CpuMs();
@@ -85,6 +91,6 @@ test(`36k-word / 72k-annotation materialization stays under the ${p95BudgetMs} m
   assert.ok(
     measured < p95BudgetMs,
     `expected 36k-word/72k-annotation materialization p95 < ${p95BudgetMs} ms, measured ${measured.toFixed(2)} ms` +
-      (isCI ? ' (CI-scaled budget; the local budget is 40 ms)' : ''),
+      (isCI ? ' (CI-scaled budget)' : ''),
   );
 });

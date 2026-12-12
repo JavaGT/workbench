@@ -46,7 +46,7 @@ function anchorKeyStr(anchor) {
   if (anchor[0] === "root") return ROOT_ID;
   return `${anchor[1][0][0]}:${anchor[1][0][1]}:${anchor[1][1]}`;
 }
-function restoreTextFamily(familyCheckpoint) {
+export function restoreTextFamily(familyCheckpoint) {
   const raw = familyCheckpoint;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     fail("family checkpoint must be a non-array object");
@@ -61,7 +61,7 @@ function restoreTextFamily(familyCheckpoint) {
   const checkpoint = restoreTextCheckpoint(raw.checkpoint);
   return trustFamily({ id: raw.id, checkpoint });
 }
-function restoreTextFamilySerialized(serialized) {
+export function restoreTextFamilySerialized(serialized) {
   if (typeof serialized !== "string") fail("serialized family checkpoint must be a string");
   const cached = serializedFamilyCache.get(serialized);
   if (cached) {
@@ -70,12 +70,12 @@ function restoreTextFamilySerialized(serialized) {
   const restored = restoreTextFamily(JSON.parse(serialized));
   return rememberSerializedFamily(serialized, restored);
 }
-function createTextFamily(id, checkpoint) {
+export function createTextFamily(id, checkpoint) {
   if (typeof id !== "string" || id.length === 0) fail("document id must be a non-empty string");
   const restored = restoreTextCheckpoint(checkpoint);
   return trustFamily({ id, checkpoint: restored });
 }
-function importTextToFamily(documentId, actor, text) {
+export function importTextToFamily(documentId, actor, text) {
   if (typeof documentId !== "string" || documentId.length === 0) fail("document id must be a non-empty string");
   if (typeof actor !== "string" || !/^[0-9a-f]{32}$/.test(actor)) fail("import actor must be a 32-hex id");
   if (typeof text !== "string") fail("import text must be a string");
@@ -85,34 +85,34 @@ function importTextToFamily(documentId, actor, text) {
   }
   return trustFamily({ id: documentId, checkpoint: state });
 }
-function textFamilyCheckpoint(family) {
+export function textFamilyCheckpoint(family) {
   assertTrustedFamily(family);
   return trustFamily({ id: family.id, checkpoint: family.checkpoint });
 }
-function compactTextFamilyCheckpoint(family) {
+export function compactTextFamilyCheckpoint(family) {
   assertTrustedFamily(family);
   return deepFreeze({ id: family.id, checkpoint: compactTextCheckpoint(family.checkpoint) });
 }
-function serializeCompactTextFamilyCheckpoint(family) {
+export function serializeCompactTextFamilyCheckpoint(family) {
   assertTrustedFamily(family);
   const serialized = JSON.stringify(compactTextFamilyCheckpoint(family));
   rememberSerializedFamily(serialized, family);
   return serialized;
 }
-function textFamilyBasis(family) {
+export function textFamilyBasis(family) {
   assertTrustedFamily(family);
   return deepFreeze({ version: 1, id: family.id, frontier: family.checkpoint.frontier });
 }
-function textFamilyMaxLamport(family) {
+export function textFamilyMaxLamport(family) {
   return textStateMaxLamport(assertTrustedFamily(family).checkpoint);
 }
-function textFamilyElementCount(family) {
+export function textFamilyElementCount(family) {
   return textStateElementCount(assertTrustedFamily(family).checkpoint);
 }
-function materializeText(family) {
+export function materializeText(family) {
   return derivedIndex(assertTrustedFamily(family)).text;
 }
-function textFamilyVisibleLength(family) {
+export function textFamilyVisibleLength(family) {
   return derivedIndex(assertTrustedFamily(family)).textLength;
 }
 function derivedIndex(family) {
@@ -284,7 +284,7 @@ function assertDominatingBasis(family, endpoint, label) {
     fail(`${label}: endpoint anchor element no longer exists`);
   }
 }
-function compareStructuralEndpoints(family, left, right) {
+export function compareStructuralEndpoints(family, left, right) {
   assertTrustedFamily(family);
   assertDominatingBasis(family, left, "compareStructuralEndpoints");
   assertDominatingBasis(family, right, "compareStructuralEndpoints");
@@ -303,7 +303,7 @@ function compareStructuralEndpoints(family, left, right) {
   if (leftPos !== rightPos) return leftPos - rightPos;
   return 0;
 }
-function materializeRange(family, start, end) {
+export function materializeRange(family, start, end) {
   assertTrustedFamily(family);
   assertDominatingBasis(family, start, "materializeRange");
   assertDominatingBasis(family, end, "materializeRange");
@@ -341,7 +341,7 @@ function frontierEqualsValidated(left, right) {
   if (left === right) return true;
   return left.length === right.length && frontierDominatesValidated(left, right) && frontierDominatesValidated(right, left);
 }
-function resolveOffsetToEndpoint(family, utf16Offset, basisFrontier, affinity) {
+export function resolveOffsetToEndpoint(family, utf16Offset, basisFrontier, affinity) {
   assertTrustedFamily(family);
   const trustedBasis = assertFrontier(basisFrontier);
   if (!frontierEqualsValidated(family.checkpoint.frontier, trustedBasis)) {
@@ -384,7 +384,7 @@ function nextVisibleAnchorAfter(visiblePieces, pieceIdx, localOrdinal) {
   }
   return null;
 }
-function insertAnchorForOffset(family, utf16Offset) {
+export function insertAnchorForOffset(family, utf16Offset) {
   const derived = derivedIndex(family);
   if (!(utf16Offset > 0 && utf16Offset <= derived.textLength)) fail("failed to resolve insert anchor for offset");
   const { visiblePieces } = derived;
@@ -401,14 +401,14 @@ function endpointAfterLastVisible(derived, basisFrontier) {
   }
   return assertStructuralEndpoint({ point: ["point", ["root"], "left"], basisFrontier });
 }
-function projectEndpointToOffset(family, endpoint) {
+export function projectEndpointToOffset(family, endpoint) {
   assertTrustedFamily(family);
   assertDominatingBasis(family, endpoint, "projectEndpointToOffset");
   const derived = derivedIndex(family);
   const pos = endpointVirtualPosition(family, endpoint);
   return visibleOffsetAtVirtualPos(derived, pos);
 }
-function textOperationForOffsetEdit(family, edit, actor, lamport) {
+export function textOperationForOffsetEdit(family, edit, actor, lamport) {
   assertTrustedFamily(family);
   const basis = family.checkpoint.frontier;
   const derived = derivedIndex(family);
@@ -485,12 +485,12 @@ function textOperationForOffsetEdit(family, edit, actor, lamport) {
   }
   return canonicalTextOp(["workbench.text", 1, [actor, 1], lamport, basis, ["delete", spans]]);
 }
-function applyTextOperation(family, operation) {
+export function applyTextOperation(family, operation) {
   assertTrustedFamily(family);
   const nextState = applyTextOp(family.checkpoint, operation);
   return trustFamily({ id: family.id, checkpoint: nextState });
 }
-function assertTextEndpointPair(family, start, end, label = "range") {
+export function assertTextEndpointPair(family, start, end, label = "range") {
   assertTrustedFamily(family);
   assertStructuralPoint(start.point);
   assertStructuralPoint(end.point);
@@ -503,28 +503,6 @@ function assertTextEndpointPair(family, start, end, label = "range") {
   }
   return deepFreeze({ start, end });
 }
-export {
-  applyTextOperation,
-  assertTextEndpointPair,
-  compactTextFamilyCheckpoint,
-  compareStructuralEndpoints,
-  createTextFamily,
-  importTextToFamily,
-  insertAnchorForOffset,
-  materializeRange,
-  materializeText,
-  projectEndpointToOffset,
-  resolveOffsetToEndpoint,
-  restoreTextFamily,
-  restoreTextFamilySerialized,
-  serializeCompactTextFamilyCheckpoint,
-  textFamilyBasis,
-  textFamilyCheckpoint,
-  textFamilyElementCount,
-  textFamilyMaxLamport,
-  textFamilyVisibleLength,
-  textOperationForOffsetEdit
-};
 
 // Generated from src/annotated-text-family.ts (browser inlining — see
 // scripts/emit-ts.mjs). Keeps the browser module on the single served

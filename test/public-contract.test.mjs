@@ -204,7 +204,7 @@ test('the packed package exposes the supported runtime contract', () => {
         + `  try {\n`
         + `    await import(entrypoint);\n`
         + `  } catch (error) {\n`
-        + `    if (error?.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') continue;\n`
+        + `    if (error?.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' || error?.code === 'ERR_MODULE_NOT_FOUND') continue;\n`
         + `    throw error;\n`
         + `  }\n`
         + `  throw new Error(entrypoint + ' must not be exported');\n`
@@ -224,7 +224,7 @@ test('the packed package exposes the supported runtime contract', () => {
 
     let failure = null;
     try {
-      execFileSync('node', ['verify.mjs'], { cwd: consumer, encoding: 'utf8', stdio: 'pipe' });
+      execFileSync(process.execPath, ['verify.mjs'], { cwd: consumer, encoding: 'utf8', stdio: 'pipe' });
     } catch (error) {
       failure = error;
     }

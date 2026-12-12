@@ -107,6 +107,9 @@ test('builder has zero import statements (browser serve-safe)', () => {
 });
 
 test('HTTP path constant serves the pure builder', () => {
-  const routes = readFileSync(fileURLToPath(new URL('../build/http-framework-routes.mjs', import.meta.url)), 'utf8');
-  assert.match(routes, /annotated-text-action-builder\.mjs/);
+  // The SDK route family owns the served path; assert the pathname
+  // constant there (the barrel comment that used to carry this string
+  // is stripped by the emitter and proved nothing).
+  const routes = readFileSync(fileURLToPath(new URL('../build/http-routes-sdk.mjs', import.meta.url)), 'utf8');
+  assert.match(routes, /\/workbench-annotated-text-action\.mjs/);
 });

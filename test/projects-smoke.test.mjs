@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,7 +76,12 @@ function listSampleFiles() {
 function loadSample(file) {
   return new Promise((resolveFn) => {
     const cwd = mkdtempSync(join(tmpdir(), 'projects-smoke-'));
-    const child = spawn('node', [file], {
+    // Samples that are themselves test files (node:test imports) must run
+    // through the test runner under Bun; plain `bun <file>` refuses.
+    const isTestSample = readFileSync(file, 'utf8').includes("from 'node:test'")
+      || readFileSync(file, 'utf8').includes('from "node:test"');
+    const childArgs = process.versions.bun && isTestSample ? ['test', file] : [file];
+    const child = spawn(process.execPath, childArgs, {
       cwd,
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -77,9 +77,13 @@ process.on('exit', () => {
 	if (activeChild) stop(activeChild, 'SIGKILL');
 });
 
+// Bun-only runner: spawn `bun test` (process.execPath under `bun
+// scripts/run-tests.mjs`) over the same file glob. Extra argv is ignored:
+// the old node:test reporter/coverage flags have no bun equivalents here.
+// Both stdout and stderr go to the log (bun writes results to stderr).
 const child = spawn(
 	process.execPath,
-	['--expose-gc', '--test', '--test-force-exit', ...(process.argv.slice(2).some((arg) => arg.startsWith('--test-reporter')) ? [] : ['--test-reporter=dot']), '--test-timeout=30000', ...process.argv.slice(2), ...testFiles],
+	['test', '--isolate', '--expose-gc', '--timeout', '30000', ...testFiles],
 	{ cwd: process.cwd(), env: process.env, stdio: ['ignore', output, output], detached: process.platform !== 'win32' },
 );
 activeChild = child;
@@ -109,7 +113,7 @@ closeSync(output);
 
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
 if (result.code === 0 && !result.error && !result.timedOut) {
-  console.log(`PASS node --test (${seconds}s)`);
+  console.log(`PASS bun test (${seconds}s)`);
   if (keepLog) {
     console.log(`Full log: ${logPath}`);
   } else {
@@ -117,14 +121,15 @@ if (result.code === 0 && !result.error && !result.timedOut) {
   }
   process.exitCode = 0;
 } else {
-	console.error(`FAIL node --test (${seconds}s${result.signal ? `, signal ${result.signal}` : ''})`);
+	console.error(`FAIL bun test (${seconds}s${result.signal ? `, signal ${result.signal}` : ''})`);
 	if (result.timedOut) console.error(`Command exceeded its ${deadlineMs}ms deadline; sent SIGTERM, then SIGKILL after ${killGraceMs}ms if needed.`);
 	if (result.error) console.error(result.error.message);
 
   const log = readFileSync(logPath, 'utf8');
-  const failureStart = log.search(/fail(?:ed|ing) tests:/i);
-  const relevant = failureStart === -1 ? log : log.slice(failureStart);
-  const excerpt = relevant.split('\n').slice(0, MAX_FAILURE_LINES).join('\n').slice(0, MAX_FAILURE_CHARS);
+  const logLines = log.split('\n');
+  const failLines = logLines.filter((line) => /^\(fail\)|AssertionError|error:/.test(line));
+  const relevant = [...failLines.slice(0, 40), ...(failLines.length ? ['...'] : []), ...logLines.slice(-MAX_FAILURE_LINES)].join('\n');
+  const excerpt = relevant.slice(0, MAX_FAILURE_CHARS);
   if (excerpt) console.error(excerpt);
   if (excerpt.length < relevant.length) console.error('... failure output truncated; inspect the full log for all failures.');
   console.error(`Full log: ${logPath}`);

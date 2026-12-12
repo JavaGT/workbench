@@ -48,7 +48,10 @@ function rewriteImports(source, mapSpecifier) {
 function stripTypes(source) {
   return transformSync(source, {
     loader: 'ts',
-    format: 'esm',
+    // No `format`: esbuild's default preserves the source's inline
+    // `export function`/`export const` declarations. `format: 'esm'`
+    // would normalize them into a bottom export list, breaking the
+    // structural source assertions in the test suite for no gain.
     // esnext: transform syntax only (drop types), never lower JS features,
     // so emitted code stays the author's JS on a modern Bun runtime.
     target: 'esnext',
@@ -77,9 +80,14 @@ function browserSpecifier(spec) {
 function extractExportedFunction(source, name) {
   // Esbuild may drop the inline `export` keyword (export lists are kept),
   // so match the declaration with or without it.
-  const m = new RegExp(`(^|\n)(?:export\s+)?function\\s+${name}\\s*\\(`).exec(source);
-  if (!m) throw new Error(`emit-ts: ${name} is not exported by source`);
-  const start = m.index + (source[m.index] === '\n' ? 1 : 0);
+  const needle = `function ${name}(`;
+  let start = -1;
+  for (let at = source.indexOf(needle); at !== -1; at = source.indexOf(needle, at + 1)) {
+    const lineStart = source.lastIndexOf('\n', at) + 1;
+    const prefix = source.slice(lineStart, at);
+    if (prefix === '' || prefix === 'export ') { start = lineStart; break; }
+  }
+  if (start === -1) throw new Error(`emit-ts: ${name} is not exported by source`);
   let depth = 0;
   let mode = 'code';
   let index = start;

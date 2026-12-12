@@ -67,7 +67,7 @@ async function freePort() {
 async function probeWithPort(relFile, { path = '/health', timeoutMs = 8000 } = {}) {
   const port = await freePort();
   const cwd = mkdtempSync(join(tmpdir(), 'ex-http-'));
-  const child = spawn('node', [join(REPO, relFile)], {
+  const child = spawn(process.execPath, [join(REPO, relFile)], {
     cwd,
     env: { ...process.env, PORT: String(port) },
     detached: process.platform !== 'win32',

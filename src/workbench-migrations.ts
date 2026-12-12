@@ -23,7 +23,7 @@ import {
 } from './migration-ledger.ts';
 import type { DbHandle } from './driver.ts';
 import { actionReceiptHistoryIndexDDL } from './committed-log.ts';
-import { restoreTextFamily, serializeCompactTextFamilyCheckpoint } from './annotated-text-continuous.ts';
+import { familyCheckpointCodecViaContribution } from './strategy/index.ts';
 
 // The package version that supplies the lane, recorded per ledger row. Keep in
 // sync with package.json when releasing.
@@ -417,7 +417,7 @@ export const WORKBENCH_MIGRATIONS: readonly Migration[] = Object.freeze([
           // their older migration lane; only blockless continuous families are
           // compacted here.
           if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.hasOwn(raw, 'blocks')) continue;
-          update.run(serializeCompactTextFamilyCheckpoint(restoreTextFamily(raw)), state.document_id);
+          update.run(familyCheckpointCodecViaContribution().serializeCompact(familyCheckpointCodecViaContribution().restore(raw)), state.document_id);
         }
       }
     },

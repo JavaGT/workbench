@@ -1,5 +1,6 @@
 // The optional package entry is an alias over the existing declaration authority.
-// It deliberately owns no registry or initialization state.
+// Importing it also engages the plugin assembly (heavy seam registrations).
+import './annotated-text-contribution.ts';
 export {
   annotatedText,
   annotation,

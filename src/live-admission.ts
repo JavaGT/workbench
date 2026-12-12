@@ -17,7 +17,7 @@ import type { PaceProfile, PaceSelectionInput } from './field-pace.ts';
 import { scopeOf, tryParseScopeKey } from './scope-handle.ts';
 import { failure } from './outcome.ts';
 import type { WorkbenchFailure } from './outcome.ts';
-import { getAnnotatedTextCompiledMetadata } from './annotated-text-field.ts';
+import { compiledMetadataForDescriptor } from './strategy/registry.ts';
 import type { LiveConn, LiveDatabase, LiveEntityRecord, LiveFanoutHandle, MayVerb } from './live-fanout.ts';
 import { compileSubscriptionRule } from './subscription-rule.ts';
 import type { CompiledSubscriptionRule } from './subscription-rule.ts';
@@ -129,7 +129,7 @@ function buildInterest(interest: Record<string, unknown>, entity: LiveEntityReco
         throw new Error('Invalid annotated-text caret interest.');
       }
       const descriptor = entity.fields?.[field];
-      if (!getAnnotatedTextCompiledMetadata(descriptor)?.caret) {
+      if (!(compiledMetadataForDescriptor(descriptor) as { caret?: unknown } | null)?.caret) {
         throw new Error('Invalid annotated-text caret interest.');
       }
     }

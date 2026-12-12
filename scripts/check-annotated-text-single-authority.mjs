@@ -154,6 +154,11 @@ const V16_LOG_ADAPTER = 'src/committed-log.ts';
 // decodes committed v16 rows through the strict stored parser (Finding 1,
 // round 2). It may not re-export or re-implement any v16 authority.
 const V16_FACT_READER = 'src/post-commit-effects.ts';
+// annotated-text-contribution is the contribution codec adapter: it
+// delegates to the authority for the registry log-event codec
+// committed-log consumes. It may import the parser/serializer but may
+// not re-export them. (annotated-text-field listed defensively.)
+const V16_CODEC_ADAPTER = 'src/annotated-text-field.ts';
 const V16_CONSTRUCTOR_NAME = 'constructV16RegionEvent';
 const V16_SERIALIZER_NAME = 'serializeV16OperatedEvent';
 for (const [path, source] of byRel) {
@@ -173,6 +178,12 @@ for (const [path, source] of byRel) {
     continue;
   }
   if (path === V16_FACT_READER) {
+    if (/export[^{]*(parseStoredV16OperatedEvent|serializeV16OperatedEvent|constructV16RegionEvent)/.test(source)) {
+      fail('v16 operated authority', [V16_AUTHORITY_OWNER, path]);
+    }
+    continue;
+  }
+  if (path === V16_CODEC_ADAPTER || path === 'src/annotated-text-contribution.ts') {
     if (/export[^{]*(parseStoredV16OperatedEvent|serializeV16OperatedEvent|constructV16RegionEvent)/.test(source)) {
       fail('v16 operated authority', [V16_AUTHORITY_OWNER, path]);
     }
@@ -344,6 +355,63 @@ for (const version of [13, 15]) {
     rejected = /only operated versions 14 and 16 are replayable/.test(error.message);
   }
   if (!rejected) retiredOperatedVersion(version);
+}
+
+// Plugin seam: core modules must not import plugin modules. The only
+// allowed core importers are the package entry surfaces that re-export
+// the plugin API (index, internal, field constructors), and only for
+// the specifiers each surface is documented to carry. Plugin files
+// are src/annotated-text*.ts (including the transition parser).
+// Specifiers are read with the tokenizer above, so multi-line,
+// type-only, side-effect, re-export, and dynamic imports all count.
+{
+  const pluginFile = /(^|\/)annotated-text[^/]*\.ts$/;
+  const allowedSpecifiers = new Map([
+    ['src/index.ts', [/annotated-text-public/, /annotated-text-field/]],
+    ['src/internal.ts', [/annotated-text/]],
+    ['src/field.ts', [/annotated-text-field/]],
+  ]);
+  // tokens() yields plain strings: identifiers, string contents (unquoted),
+  // numbers, and single-char punctuators. Import grammar positions below
+  // (after `from`, after `import(`, bare side-effect) are always string
+  // tokens in real import syntax.
+  function importSpecifiers(source) {
+    const words = tokens(source);
+    const out = [];
+    for (let i = 0; i < words.length; i += 1) {
+      const word = words[i];
+      if (word !== 'import' && word !== 'export') continue;
+      let j = i + 1;
+      if (words[j] === 'type') j += 1;
+      const next = words[j];
+      if (next === '(') {
+        if (words[j + 1] !== undefined) out.push(words[j + 1]);
+        continue;
+      }
+      if (next === '.') continue;
+      if (word === 'import' && next !== undefined && !/^[A-Za-z_$][\w$]*$/.test(next) && !/^\d+$/.test(next) && !['{', '}', '(', ')', ':', ',', '=', ';'].includes(next)) { out.push(next); continue; }
+      for (let k = j; k < words.length; k += 1) {
+        const cur = words[k];
+        if (cur === ';') break;
+        if ((cur === 'import' || cur === 'export') && k > j) break;
+        if (cur === 'from') {
+          if (words[k + 1] !== undefined) out.push(words[k + 1]);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+  for (const [path, source] of byRel) {
+    if (!path.startsWith('src/') || path.endsWith('.d.ts')) continue;
+    if (pluginFile.test(path)) continue;
+    const allowed = allowedSpecifiers.get(path);
+    for (const spec of importSpecifiers(source)) {
+      if (!/(^|\/)annotated-text[^/]*$/.test(spec)) continue;
+      if (allowed && allowed.some((re) => re.test(spec))) continue;
+      fail('core->plugin import', [`${path} -> ${spec}`]);
+    }
+  }
 }
 
 console.log('annotated-text single authority: ok');

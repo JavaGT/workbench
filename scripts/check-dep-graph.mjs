@@ -33,24 +33,6 @@ function cycleKey(members) {
 // dependency cycle, which must be removed in source instead. Delete keys only
 // when the corresponding cycle has actually been broken.
 const BASELINE_CYCLES = new Set([
-  cycleKey([
-    'src/annotated-text-caret-projection.ts',
-    'src/annotated-text-field.ts',
-    'src/annotated-text-recipient-projection.ts',
-    'src/annotated-text-snapshot.ts',
-    'src/entity/query.ts',
-    'src/fts-strategy.ts',
-    'src/fts5-plugin.ts',
-    'src/registry.ts',
-    'src/scope-sql.ts',
-    'src/search-plugin.ts',
-    'src/search-reconcile.ts',
-    'src/strategy/ephemeral.ts',
-    'src/strategy/index.ts',
-    'src/strategy/log.ts',
-    'src/strategy/map.ts',
-    'src/strategy/ordered.ts',
-  ]),
   cycleKey(['src/app.ts', 'src/auth/routes.ts']),
   cycleKey(['src/http-fetch.ts', 'src/live-delivery-bun-ws.ts', 'src/serve.ts']),
   cycleKey(['src/schedule-runtime.ts', 'src/schedule.ts']),

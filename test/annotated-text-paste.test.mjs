@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { annotatedTextAction } from '../build/annotated-text-action-builder.mjs';
-import { assertV9AnnotatedTextOffsetEditPayload } from '../build/entity/crud.mjs';
+import { assertV9AnnotatedTextOffsetEditPayload } from '../build/annotated-text-crud.mjs';
 
 const token = (label) => `${label}${'x'.repeat(43)}`.slice(0, 43);
 const entity = { name: 'Doc', fields: { body: { kind: 'annotatedText' } } };

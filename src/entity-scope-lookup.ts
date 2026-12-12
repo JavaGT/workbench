@@ -12,7 +12,7 @@ import type { CrudEntity } from './http-crud-dispatch.ts';
 import { rawRow } from './entity/query.ts';
 import { catchupBudgets, decodeLogRowData } from './committed-log.ts';
 import { scopeOf } from './scope-handle.ts';
-import { resolveAnnotatedTextOwningScope } from './annotated-text-field.ts';
+import { owningScopeForContributedField } from './strategy/index.ts';
 import { hasAnnotatedTextFields } from './entity-snapshot-projection.ts';
 
 /**
@@ -48,7 +48,6 @@ export function resolveEntityScopeKey(app: FrameworkApp, entity: CrudEntity, id:
   const retiredScope = !row && descriptor
     ? findRetiredAnnotatedDocumentScope(db, id, catchupBudgets(app).maxEvents)
     : undefined;
-  return descriptor
-    ? (row ? resolveAnnotatedTextOwningScope(descriptor, entity.fields, row).key : (retiredScope as string | undefined) ?? scopeOf(entity.name, id).key)
-    : scopeOf(entity.name, id).key;
+  const owningScope = row ? owningScopeForContributedField(entity, row) : null;
+  return owningScope ?? (retiredScope as string | undefined) ?? scopeOf(entity.name, id).key;
 }

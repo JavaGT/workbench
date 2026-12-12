@@ -5,7 +5,7 @@
 import { BodyError, readRequestBody } from './http-body.ts';
 import { failure, isWorkbenchFailure, type WorkbenchFailure } from './outcome.ts';
 import { sendFailure, type SendJson } from './http-failure.ts';
-import { annotatedTextHistorySession, resolveAnnotatedTextOwningScope } from './annotated-text-field.ts';
+import { historySessionViaContribution, owningScopeForContributedField } from './strategy/index.ts';
 import { scopeOf } from './scope-handle.ts';
 import { parseGeneratedCrudActionType } from './generated-crud-action.ts';
 import { rawRow } from './entity/query.ts';
@@ -244,10 +244,10 @@ function resolveDocumentScope(app: ApplicationApp, document: DocumentIdentity): 
   if (!document) return null;
   const entity = app.entities?.get(document.entity);
   const descriptor = entity?.fields?.[document.field];
-  if (!entity || descriptor?.kind !== 'annotatedText') return null;
+  if (!entity || !descriptor) return null;
   const row = rawRow(app.db!, entity.name, document.documentId);
   if (!row) return null;
-  try { return resolveAnnotatedTextOwningScope(descriptor, entity.fields as Record<string, any>, row as Record<string, any>).key; } catch { return null; }
+  try { return owningScopeForContributedField(entity, row as Record<string, any>, document.field); } catch { return null; }
 }
 
 function annotatedTextActionIdentity(app: ApplicationApp, request: AdmittableAction): DocumentIdentity | null {
@@ -311,11 +311,17 @@ function admitsAnnotatedTextAction(app: ApplicationApp, request: AdmittableActio
     if (typeof id !== 'string' || id.length === 0) return false;
     let owningScope: string | undefined;
     if (isCreate) {
-      try { owningScope = resolveAnnotatedTextOwningScope(annotatedEntries[0][1], entity.fields as Record<string, any>, request.payload as Record<string, any>).key; } catch { return false; }
+      try {
+        const resolvedScope = owningScopeForContributedField(entity, request.payload as Record<string, any>);
+        if (resolvedScope === null) return false;
+        owningScope = resolvedScope;
+      } catch { return false; }
     } else {
       const row = rawRow(app.db!, entity.name, id);
       if (!row) return false;
-      owningScope = resolveAnnotatedTextOwningScope(annotatedEntries[0][1], entity.fields as Record<string, any>, row as Record<string, any>).key;
+      const resolvedScope = owningScopeForContributedField(entity, row as Record<string, any>);
+      if (resolvedScope === null) return false;
+      owningScope = resolvedScope;
     }
     // Project-shell sessions always send their subscribed scope. Generated
     // document actions may accept it only when it is the declared owner scope.
@@ -432,7 +438,7 @@ export async function handleApplicationActionHttp(
     }
     request.scope = scope;
     if (url.pathname === HISTORY_PATH) {
-      request.session = annotatedTextHistorySession(request.session as string, document);
+      request.session = historySessionViaContribution(request.session as string, document);
     }
     delete request.document;
   }
@@ -471,7 +477,7 @@ export async function handleApplicationActionHttp(
              session: request.clientId,
              ...(() => {
                const document = annotatedTextActionIdentity(app, request);
-               return document ? { identity: annotatedTextHistorySession(request.clientId, document) } : {};
+               return document ? { identity: historySessionViaContribution(request.clientId, document) } : {};
              })(),
            },
          }) });

@@ -3,30 +3,16 @@ import { serializeField, flattenStruct, NON_STRATEGY_FIELD_KINDS, resolveStrateg
 import * as eventHandle from '../event-handle.ts';
 import { captureDeletedRowAnchor } from '../deleted-row-anchor.ts';
 import { CASCADE_DESCENDANT, CASCADE_PREIMAGE } from './removal-cascade.ts';
-import { applyTextOp, createTextState, restoreTextCheckpoint, textCheckpoint } from '../annotated-text.ts';
-import {
-  annotatedTextProjectionEventTypes,
-  applyAnnotatedTextNativeEvent,
-  applyCanonicalAnnotatedTextOperation,
-  assertAnnotatedTextNotRetired,
-  cleanupAnnotatedTextProtectedTargets,
-  initializeAnnotatedText,
-  type AnnotatedTextFieldDescriptor,
-} from '../annotated-text-projection.ts';
 import type { DbHandle } from '../driver.ts';
 import type { SideTableStrategyEntry, ProjectionEvent } from '../side-table-strategy.ts';
 import { readableFieldNames } from '../field-admission.ts';
-import { fieldKindContribution, markFieldKindProjections } from '../strategy/index.ts';
-// Arms the field-kind registry for standalone projection/live-fanout entry points.
-import '../annotated-text-field.ts';
+import { FIELD_KIND_CONTRIBUTIONS, fieldKindContribution, markFieldKindProjections, textStateCodecViaContribution, type FieldDescriptor } from '../strategy/index.ts';
 import type { AuthorizationAdapter } from '../authorization-adapter.ts';
 import { rawRow } from './query.ts';
 
-export { applyCanonicalAnnotatedTextOperation };
 
 type Row = Record<string, unknown>;
 type Db = DbHandle;
-type FieldDescriptor = AnnotatedTextFieldDescriptor;
 type Fields = Record<string, FieldDescriptor>;
 
 interface DataLike {
@@ -124,7 +110,7 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
     ...Object.entries(fields)
       .filter(([, descriptor]) => descriptor.kind === 'crdt' && descriptor.type === 'text')
       .map(([fieldName]) => eventHandle.native(name, fieldName, 'applied').type),
-    ...annotatedTextProjectionEventTypes(name, fields),
+    ...FIELD_KIND_CONTRIBUTIONS.flatMap((c) => c.projectionEventTypes?.(name, fields) ?? []),
     ...sideTableStrategyEntries.flatMap(({ strategy, fields: strategyFields }) =>
       strategy.eventTypes(name, strategyFields)),
   ];
@@ -143,7 +129,9 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
     for (const { strategy, fields: strategyFields } of sideTableStrategyEntries) {
       if (strategy.projectionApply({ entityName: name, fieldEntries: strategyFields, handle, event: event as unknown as ProjectionEvent, db })) return;
     }
-    if (applyAnnotatedTextNativeEvent({ name, fields, handle, event, db })) return;
+    for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
+      if (contribution.projectionApply?.({ entityName: name, fields, handle, event, db })) return;
+    }
     if (handle.kind === eventHandle.EventKind.native && handle.nativeName === 'applied') {
       const descriptor = fields[handle.field];
       if (descriptor?.kind !== 'crdt' || descriptor.type !== 'text') return;
@@ -151,15 +139,18 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
       if (!id) return;
       const current = db.prepare(`SELECT ${handle.field} FROM ${table} WHERE id = ?`).get(id);
       if (!current) return;
-      const state = restoreTextCheckpoint(JSON.parse(current[handle.field] as string));
-      const next = applyTextOp(state, event.data?.operation);
+      const codec = textStateCodecViaContribution();
+      const state = codec.restore(JSON.parse(current[handle.field] as string));
+      const next = codec.apply(state, event.data?.operation);
       db.prepare(`UPDATE ${table} SET ${handle.field} = ? WHERE id = ?`)
-        .run(JSON.stringify(textCheckpoint(next)), id);
+        .run(JSON.stringify(codec.checkpoint(next)), id);
       getLog().debug('dispatch', `${name}.${handle.field}.applied`, { id });
       return;
     }
     if (handle.kind === eventHandle.EventKind.created) {
-      assertAnnotatedTextNotRetired(db, name, fields, event.data?.id);
+      for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
+        contribution.assertNotRetired?.({ entityName: name, fields, db, id: event.data?.id });
+      }
       const row: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(event.data ?? {})) {
         if (key === '__workbench') continue;
@@ -175,9 +166,11 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
           row[key] = value;
         }
       }
+      let textCodec: ReturnType<typeof textStateCodecViaContribution> | null = null;
       for (const [fieldName, descriptor] of Object.entries(fields)) {
         if (descriptor.kind === 'crdt' && descriptor.type === 'text') {
-          row[fieldName] = JSON.stringify(textCheckpoint(createTextState()));
+          textCodec ??= textStateCodecViaContribution();
+          row[fieldName] = JSON.stringify(textCodec.checkpoint(textCodec.create()));
         }
       }
       for (const [fieldName, { compute }] of storedComputedFields) {
@@ -194,8 +187,10 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
         db.prepare(
           `INSERT INTO ${table} (${cols.map(quoteColumn).join(', ')}) VALUES (${cols.map((c) => `:${c}`).join(', ')})`,
         ).run(row);
-        const init = initializeAnnotatedText({ name, fields, event, db, row, asyncSeed });
-        if (init instanceof Promise) return init;
+        for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
+          const init = contribution.initializeProjection?.({ entityName: name, fields, event, db, row, asyncSeed });
+          if (init instanceof Promise) return init;
+        }
         getLog().debug('dispatch', `${name}.created`, { id: row.id ?? event.data?.id });
       }
     } else if (handle.kind === eventHandle.EventKind.updated) {
@@ -254,7 +249,9 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
       // atomic, so a committed removal can never leave the anchor missing.
       const existingRow = id ? (event[CASCADE_PREIMAGE] as Row | undefined) ?? rawRow(db, table, id) : undefined;
       if (existingRow) captureDeletedRowAnchor(db as Parameters<typeof captureDeletedRowAnchor>[0], name, id as string, existingRow, event.committedAt as string);
-      cleanupAnnotatedTextProtectedTargets(db, name, fields, id);
+      for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
+        contribution.cleanupOnRemove?.({ entityName: name, fields, db, id });
+      }
       db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
       getLog().debug('dispatch', `${name}.removed`, { id });
     }

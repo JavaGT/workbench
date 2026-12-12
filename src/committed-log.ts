@@ -16,7 +16,7 @@ import { canonicalStringify } from './canonical-json.ts';
 import { liveRevisionTableDDL } from './live-revision.ts';
 import { invalidationLedgerTableDDL } from './invalidation-ledger.ts';
 import { sweepFactDependencies } from './private-action-fact-dependency.ts';
-import { readV16Brand, v16AdmissionNonce, v16CapabilityBytesDigest, parseStoredV16OperatedEvent, serializeV16OperatedEvent, type OperatedWireEnvelope } from './annotated-text-operated-event.ts';
+import { logEventCodecViaContribution } from './strategy/index.ts';
 import { compositeJournalDDL, pruneCompositeChanges } from './composite-journal.ts';
 import { STORAGE_ENVELOPE_PREFIX, maybeEnvelopeStoredPayload, unwrapStoredPayloadText } from './storage-envelope.ts';
 
@@ -188,78 +188,10 @@ export function readSeq(db: CursorDatabase | null | undefined, scope: string): n
   return cursorReadSeq(db, scope);
 }
 
-/**
- * The ONE log-row decoder (Finding 1). Every `_Log.eventData` read goes
- * through here: version-16 rows are dispatched through the strict stored
- * parser — duplicate keys, noncanonical bytes, and over-limits fail closed
- * with fixed opaque signatures BEFORE any value is produced — using the event
- * handle's entity/field for the error context; every other version keeps its
- * plain JSON.parse, and a malformed non-v16 row THROWS from here — this
- * decoder never degrades gracefully. Only `decodeConsumerLogRowData` below
- * catches plain parse errors for legacy consumers (v16 strictness failures
- * propagate through it unchanged). A v16-looking row whose type is not an
- * operated handle is rejected: raw v16 bytes may only ride on
- * `<entity>.<field>.operated`.
- */
-export function decodeLogRowData(row: LogRowLike): unknown {
-  // Storage-envelope unwrap (storage-envelope.ts): a gzip-enveloped row is
-  // decompressed to its EXACT original text first, so v16 canonicality and
-  // every plain-JSON rule below see the same bytes they always have. Old
-  // plain rows pass through unchanged — mixed histories decode by probe.
-  const text = unwrapStoredPayloadText(row.eventData as string | null);
-  if (!text) return null;
-  const probe: unknown = JSON.parse(text);
-  if (probe && typeof probe === 'object' && !Array.isArray(probe) && (probe as { version?: unknown }).version === 16) {
-    let entity = 'Unknown';
-    let field = 'unknown';
-    try {
-      const handle = parseEventType(row.eventType as string);
-      if (handle.kind === 'native' && handle.nativeName === 'operated') {
-        entity = handle.entity;
-        field = handle.field;
-      } else {
-        throw new Error('not an operated handle');
-      }
-    } catch {
-      throw new Error('v16 eventData reached a non-operated event type');
-    }
-    return parseStoredV16OperatedEvent(text, { entity, field });
-  }
-  return probe;
-}
-
-/**
- * Consumer-safe variant of the one log-row decoder for background effect
- * consumers (Finding 1, review round 2). Identical v16 strictness — a
- * tampered/duplicate-key/noncanonical v16 row throws the same fixed opaque
- * signatures — but a non-v16 row's malformed JSON degrades to `fallback`
- * exactly as those consumers behaved before, preserving their existing
- * error boundaries.
- */
-export function decodeConsumerLogRowData(row: LogRowLike, fallback: Record<string, unknown>): Record<string, unknown> {
-  try {
-    const decoded = decodeLogRowData(row);
-    return (decoded && typeof decoded === 'object' && !Array.isArray(decoded)
-      ? decoded as Record<string, unknown>
-      : fallback);
-  } catch (error) {
-    // Only genuine v16 strictness failures propagate; plain JSON errors on
-    // non-v16 rows keep the consumer's legacy degrade-to-fallback behavior.
-    // A malformed STORAGE ENVELOPE is neither: an envelope that fails to
-    // decompress is corruption of a replay-authoritative row, so it throws
-    // exactly like v16 strictness instead of degrading (fail closed).
-    const text = row.eventData as string | null;
-    if (typeof text === 'string' && text.startsWith(STORAGE_ENVELOPE_PREFIX)) {
-      throw error;
-    }
-    let probe: unknown;
-    try { probe = text ? JSON.parse(text) : undefined; } catch { return fallback; }
-    if (probe && typeof probe === 'object' && !Array.isArray(probe) && (probe as { version?: unknown }).version === 16) {
-      throw error;
-    }
-    return fallback;
-  }
-}
+export { decodeConsumerLogRowData, decodeLogRowData } from './log-row-decoder.ts';
+import { decodeLogRowData } from './log-row-decoder.ts';
+import type { LogRowLike } from './log-row-decoder.ts';
+export type { LogRowLike } from './log-row-decoder.ts';
 
 // eventsFor — every event for an actionId (dedupe), raw rows with eventData parsed, ordered by scope + seq.
 export function eventsFor(db: DbHandle, actionId: string): LogEvent[] {
@@ -604,6 +536,7 @@ function pruneObsoleteV16Claims(db: DbHandle): number {
     scope: string; seq: number; eventType: string; eventData: string; actionId: string;
   }>;
   const retained = new Set<string>();
+  const pruneCodec = logEventCodecViaContribution();
   let uncertain = false;
   for (const row of rows) {
     let text: string;
@@ -615,8 +548,8 @@ function pruneObsoleteV16Claims(db: DbHandle): number {
       uncertain = true;
       continue;
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
-      || (parsed as { version?: unknown }).version !== 16) continue;
+    if (!pruneCodec) { uncertain = true; continue; }
+    if (!pruneCodec.isVersionedProbe(parsed)) continue;
     let entity: string;
     let field: string;
     try {
@@ -629,9 +562,9 @@ function pruneObsoleteV16Claims(db: DbHandle): number {
       continue;
     }
     try {
-      const canonical = serializeV16OperatedEvent(parsed as OperatedWireEnvelope);
+      const canonical = pruneCodec.serialize(parsed);
       const id = (parsed as { id?: unknown }).id;
-      retained.add(v16AdmissionNonce({
+      retained.add(pruneCodec.admissionNonce({
         owningScope: row.scope,
         entity,
         field,
@@ -721,14 +654,6 @@ export interface LogEvent extends LogRow {
   data: Record<string, unknown> | null;
 }
 
-export interface LogRowLike {
-  scope: unknown;
-  seq: unknown;
-  eventType: unknown;
-  eventData: unknown;
-  actionId: unknown;
-  committedAt: unknown;
-}
 
 export interface AppendedEvent {
   scope: string;
@@ -759,12 +684,15 @@ export interface AppendedEvent {
 // stringify.
 function serializeAppendedEventData(db: DbHandle, event: AppendedEvent): string {
   const data = event.data as Record<string, unknown> | undefined;
-  if (data && typeof data === 'object' && !Array.isArray(data) && data.version === 16) {
+  const appendedCodec = logEventCodecViaContribution();
+  if (data && typeof data === 'object' && !Array.isArray(data)
+    && (appendedCodec ? appendedCodec.isVersionedProbe(data) : data.version === 16)) {
+    if (!appendedCodec) throw new Error('versioned operated eventData requires the plugin log-event codec (not engaged)');
     // Canonicalize the incoming datum FIRST (bounded accounting applies to any
     // claimant).
-    const canonical = serializeV16OperatedEvent(data as OperatedWireEnvelope);
+    const canonical = appendedCodec.serialize(data);
     const documentId = typeof data.id === 'string' ? data.id : '';
-    const bytesDigest = v16CapabilityBytesDigest(canonical);
+    const bytesDigest = appendedCodec.bytesDigest(canonical);
 
     // Durable one-shot claim (Findings 3+4, review rounds 2-3): the claim row
     // is written in the SAME transaction as the _Log insert. ROLLBACK removes
@@ -773,7 +701,7 @@ function serializeAppendedEventData(db: DbHandle, event: AppendedEvent): string 
     // Distinct actions with identical bytes carry distinct nonces and are both
     // admitted; replay/reuse of one action's nonce fails forever. Binding:
     // owning scope + entity + field + document + exact bytes + action id.
-    const nonce = resolveAdmissionNonce(event, data, canonical, documentId);
+    const nonce = resolveAdmissionNonce(event, data, canonical, documentId, appendedCodec);
     let claimChanges: number;
     try {
       const claimed = prepareCached(db,
@@ -806,7 +734,7 @@ function serializeAppendedEventData(db: DbHandle, event: AppendedEvent): string 
 //    match the re-serialized bytes. Its nonce comes from the brand itself.
 //  - capability: a pipeline-copied envelope (brand stripped by Object.keys)
 //    carries the nonce on the appended event frame.
-function resolveAdmissionNonce(event: AppendedEvent, data: Record<string, unknown>, canonical: string, documentId: string): string {
+function resolveAdmissionNonce(event: AppendedEvent, data: Record<string, unknown>, canonical: string, documentId: string, codec: NonNullable<ReturnType<typeof logEventCodecViaContribution>>): string {
   const handle = event.handle as { entity?: unknown; field?: unknown } | undefined;
   const identity = {
     owningScope: typeof event.scope === 'string' ? event.scope : '',
@@ -818,8 +746,8 @@ function resolveAdmissionNonce(event: AppendedEvent, data: Record<string, unknow
   // The nonce is a pure function of the FULL append identity, so it can be
   // re-derived and VERIFIED here — a forged/random nonce fails this equality
   // exactly like a missing one, with no distinguishing oracle.
-  const expected = v16AdmissionNonce(identity, canonical);
-  const branded = readV16Brand(data);
+  const expected = codec.admissionNonce(identity, canonical);
+  const branded = codec.readBrand(data);
   if (branded !== null) {
     if (canonical !== branded.eventDataText || branded.nonce !== expected) {
       throw new Error('noncanonical operated v16 eventData reached _Log');

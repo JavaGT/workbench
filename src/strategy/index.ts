@@ -5,6 +5,8 @@ import { ORDERED_SIDE_TABLE_STRATEGY } from './ordered.ts';
 import { LOG_SIDE_TABLE_STRATEGY } from './log.ts';
 import { EPHEMERAL_SIDE_TABLE_STRATEGY } from './ephemeral.ts';
 import { FTS_STRATEGY } from '../fts-strategy.ts';
+import { FIELD_KIND_CONTRIBUTIONS, fieldKindContribution } from './registry.ts';
+export { FIELD_KIND_CONTRIBUTIONS, compiledMetadataForDescriptor, fieldKindContribution, registerFieldKindContribution, isContributedDeleteFact, parseContributedDeleteFact, logEventCodecViaContribution, authoringStreamViaContribution, normalizeOperatedViaContribution, projectRecipientSnapshotViaContribution, recipientRedactionsViaContribution, buildFoldEnvelopesViaContribution, createCaretLiveViaContribution, familyCheckpointCodecViaContribution, historySessionViaContribution, assertOffsetEditViaContribution, parseAnnotationTransitionViaContribution, canonicalOperationViaContribution, textStateCodecViaContribution, owningScopeForContributedField } from './registry.ts';
 
 // Shared strategy helpers. Re-exported here so consumers that import from the
 // strategy barrel (annotated-text-admit, auth/invitation via side-table-strategy)
@@ -205,6 +207,21 @@ export interface FieldKindDeltaContext {
   readonly entityHasContributedKind: boolean;
 }
 
+export interface FieldKindDdlContext {
+  readonly entity: string;
+  readonly fieldName: string;
+  readonly descriptor: FieldDescriptor;
+  readonly fields: Readonly<Record<string, FieldDescriptor>>;
+}
+
+export interface FieldKindOwningScopeContext {
+  readonly entity: FieldKindEntity;
+  readonly fieldName: string;
+  readonly descriptor: FieldDescriptor;
+  readonly fields: Readonly<Record<string, FieldDescriptor>>;
+  readonly row: FieldKindRow;
+}
+
 export interface FieldKindSnapshotEntity extends FieldKindEntity {
   deserializeRow(row: FieldKindRow): FieldKindRow;
 }
@@ -240,51 +257,96 @@ export interface FieldKindContribution {
   isOperationEvent?(context: FieldKindOperationContext): boolean;
   /** Whether this kind requires the delta projection to be skipped. */
   suppressesDelta?(context: FieldKindDeltaContext): boolean;
+  /** DDL statements for one field of this kind, or null when the kind owns none. */
+  ddlForField?(context: FieldKindDdlContext): readonly string[] | null;
+  /** Owning scope key for a row of this kind, or null when the kind owns none. Resolver errors propagate (fail closed). */
+  resolveOwningScope?(context: FieldKindOwningScopeContext): string | null;
+  /** Compiler-produced metadata for a validated descriptor of this kind, or null. */
+  compiledMetadataFor?(descriptor: FieldDescriptor): unknown;
+  /** Register extra CRUD handlers on the generated handler map (called once per entity compile). */
+  registerCrudHandlers?(context: { record: any; handlers: Record<string, any>; cursorPolicy: Record<string, string> }): void;
+  /** Extract create-time import metadata for fields of this kind from the create payload. */
+  extractCreateImports?(context: { entityName: string; fields: Readonly<Record<string, FieldDescriptor>>; payload: Record<string, unknown> }): Record<string, unknown>;
+  /** Attach this kind's create metadata onto the row being created. */
+  attachCreateMetadata?(context: { entityName: string; fields: Readonly<Record<string, FieldDescriptor>>; imports: Record<string, unknown>; data: Record<string, unknown> }): void;
+  /** Canonicalize a native text operation payload (crdt/text apply path). */
+  canonicalOperation?(operation: unknown): unknown;
+  /** Extra projection event types contributed by this kind for an entity. */
+  projectionEventTypes?(entityName: string, fields: Readonly<Record<string, FieldDescriptor>>): readonly string[];
+  /** Apply a committed event to storage; true when this kind handled it. */
+  projectionApply?(context: { entityName: string; fields: Readonly<Record<string, FieldDescriptor>>; handle: unknown; event: unknown; db: unknown }): boolean;
+  /** Guard a created event against this kind's retired/deleted state. */
+  assertNotRetired?(context: { entityName: string; fields: Readonly<Record<string, FieldDescriptor>>; db: unknown; id: unknown }): void;
+  /** Initialize kind-owned storage after the entity row insert; may return a promise (async seeding). */
+  initializeProjection?(context: { entityName: string; fields: Readonly<Record<string, FieldDescriptor>>; event: unknown; db: unknown; row: Record<string, unknown>; asyncSeed: boolean }): void | Promise<void>;
+  /** Clean up kind-owned storage when an entity row is removed. */
+  cleanupOnRemove?(context: { entityName: string; fields: Readonly<Record<string, FieldDescriptor>>; db: unknown; id: unknown }): void;
+  /** Pure text-state checkpoint codec shared by crdt/text fields. */
+  textStateCodec?: {
+    create(): unknown;
+    restore(serialized: unknown): unknown;
+    apply(state: unknown, operation: unknown): unknown;
+    checkpoint(state: unknown): unknown;
+    materialize(state: unknown): unknown;
+  };
+  /** Compact family-checkpoint codec for stored continuous families. */
+  familyCheckpointCodec?: {
+    restore(serialized: unknown): unknown;
+    serializeCompact(state: unknown): string;
+  };
+  /** Validate declared actions for entities carrying this kind (app assembly). */
+  validateActionDeclarations?(entities: Iterable<unknown>): void;
+  /** Compile a registered composed action for this kind, or null when not applicable. */
+  compileComposedAction?(declaration: any, entities: Map<string, any>, db: unknown): any;
+  /** Create the mutation-admission seam for this kind, or null when not applicable. */
+  createMutationAdmission?(context: { entities: Map<string, any>; registration: unknown }): any;
+  /** Create the kernel seam (history actions, policies, authorize/admit hooks) for this kind. */
+  createKernelSeam?(entities: Map<string, any>): any;
+  /** Strict stored-event codec for versioned log payloads owned by this kind. */
+  logEventCodec?: {
+    isVersionedProbe(value: unknown): boolean;
+    parseStored(text: string, context: { entity: string; field: string }): unknown;
+    serialize(envelope: unknown): string;
+    bytesDigest(canonical: string): string;
+    admissionNonce(identity: unknown, canonical: string): string;
+    readBrand(data: unknown): { eventDataText: string; nonce: string } | null;
+  };
+  /** Authoring stream/lease lifecycle owned by this kind (live authoring sessions). */
+  authoringStream?: {
+    ensureStream(args: any): any;
+    ensureLease(args: any): any;
+    hashClientNonce(nonce: string): string;
+    resolveStream(args: any): any;
+    resolveLease(args: any): any;
+    acknowledgeAndPruneSnapshot(args: any): any;
+    countLiveLeases(db: unknown, prefix: string, streamId: string): number;
+    limits: { readonly maxLeasesPerStream: number };
+  };
+  /** Normalize a committed operated event for live fold; throws on invalid input. */
+  normalizeOperated?(data: unknown, context: { entity: string; field: string }): any;
+  /** Project a recipient-safe snapshot for a document row. */
+  projectRecipientSnapshot?(context: any): Promise<any>;
+  /** Redactions embedded in a recipient snapshot projection. */
+  recipientRedactions?(snapshot: unknown): readonly unknown[];
+  /** Build fold envelopes for a committed event, or null to fall through. */
+  buildFoldEnvelopes?(context: any, deps: any): Promise<any>;
+  /** Create the ephemeral caret-presence live seam for this kind. */
+  createCaretLive?(context: any): any;
+  /** Storage/history session identity for a document of this kind. */
+  historySession?(session: string, identity: { entity: string; field: string; documentId: string }): string;
+  /** Strict v9 offset-edit payload validation; returns the validated command, throws on invalid. */
+  assertOffsetEditPayload?(entity: string, fieldName: string, payload: unknown): any;
+  /** Parse an annotation transition postimage pair; throws on invalid input. */
+  parseAnnotationTransition?(value: unknown): unknown;
+  /** Canonical-check a delete-contribution fact owned by this kind. */
+  isDeleteFact?(value: unknown): boolean;
+  /** Parse a delete-contribution fact owned by this kind; throws on invalid input. */
+  parseDeleteFact?(value: unknown): unknown;
   /** Delivery reason a generic layer emits when this kind needs a fresh snapshot. */
   readonly snapshotControlReason?: string;
 }
 
-// The registry is owned by this module; kind modules contribute themselves when
-// they load (strategy/index must not import a kind). Registration is a module-load
-// concern, never a per-request one.
-//
-// `scope-sql` (a transitive strategy dependency) loads `annotated-text-field`, so
-// a kind can register while this module's dependencies are still evaluating. The
-// hoisted function/`var` bindings keep that cycle safe — a `const` Map would still
-// be in its temporal dead zone at registration time. FIELD_KIND_CONTRIBUTIONS is
-// a frozen snapshot refreshed on registration, so readers always see a frozen
-// array while the registry itself stays extensible.
-var fieldKindRegistryState: Map<string, FieldKindContribution> | undefined;
-
-function fieldKindRegistry(): Map<string, FieldKindContribution> {
-  if (fieldKindRegistryState === undefined) fieldKindRegistryState = new Map();
-  return fieldKindRegistryState;
-}
-
-function fieldKindSnapshot(): readonly FieldKindContribution[] {
-  return Object.freeze([...fieldKindRegistry().values()]);
-}
-
-export var FIELD_KIND_CONTRIBUTIONS: readonly FieldKindContribution[] = fieldKindSnapshot();
-
-export function registerFieldKindContribution(contribution: FieldKindContribution): void {
-  if (!contribution || typeof contribution !== 'object'
-    || typeof contribution.kind !== 'string' || contribution.kind.length === 0) {
-    throw new TypeError('field-kind contribution requires a non-empty kind');
-  }
-  const registry = fieldKindRegistry();
-  const existing = registry.get(contribution.kind);
-  if (existing === contribution) return;
-  if (existing !== undefined) {
-    throw new Error(`field-kind contribution '${contribution.kind}' is already registered`);
-  }
-  registry.set(contribution.kind, contribution);
-  FIELD_KIND_CONTRIBUTIONS = fieldKindSnapshot();
-}
-
-export function fieldKindContribution(kind: unknown): FieldKindContribution | undefined {
-  return typeof kind === 'string' ? fieldKindRegistry().get(kind) : undefined;
-}
+// Registry core lives in ./registry.ts (leaf module); re-exported above.
 
 /** The delivery reason declared by the kind owning any field of `fields`, if any. */
 export function fieldKindSnapshotControlReason(
@@ -306,11 +368,11 @@ export function hasFieldKindFeature(
 }
 
 export function validateFieldKindEntities(entity: string, fields: Readonly<Record<string, FieldDescriptor>>): void {
-  for (const contribution of fieldKindRegistry().values()) contribution.validateEntityFields?.(entity, fields);
+  for (const contribution of FIELD_KIND_CONTRIBUTIONS) contribution.validateEntityFields?.(entity, fields);
 }
 
 export function resolveFieldKindEventScope(entity: FieldKindEntity, payload: FieldKindRow): string | null {
-  for (const contribution of fieldKindRegistry().values()) {
+  for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
     if (typeof contribution.resolveEntityEventScope !== 'function') continue;
     const field = Object.values(entity.fields ?? {}).find((descriptor) => descriptor?.kind === contribution.kind);
     if (!field) continue;
@@ -321,7 +383,7 @@ export function resolveFieldKindEventScope(entity: FieldKindEntity, payload: Fie
 }
 
 export function markFieldKindProjections(projection: object, fields: Readonly<Record<string, FieldDescriptor>>): void {
-  for (const contribution of fieldKindRegistry().values()) contribution.markEntityProjection?.(projection, fields);
+  for (const contribution of FIELD_KIND_CONTRIBUTIONS) contribution.markEntityProjection?.(projection, fields);
 }
 
 export function isFieldKindOperationEvent(
@@ -334,7 +396,7 @@ export function isFieldKindOperationEvent(
 }
 
 export function suppressesFieldKindDelta(context: FieldKindDeltaContext): boolean {
-  return [...fieldKindRegistry().values()].some((contribution) => contribution.suppressesDelta?.(context) === true);
+  return [...FIELD_KIND_CONTRIBUTIONS].some((contribution) => contribution.suppressesDelta?.(context) === true);
 }
 
 // ---------------------------------------------------------------------------

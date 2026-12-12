@@ -130,7 +130,7 @@ export function canonicalJsonEqual(left: unknown, right: unknown): boolean {
 }
 
 /** Parse a validated canonical delete contribution through the W1 parser. */
-import { parseDeleteFact, isDeleteFact } from './annotated-text-delete-history.ts';
+import { isContributedDeleteFact, parseContributedDeleteFact } from './strategy/index.ts';
 
 /**
  * Construct the compound-origin envelope assigned to the internal
@@ -147,7 +147,7 @@ export function constructCompoundOriginEnvelope<ApplicationFact = unknown>({
   if (!Array.isArray(contributions)) throw invalidEnvelope('contributions must be an array');
   for (let index = 0; index < contributions.length; index += 1) {
     const contribution = contributions[index];
-    if (!isDeleteFact(contribution)) throw invalidEnvelope(`contribution[${index}] is not a canonical annotated contribution`);
+    if (!isContributedDeleteFact(contribution)) throw invalidEnvelope(`contribution[${index}] is not a canonical annotated contribution`);
   }
   const envelope: CompoundOriginEnvelope<ApplicationFact> = deepFreeze({
     version: COMPOUND_ENVELOPE_VERSION,
@@ -177,7 +177,7 @@ export function constructCompoundCompensationEnvelope<ApplicationFact = unknown>
   if (!Array.isArray(contributions)) throw invalidEnvelope('contributions must be an array');
   for (let index = 0; index < contributions.length; index += 1) {
     const contribution = contributions[index];
-    if (!isDeleteFact(contribution)) throw invalidEnvelope(`contribution[${index}] is not a canonical annotated contribution`);
+    if (!isContributedDeleteFact(contribution)) throw invalidEnvelope(`contribution[${index}] is not a canonical annotated contribution`);
   }
   validateLinkage(linkage);
   const envelope: CompoundCompensationEnvelope<ApplicationFact> = deepFreeze({
@@ -329,7 +329,7 @@ export function parseCompoundContributionFact(raw: unknown): CompoundContributio
   const contributionsRaw = raw.contributions;
   if (!Array.isArray(contributionsRaw)) throw invalidEnvelope('contributions must be an array');
   const contributions = contributionsRaw.map((entry, index) => {
-    const parsed = parseDeleteFact(entry);
+    const parsed = parseContributedDeleteFact<{ contribution: { annotations: Array<{ id: string }> } }>(entry);
     if (parsed.contribution.annotations.some((image, i, array) => array.findIndex((other) => other.id === image.id) !== i)) {
       throw invalidEnvelope(`contribution[${index}] carries a duplicate annotation handle`);
     }

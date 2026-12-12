@@ -138,7 +138,7 @@ interface WorkbenchOptions {
   operationalConsumers?: readonly unknown[];
   blobLifecycle?: unknown;
   blobRecycle?: { root: string };
-  annotatedTextAdmission?: import('./annotated-text-admission.ts').AnnotatedTextAdmissionDeclaration;
+  annotatedTextAdmission?: unknown; // opaque to core; the engaged plugin interprets it
   /**
    * Run full per-table `PRAGMA integrity_check(table)` over every settled
    * census relation during cold boot. Defaults to `false` to avoid O(DB size)

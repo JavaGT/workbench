@@ -13,33 +13,17 @@ import {
 } from '../field-strategy.ts';
 import { scopeOf } from '../scope-handle.ts';
 import * as eventHandles from '../event-handle.ts';
-import { canonicalTextOp } from '../annotated-text.ts';
-import { fieldKindContribution, resolveFieldKindEventScope } from '../strategy/index.ts';
-// Arms the field-kind registry for standalone CRUD/dispatch entry points.
-import '../annotated-text-field.ts';
+import { canonicalOperationViaContribution, FIELD_KIND_CONTRIBUTIONS, fieldKindContribution, resolveFieldKindEventScope, type FieldKindContribution } from '../strategy/index.ts';
 import { CASCADE_DESCENDANT, CASCADE_PREAUTHORIZED, CASCADE_PREIMAGE } from './removal-cascade.ts';
 import { admitRowTransition, flooredFieldNames } from '../field-admission.ts';
 import { write } from '../grant.ts';
 import { forbidden } from '../outcome.ts';
 import { admitsInvitationRemoval, admitInvitationAcceptance } from '../auth/invitation-acceptance-authority.ts';
 import { rawRow } from './query.ts';
-import {
-  ANNOTATED_COMPENSATION_INPUT,
-  assertV9AnnotatedTextOffsetEditPayload,
-  attachAnnotatedTextCreateMetadata,
-  createdAnnotationFromMarker,
-  extractAnnotatedTextCreateImports,
-  registerAnnotatedTextCrudHandlers,
-} from '../annotated-text-crud.ts';
 import type { DbHandle } from '../driver.ts';
 import type { AuthorizationAdapter } from '../authorization-adapter.ts';
 
 export const CRUD_CURSOR_POLICY = Symbol('workbench.crud-cursor-policy');
-export {
-  ANNOTATED_COMPENSATION_INPUT,
-  assertV9AnnotatedTextOffsetEditPayload,
-  createdAnnotationFromMarker,
-};
 
 // The generated lifecycle handlers run on the dispatch pipeline's handler
 // context (see pipeline-commit.ts CommitHandlerContext): `db` is the driver
@@ -142,7 +126,14 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
         throw new ValidationError(`${name}.__workbench is reserved for framework event metadata`);
       }
       const { id: requestedId, ...fieldsPayload } = payload;
-      const annotatedImports = extractAnnotatedTextCreateImports(name, fields, fieldsPayload);
+      const annotatedImports: Record<string, unknown> = {};
+      const createImportsByKind: Array<readonly [FieldKindContribution, Record<string, unknown>]> = [];
+      for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
+        if (!contribution.extractCreateImports) continue;
+        const mine = contribution.extractCreateImports({ entityName: name, fields, payload: fieldsPayload }) ?? {};
+        createImportsByKind.push([contribution, mine] as const);
+        Object.assign(annotatedImports, mine);
+      }
       for (const [fieldName, descriptor] of Object.entries(fields) as Array<[string, any]>) {
         if (descriptor.kind === 'crdt' && descriptor.type === 'text' && fieldName in fieldsPayload) {
           throw new ValidationError(`${name}.${fieldName} accepts native operations only; create the row then dispatch ${name}.${fieldName}.apply`);
@@ -167,7 +158,9 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
       }
       const data = materializeCreateDefaults(record, { ...validatedFields, id });
       if (ownerField) data[ownerField] = principal?.id;
-      attachAnnotatedTextCreateMetadata(fields, annotatedImports, data);
+      for (const [contribution, mine] of createImportsByKind) {
+        contribution.attachCreateMetadata?.({ entityName: name, fields, imports: mine, data });
+      }
       // Field write floor (#192 create path): mirror of the update floor,
       // evaluated against the proposed row; only caller-supplied fields are
       // floored (framework defaults are not the caller's write).
@@ -464,7 +457,9 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
   }
   Object.defineProperty(handlers[`${name}.remove`], 'inTransaction', { value: true });
 
-  registerAnnotatedTextCrudHandlers({ record, handlers, cursorPolicy });
+  for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
+    contribution.registerCrudHandlers?.({ record, handlers, cursorPolicy });
+  }
 
   for (const [fieldName, descriptor] of Object.entries(fields) as Array<[string, any]>) {
     if (descriptor.kind !== 'crdt' || descriptor.type !== 'text') continue;
@@ -472,7 +467,7 @@ export function createCrudHandlers({ record, sideTableStrategyEntries, condition
       if (!payload || typeof payload.id !== 'string' || Object.keys(payload).length !== 2 || !Object.hasOwn(payload, 'operation')) {
         throw new ValidationError(`${name}.${fieldName}.apply requires exactly { id, operation }`);
       }
-      const operation = canonicalTextOp(payload.operation);
+      const operation = canonicalOperationViaContribution(payload.operation);
       const handle = eventHandles.native(name, fieldName, 'applied');
       return [{ handle, type: handle.type, scope: scopeOf(name, payload.id).key, data: { id: payload.id, operation } }];
     };

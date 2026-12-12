@@ -26,7 +26,7 @@ import { fieldHandle, bindReadScope } from '../scope-sql.ts';
 import { compileEntityAuthz } from '../authz.ts';
 import { getLog } from '../log.ts';
 import {
-  serializeField, validateMutation, flattenStruct, mergeStructValue,
+  serializeField, validateMutation, flattenStruct, mergeStructValue, NON_STRATEGY_FIELD_KINDS,
 } from '../field-strategy.ts';
 import { materializeStoredRow } from './materialize-row.ts';
 import { action, event } from '../pipeline.ts';
@@ -44,13 +44,9 @@ import { createCrudHandlers, materializeCreateDefaults } from './crud.ts';
 import { installEntityQueries, rawRow } from './query.ts';
 import { validateScheduleTrigger, autoStateScheduleTrigger, stateEffectEntries, assertSqlIdentifier, mintToken } from './schedule-compile.ts';
 import {
-  hasFieldKindFeature,
-  resolveFieldKindEventScope,
-  validateFieldKindEntities,
+  FIELD_KIND_CONTRIBUTIONS, fieldKindContribution, hasFieldKindFeature,
+  resolveFieldKindEventScope, validateFieldKindEntities,
 } from '../strategy/index.ts';
-// Kind modules register their contributions at load; arming the registry here
-// keeps entity compilation correct even when ddl.ts is not on the import path.
-import '../annotated-text-field.ts';
 import { scopeOf } from '../scope-handle.ts';
 import { normalizeTierDeclaration } from '../live-tier.ts';
 
@@ -334,9 +330,12 @@ export function entity<const Name extends string, const Declaration extends Reco
     if (descriptor?.unique === true) addUnique([fieldName], `field '${fieldName}' unique`);
   }
 
-  // Field kinds that need compile-time validation contribute it through the
-  // registry; the compiler owns no per-kind validation branches.
   validateFieldKindEntities(name, fields);
+  for (const [fieldName, descriptor] of Object.entries(fields)) {
+    const { kind, type } = (descriptor as { kind?: unknown; type?: unknown } | undefined) ?? {};
+    const needsPlugin = (typeof kind === 'string' && kind !== 'ephemeral' && NON_STRATEGY_FIELD_KINDS.has(kind) && !fieldKindContribution(kind)) || (kind === 'crdt' && type === 'text' && !FIELD_KIND_CONTRIBUTIONS.some((c) => c.textStateCodec));
+    if (needsPlugin) throw new Error(`field '${name}.${fieldName}' kind '${String(kind)}' requires its plugin contribution registered; import the package entry (workbench) that loads it`);
+  }
 
   const { registry, readScope, scopeAst, clauses } = compileEntityAuthz(name, {
     fields,

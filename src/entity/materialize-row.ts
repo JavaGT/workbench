@@ -1,5 +1,5 @@
 import { deserializeField, NON_STRATEGY_FIELD_KINDS, structCellColumn, verifyHash, type FieldDescriptor } from '../field-strategy.ts';
-import { materializeText, restoreTextCheckpoint } from '../annotated-text.ts';
+import { textStateCodecViaContribution } from '../strategy/index.ts';
 import { reportSwallowedError } from '../log.ts';
 
 // Convert one SQLite result into the field values an application declared.
@@ -19,8 +19,9 @@ export function materializeStoredRow(
     if (descriptor.kind === 'crdt' && descriptor.type === 'text') {
       if (!Object.prototype.hasOwnProperty.call(row, fieldName)) continue;
       const checkpoint = JSON.parse(row[fieldName] as string);
-      const state = restoreTextCheckpoint(checkpoint);
-      row[fieldName] = materializeText(state);
+      const codec = textStateCodecViaContribution();
+      const state = codec.restore(checkpoint);
+      row[fieldName] = codec.materialize(state);
       continue;
     }
     if (descriptor.kind === 'struct') {

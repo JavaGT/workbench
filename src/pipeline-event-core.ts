@@ -11,7 +11,16 @@ import type { EventIdentityHandle } from './event-handle.ts';
 import type {
   EffectTriggerEvent, RegistryEffectEntry, TargetEvent,
 } from './effect-runtime.ts';
-import type { PendingTarget } from './annotated-text-admission.ts';
+// Structural pending-target shape the annotated-mutation seam carries
+// through before/after. The owning plugin produces richer field/image
+// values; the core pipeline only stores and hands them back, so the core
+// type stays structural and imports nothing from any plugin.
+export interface PendingTargetLike {
+  readonly field: unknown;
+  readonly documentId: string;
+  readonly scope: string;
+  readonly images: ReadonlyMap<string, unknown>;
+}
 
 // One internal event shape for the in-txn core: handler-emitted events carry
 // type/scope/data, eventWithParsedHandle attaches the handle, and
@@ -137,11 +146,11 @@ export interface MutationAdmission {
       principal: unknown;
       payload: unknown;
       now: string;
-    }): readonly PendingTarget[] | null;
+    }): readonly PendingTargetLike[] | null;
     after(context: {
       db: DbHandle;
       events: readonly PipelineEvent[];
-      state: readonly PendingTarget[] | null;
+      state: readonly PendingTargetLike[] | null;
       actionId: string;
       actionType: unknown;
       scope: unknown;

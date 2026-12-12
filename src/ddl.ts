@@ -19,12 +19,12 @@
 //   log          → {Entity}_{field} ({Entity}_id, ...entry sub-fields)
 //   ephemeral   → {Entity}_{field} ({Entity}_id, client_id)
 import type { DbHandle } from './driver.ts';
-import { fieldShapeError, isMainTableField, storedColumnsOf } from './field-strategy.ts';
+import { fieldShapeError, isMainTableField, NON_STRATEGY_FIELD_KINDS, storedColumnsOf } from './field-strategy.ts';
+import { fieldKindContribution, type FieldDescriptor as StrategyFieldDescriptor } from './strategy/index.ts';
 import { sideTableDDL } from './side-table-strategy.ts';
 import { actionReceiptHistoryIndexDDL } from './committed-log.ts';
 import { quoteIdent, defineSqliteSchema } from './sqlite-schema.ts';
 import { frameworkDdlDeclarations, FRAMEWORK_CURSOR_SCHEMA_SPEC } from './framework-table-names.ts';
-import { annotatedTextDDL, annotatedTextAuthoringStreamDDL } from './annotated-text-field.ts';
 
 function assertIdentifier(name: string, label: string): void {
   if (typeof name !== 'string' || name.length === 0 || name.includes('\0')) {
@@ -338,9 +338,22 @@ export function generateSideTableDDL(entity: DdlEntity): string[] {
     } else if (descriptor.indexed === 'fts') {
       const ftsDDL = sideTableDDL(entity, name, descriptor);
       if (ftsDDL) statements.push(ftsDDL);
-    } else if (descriptor.kind === 'annotatedText') {
-      statements.push(...annotatedTextDDL(entity.name, name, descriptor, fields));
-      statements.push(...annotatedTextAuthoringStreamDDL(entity.name, name));
+    } else {
+      // Kinds that own their storage (non-strategy kinds) contribute DDL
+      // through the field-kind registry; the core never imports the kind.
+      const contributed = fieldKindContribution(descriptor.kind)?.ddlForField?.({
+        entity: entity.name,
+        fieldName: name,
+        descriptor: descriptor as unknown as StrategyFieldDescriptor,
+        fields: fields as unknown as Readonly<Record<string, StrategyFieldDescriptor>>,
+      });
+      if (contributed) {
+        statements.push(...contributed);
+      } else if (NON_STRATEGY_FIELD_KINDS.has(descriptor.kind)) {
+        // ephemeral is handled by the side-table branch above, so reaching
+        // here means a DDL-owning kind whose plugin is not engaged.
+        throw new Error(`field kind '${descriptor.kind}' owns its DDL via a contribution, but none is registered for ${entity.name}.${name}; import the plugin module that registers it`);
+      }
     }
   }
 

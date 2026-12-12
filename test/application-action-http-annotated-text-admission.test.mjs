@@ -1,3 +1,7 @@
+// Engages the plugin assembly (annotated-text contribution registration)
+// before exercising leaf modules that resolve hooks through the registry.
+import '../build/internal.mjs';
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { admitsApplicationHttpAction } from '../build/application-action-http.mjs';

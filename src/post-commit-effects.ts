@@ -5,8 +5,7 @@
 import type { DbHandle } from './driver.ts';
 import { writeQueueForDatabase } from './pipeline-write-queue.ts';
 import { recordFactDependencies } from './private-action-fact-dependency.ts';
-import { isDeleteFact } from './annotated-text-delete-history.ts';
-import { parseAnnotationTransition } from './annotation-transition.ts';
+import { isContributedDeleteFact, parseAnnotationTransitionViaContribution } from './strategy/index.ts';
 import { decodeLogRowData } from './committed-log.ts';
 import {
   applicationPrivateFactView,
@@ -166,7 +165,7 @@ function annotatedPrivateFact(fact: PrivateFactLike): boolean {
   // the undo payload. Canonicality is delegated to the exact-key parser so
   // this gate can never drift from the algebra module. Checked BEFORE the v2
   // gate because v3 facts carry their own version contract.
-  if (fact.kind === 'annotated-text.delete-contribution') return isDeleteFact(fact as unknown);
+  if (fact.kind === 'annotated-text.delete-contribution') return isContributedDeleteFact(fact);
   if (fact.version !== 2 || typeof fact.documentId !== 'string' || fact.documentId.length === 0) return false;
   if (fact.kind === 'annotated-text.contribution') {
     const contributionKeys = ['version', 'kind', 'documentId', 'contribution',
@@ -176,7 +175,7 @@ function annotatedPrivateFact(fact: PrivateFactLike): boolean {
     if (!exactKeys(fact, contributionKeys) || !annotatedContribution(fact.contribution) || !factLevelOverlapValid(fact)) return false;
     if (Object.hasOwn(fact, 'annotationTransition')) {
       try {
-        parseAnnotationTransition((fact as { annotationTransition?: unknown }).annotationTransition);
+        parseAnnotationTransitionViaContribution((fact as { annotationTransition?: unknown }).annotationTransition);
       } catch {
         return false;
       }

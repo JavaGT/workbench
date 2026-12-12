@@ -358,6 +358,37 @@ test('revoke-at-flush: a grant flip before the paced flush drops the buffer and 
   }
 });
 
+test('removal discards buffered pace cells instead of draining them (no re-authorization behind the batch)', async (t) => {
+  const { app, db, subscribeWS } = await boot(t);
+  const ws = await subscribeWS('alice', {
+    fields: { activeStroke: true }, pace: { coalesce: { window: 500, by: 'latest-wins' } },
+  });
+  try {
+    const burst = await app.batch([{
+      type: 'Canvas.activeStroke.set',
+      payload: { owner: 'c1', client: 'alice', cells: { points: [{ x: 1, y: 1 }], color: 'doomed' } },
+    }], { principal: ALICE });
+    assert.equal(burst.ok, true, `burst committed (${JSON.stringify(burst)})`);
+    await sleep(150); // catch-up accepted the seq into the pace buffer
+    const removed = await app.batch([
+      { type: 'Canvas.remove', payload: { id: 'c1' } },
+    ], { principal: ALICE });
+    assert.equal(removed.ok, true, `removal committed (${JSON.stringify(removed)})`);
+    const removedSeq = db.prepare("SELECT MAX(seq) AS seq FROM _Log WHERE scope = 'Canvas:c1'").get().seq;
+    const frames = await ws.collectUntilSeq(removedSeq);
+    assert.equal(JSON.stringify(frames).includes('doomed'), false, 'buffered cells never delivered on the removal batch');
+    assert.equal(
+      frames.some((f) => f.event?.type === 'Canvas.activeStroke.set'), false,
+      'no cells frame rides the terminal removal',
+    );
+    assert.ok(frames.some((f) => f.event?.type === 'Canvas.removed'), 'terminal removal still delivered');
+    await sleep(600);
+    assert.equal(JSON.stringify(ws.drainAll()).includes('doomed'), false, 'no late timer flush after removal');
+  } finally {
+    ws.close();
+  }
+});
+
 test('reconnect: buffered cells are not replayed after resubscribe; fresh sets flow again', async (t) => {
   const { writerRow, setSeqs, subscribeWS } = await boot(t);
   const first = await subscribeWS('alice', {

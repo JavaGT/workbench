@@ -444,7 +444,8 @@ export function createOwnedLiveDelivery({ db, entities, mayVerb, authorization, 
     },
     // Public subscribers always acknowledge before any durable batch drains.
     subscribe(input: PublicSubscribeInput): Promise<PublicActivation> {
-      const { paused: _paused, signal, revoke, ...subscription } = (input ?? {}) as PublicSubscribeInput;
+      // ephemeralDelivery is stripped here by design: the public seam never selects the variant (only a WebSocket subscribe spec on the core does).
+      const { paused: _paused, signal, revoke, ephemeralDelivery: _ephemeralDelivery, ...subscription } = (input ?? {}) as PublicSubscribeInput & { ephemeralDelivery?: unknown };
       if (!signal || typeof signal.addEventListener !== 'function') {
         throw new Error('live delivery subscription requires an AbortSignal');
       }

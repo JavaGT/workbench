@@ -49,7 +49,13 @@
 //     buffer and terminates the subscription through the core's one removal
 //     path (revoke-at-flush). An in-batch flush (before a following lifecycle
 //     envelope in the same catch-up iteration) rides that iteration's fresh
-//     re-authorization instead.
+//     re-authorization instead. Batches with NO such re-authorization behind
+//     them — a terminal-removal batch (the row is gone) and an over-budget
+//     resync demotion — DISCARD buffered cells rather than draining them:
+//     cells are never delivered on an authorization the batch never earned.
+//     Delayed flushes are serialized per subscription and re-check
+//     pending-ness after re-authorization, so a flush never interleaves
+//     out of order with an in-flight catch-up.
 //   - Reconnect: a WebSocket resubscribe starts at the scope's current seq
 //     (core `after`), so missed ephemeral seqs are never replayed; a
 //     one-shot catch-up answers resync/snapshot recovery and snapshots carry
@@ -173,7 +179,10 @@ export interface EphemeralPaceGate {
   noteSkipped(seq: number): void;
   // Coalesced buffered envelopes in seq order, for appending ahead of the next
   // non-ephemeral envelope. Rides the caller's already-fresh re-authorization.
-  drain(): unknown[];
+  // With { discard: true } the buffers are dropped instead (no re-authorization
+  // backs the batch — terminal removal, over-budget resync demotion): cells
+  // buffered under an earlier authorization never ride a batch that has none.
+  drain(options?: { discard?: boolean }): unknown[];
   // Extend seqSpan lo over accounted skips (and clear skips a spanned/resync
   // envelope covers). Envelopes keep their identity keys; only the span moves.
   account(envelopes: unknown[]): unknown[];
@@ -188,6 +197,24 @@ interface BufferEntry {
   lastSeq: number;
   timer: ReturnType<typeof setTimeout> | null;
   owed: boolean;
+}
+
+// True only for an envelope that actually IS a projected cells envelope for
+// this field/event: type `event`, matching event type, cells present under
+// the field key. The pace gate must key on this, not on the committed event
+// class alone — the builder also answers field-set events with resync
+// envelopes (annotated-text entities, composite scopes, foreign entities),
+// and a resync buffered as if it were cells would be re-authorized as a
+// cells flush and could spuriously revoke the subscription.
+export function isEphemeralCellsEnvelope(envelope: unknown, field: string, eventType: unknown): boolean {
+  if (!envelope || typeof envelope !== 'object') return false;
+  const env = envelope as { type?: unknown; event?: { type?: unknown; data?: unknown } };
+  if (env.type !== 'event') return false;
+  const event = env.event;
+  if (!event || event.type !== eventType) return false;
+  const data = event.data;
+  return !!data && typeof data === 'object' && !Array.isArray(data)
+    && Object.prototype.hasOwnProperty.call(data, field);
 }
 
 function envelopeSpan(envelope: unknown): [number, number] | null {
@@ -237,6 +264,16 @@ export function createEphemeralPaceGate(spec: ResolvedEphemeralDeliverySpec, dep
     return entry;
   }
 
+  // Delayed flushes are serialized per subscription: concurrent per-field
+  // timer flushes (or a timer flush racing flushOwed) must never deliver out
+  // of seq order or interleave with an in-flight catch-up batch.
+  let flushChain: Promise<void> = Promise.resolve();
+  function enqueueFlush(field: string): Promise<void> {
+    const run = () => flushField(field);
+    flushChain = flushChain.then(run, run);
+    return flushChain;
+  }
+
   async function flushField(field: string): Promise<void> {
     // Never deliver concurrently with an in-flight catch-up batch: owe the
     // flush instead (the core re-invokes flushOwed when the batch settles).
@@ -245,11 +282,20 @@ export function createEphemeralPaceGate(spec: ResolvedEphemeralDeliverySpec, dep
       if (pending) pending.owed = true;
       return;
     }
-    const entry = take(field);
-    if (!entry || disposed || !deps.isActive()) return;
+    if (!buffers.has(field) || disposed || !deps.isActive()) return;
     let allowed = false;
     try { allowed = await deps.reauthorize(field); } catch { allowed = false; }
     if (!deps.isActive()) return;
+    // A catch-up started while re-authorization was in flight: owe again.
+    // The entry is still buffered (nothing taken yet), so nothing is lost
+    // or delivered twice; the settles-time flushOwed picks it up.
+    if (deps.isPending()) {
+      const pending = buffers.get(field);
+      if (pending) pending.owed = true;
+      return;
+    }
+    const entry = take(field);
+    if (!entry) return; // drained into a batch meanwhile — already delivered there
     if (!allowed) { deps.onDenied(); return; }
     try {
       await deps.deliver(account([coalesced(entry)]));
@@ -260,15 +306,7 @@ export function createEphemeralPaceGate(spec: ResolvedEphemeralDeliverySpec, dep
 
   function onTimer(field: string): void {
     if (disposed || !deps.isActive()) return;
-    // A catch-up is in flight for this subscription: delivering now could
-    // interleave frames out of seq order. Owe the flush; the core drains it
-    // the moment the pending catch-up settles (flushOwed in its finally).
-    if (deps.isPending()) {
-      const entry = buffers.get(field);
-      if (entry) entry.owed = true;
-      return;
-    }
-    void flushField(field);
+    void enqueueFlush(field);
   }
 
   return {
@@ -290,23 +328,23 @@ export function createEphemeralPaceGate(spec: ResolvedEphemeralDeliverySpec, dep
     noteSkipped(seq) {
       if (skippedFrom === null) skippedFrom = seq;
     },
-    drain() {
+    drain(options) {
       if (buffers.size === 0) return [];
       const entries = [...buffers.entries()].sort((a, b) => a[1].firstSeq - b[1].firstSeq);
       buffers.clear();
       const envelopes: unknown[] = [];
       for (const [, entry] of entries) {
         if (entry.timer !== null) { clearTimeout(entry.timer); entry.timer = null; }
-        envelopes.push(coalesced(entry));
+        if (!options?.discard) envelopes.push(coalesced(entry));
       }
-      return account(envelopes);
+      return options?.discard ? [] : account(envelopes);
     },
     account,
     async flushOwed() {
       if (disposed || !deps.isActive()) return;
       const owed = [...buffers.entries()].filter(([, entry]) => entry.owed).map(([field]) => field);
       for (const field of owed) {
-        await flushField(field);
+        await enqueueFlush(field);
         if (disposed || !deps.isActive()) return;
       }
     },

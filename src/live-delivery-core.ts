@@ -23,7 +23,7 @@ import { readRevision } from './live-revision.ts';
 import { readDeletedRowAnchor } from './deleted-row-anchor.ts';
 import { isTerminalRemovalEvent } from './event-handle.ts';
 import { readableFieldNames } from './field-admission.ts';
-import { createEphemeralPaceGate, ephemeralFieldSetField, resolveEphemeralDeliverySpec } from './live-delivery-ephemeral.ts';
+import { createEphemeralPaceGate, ephemeralFieldSetField, isEphemeralCellsEnvelope, resolveEphemeralDeliverySpec } from './live-delivery-ephemeral.ts';
 import type { EphemeralDeliveryInput, EphemeralPaceGate, ResolvedEphemeralDeliverySpec } from './live-delivery-ephemeral.ts';
 import { createScopeRevocationPublisher, revocationKeyOf, revocationMatchesSub } from './live-delivery-revocation.ts';
 import type { AuthorizationAdapter } from './authorization-adapter.ts';
@@ -666,7 +666,7 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
           const envelope = pendingResync ?? { type: 'resync', entity: handle.entity, id: handle.id, seq: sub.cursor, reason: 'recipient-snapshot-required' };
           try { await sub.deliver([envelope]); }
           catch (err) { log?.error?.('live', 'delivery callback threw', { scope: sub.scope, err: String(err) }); removeSub(subId); throw new Error(`delivery callback threw for scope '${sub.scope}'`); }
-          sub.ephemeralGate?.account([envelope]);
+          sub.ephemeralGate?.drain({ discard: true }); sub.ephemeralGate?.account([envelope]);
           if (pendingResync && sub.resyncEnvelope === pendingResync) sub.resyncEnvelope = null;
         };
         // Catch-up budget (#332): re-authorized (terminal-removal batches bypass). Over-budget: deliver only the resync envelope, cursor unmoved. The pre-decode arm skips the page read entirely; the post-read arm still catches commits landing during reauthorization.
@@ -709,12 +709,9 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
             ? ephemeralFieldSetField(sub.entityRec, event.eventType ?? event.type)
             : null;
           let appended: unknown[];
-          if (ephField) {
-            if (projected.length === 0) { gate!.noteSkipped(event.seq); appended = []; }
-            else appended = gate!.offer(ephField, projected[0] as Record<string, unknown>);
-          } else {
-            appended = gate ? [...gate.drain(), ...gate.account(projected)] : projected;
-          }
+          if (ephField && projected.length === 0) { gate!.noteSkipped(event.seq); appended = []; }
+          else if (ephField && isEphemeralCellsEnvelope(projected[0], ephField, event.eventType ?? event.type)) appended = gate!.offer(ephField, projected[0] as Record<string, unknown>);
+          else appended = gate ? [...gate.drain({ discard: terminalRemoval }), ...gate.account(projected)] : projected;
           batch.push(...appended);
           if (auth && !projectedOverBudget) {
             for (const envelope of appended) {

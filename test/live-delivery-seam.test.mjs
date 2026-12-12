@@ -1539,3 +1539,58 @@ test('scope-anchored foreign event resyncs on the anchor scope; wrong-scope even
     await sleep(50);
   }
 });
+
+test('annotated entity: ephemeral field-set resyncs are delivered per event, never pace-buffered as cells', async () => {
+  const db = new DatabaseSync(':memory:');
+  executeFrameworkDDL(db);
+  db.exec(`CREATE TABLE Doc (id TEXT PRIMARY KEY, title TEXT)`);
+  db.prepare(`INSERT INTO Doc (id, title) VALUES ('d1', 'hello')`).run();
+  appendEvent(db, 'Doc:d1', 1, 'Doc.created', { id: 'd1', title: 'hello' });
+
+  const httpServer = http.createServer();
+  const live = createWebSocketLiveDelivery(httpServer, {
+    mayVerb: async () => true,
+    principalOf: () => ({ type: 'user', id: 'u1' }),
+    db,
+    resolveEntity: (name) => name === 'Doc' ? builderEntity('Doc', {
+      title: { kind: 'value' },
+      body: { kind: 'annotatedText' },
+      cursor: { kind: 'ephemeral', cells: { x: true } },
+    }) : null,
+    log: null,
+  });
+  httpServer.listen(0);
+  const port = httpServer.address().port;
+
+  try {
+    const ws = await openRawWS(port);
+    // Pace selectable independently of interest: a windowed subscriber with
+    // no field interest on an annotated-text entity. The builder answers
+    // cursor.set with the annotated snapshot-control resync — the gate must
+    // NOT buffer that resync as if it were cells (which would coalesce the
+    // two seqs into one late frame and re-authorize it as a cells flush).
+    ws.send(JSON.stringify({
+      type: 'subscribe', entity: 'Doc', id: 'd1', pace: { profile: '15fps' },
+    }));
+    const ack = await ws.nextMessage();
+    assert.equal(ack?.type, 'subscribed', `expected subscribed but got ${JSON.stringify(ack)}`);
+
+    const consumer = live.createConsumer();
+    appendEvent(db, 'Doc:d1', 2, 'Doc.cursor.set', { owner: 'd1', client: 'u1', cells: { x: 1 } });
+    await consumer([{ scope: 'Doc:d1' }]);
+    appendEvent(db, 'Doc:d1', 3, 'Doc.cursor.set', { owner: 'd1', client: 'u1', cells: { x: 2 } });
+    await consumer([{ scope: 'Doc:d1' }]);
+
+    const first = await ws.nextResync();
+    const second = await ws.nextResync();
+    assert.ok(first && second, 'both field-set events answered with resyncs (subscription not revoked)');
+    assert.deepEqual([first.seq, second.seq], [2, 3], 'one resync per event — never coalesced as cells');
+    assert.equal(first.reason, 'annotated-text-snapshot-required');
+    assert.equal(JSON.stringify([first, second]).includes('"x"'), false, 'cells never cross on an annotated entity');
+    ws.close();
+  } finally {
+    live.close();
+    httpServer.close();
+    await sleep(50);
+  }
+});

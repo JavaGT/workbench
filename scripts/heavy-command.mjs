@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Serialize heavyweight check/test commands machine-wide so concurrent agents
 // queue instead of colliding (load spikes, Vite-cache thrash, benchmark
 // contamination). Consensus design:

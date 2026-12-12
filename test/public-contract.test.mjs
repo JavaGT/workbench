@@ -152,15 +152,17 @@ for (const { dts, runtime } of DECLARATION_ENTRYPOINTS) {
 test('the packed package exposes the supported runtime contract', () => {
   const consumer = mkdtempSync(join(tmpdir(), 'workbench-public-contract-'));
   try {
-    const packJson = execFileSync(
-      'npm',
-      ['pack', '--json', '--pack-destination', consumer],
+    // Bun-native pack+install (no npm on PATH required): `bun pm pack`
+    // runs prepack (emit) and --quiet prints the tarball path last.
+    const packOut = execFileSync(
+      process.execPath,
+      ['pm', 'pack', '--destination', consumer, '--quiet'],
       { cwd: root, encoding: 'utf8' },
     );
-    const [{ filename }] = JSON.parse(packJson);
+    const tarball = join(consumer, packOut.trim().split('\n').pop().split('/').pop());
     execFileSync(
-      'npm',
-      ['install', '--ignore-scripts', '--no-package-lock', join(consumer, filename)],
+      process.execPath,
+      ['add', tarball],
       { cwd: consumer, stdio: 'pipe' },
     );
 

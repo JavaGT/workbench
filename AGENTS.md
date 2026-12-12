@@ -101,7 +101,10 @@ Map of modules to loops: `docs/architecture-map.md`.
   driver branch, no node:test runner, no Node CI jobs. The `ws` package remains
   as a library running on Bun inside `listen()`'s HTTP-server skin;
   `Bun.serve` hosts use `live-delivery-bun-ws.ts` instead. Adding a second
-  runtime back needs a consumer who actually runs it.
+  runtime back needs a consumer who actually runs it. CI installs use
+  standalone pnpm; pnpm may still invoke runner-provided Node for dependency
+  lifecycle scripts (e.g. esbuild's postinstall) — no Workbench code, test,
+  or typecheck runs on Node.
 
 ### Grammar modules are load-bearing
 

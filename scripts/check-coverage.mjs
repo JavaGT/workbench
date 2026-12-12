@@ -10,6 +10,10 @@ import { spawn } from 'node:child_process';
 const MAX_FAILURE_CHARS = 12_000;
 const MAX_FAILURE_LINES = 80;
 const keepLog = process.env.WORKBENCH_KEEP_TEST_LOGS === '1';
+const deadlineMs = (() => {
+  const v = Number(process.env.WORKBENCH_TEST_DEADLINE_MS ?? 20 * 60_000);
+  return Number.isFinite(v) && v > 0 ? v : 20 * 60_000;
+})();
 
 const threshold = Number.parseFloat(process.argv[2] ?? '85');
 if (Number.isNaN(threshold)) {
@@ -34,11 +38,28 @@ const child = spawn(process.execPath, [
   cwd: process.cwd(),
   env: process.env,
   stdio: ['ignore', output, output],
+  detached: process.platform !== 'win32',
 });
 
 const result = await new Promise((resolve) => {
-  child.once('error', (error) => resolve({ error }));
-  child.once('close', (code, signal) => resolve({ code, signal }));
+  let settled = false;
+  let timedOut = false;
+  const stopChild = (signal) => {
+    try { process.kill(-child.pid, signal); } catch { child.kill(signal); }
+  };
+  const timer = setTimeout(() => {
+    timedOut = true;
+    stopChild('SIGTERM');
+    setTimeout(() => stopChild('SIGKILL'), 5_000).unref?.();
+  }, deadlineMs);
+  const finish = (value) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    resolve({ ...value, timedOut });
+  };
+  child.once('error', (error) => finish({ error }));
+  child.once('close', (code, signal) => finish({ code: timedOut ? 124 : code, signal }));
 });
 closeSync(output);
 
@@ -47,6 +68,7 @@ const log = readFileSync(logPath, 'utf8');
 if (result.code !== 0 || result.error) {
   console.error(`FAIL bun test --coverage (${seconds}s${result.signal ? `, signal ${result.signal}` : ''})`);
   if (result.error) console.error(result.error.message);
+  if (result.timedOut) console.error(`Command exceeded its ${deadlineMs}ms deadline; sent SIGTERM, then SIGKILL after 5s if needed.`);
 
   const logLines = log.split('\n');
   const failLines = logLines.filter((line) => /^\(fail\)|AssertionError|error:/.test(line));
@@ -56,7 +78,9 @@ if (result.code !== 0 || result.error) {
   if (excerpt.length < relevant.length) console.error('... failure output truncated; inspect the full log for all failures.');
   console.error(`Full log: ${logPath}`);
 
-  if (result.signal) {
+  if (result.timedOut) {
+    process.exitCode = 124;
+  } else if (result.signal) {
     process.kill(process.pid, result.signal);
   } else {
     process.exitCode = result.code ?? 1;

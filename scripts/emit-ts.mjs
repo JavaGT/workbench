@@ -1,4 +1,6 @@
 // Emit runtime .mjs modules from typed src/**/*.ts sources into build/.
+// Note: esbuild strips comments and normalizes quotes in emitted files,
+// so tests must never assert on comment text in build/ or public/ leaves.
 // Types are stripped with esbuild's TypeScript transform (already a
 // devDependency), so this emitter runs on Bun — the only supported
 // runtime — with no Node-only APIs. The published package ships plain

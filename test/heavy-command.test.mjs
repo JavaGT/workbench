@@ -102,7 +102,7 @@ test('CLI: next run proceeds past a crashed slot (missing owner) and releases it
 	const marker = join(LOCK_ROOT, 'cli-marker.txt');
 	const result = spawnSync(
 		process.execPath,
-		[SCRIPT, '--timeout-seconds', '5', 'node', '-e', "require('node:fs').writeFileSync(process.env.MARKER, 'ok')"],
+		[SCRIPT, '--timeout-seconds', '5', process.execPath, '-e', "require('node:fs').writeFileSync(process.env.MARKER, 'ok')"],
 		{
 			encoding: 'utf8',
 			env: { ...process.env, SCOPE_HEAVY_LOCK_DIR: root, MARKER: marker },

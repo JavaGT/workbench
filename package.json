@@ -59,6 +59,7 @@
 		"test": "pnpm emit:ts && bun scripts/run-tests.mjs",
 		"test:bun": "bun test test/w8-bun-ws-streaming.test.mjs test/w7-bun-cutover-parity.test.mjs test/admission-bun-packaging.test.mjs test/sqlite-cross-runtime.test.mjs test/sqlite-crash-boundaries.test.mjs test/backup-crash.test.mjs test/sqlite-adapter-lifecycle.test.mjs test/sqlite-adapter-memory.test.mjs test/sqlite-adapter-ownership.test.mjs",
 		"test:tear": "tear test test/tear/note-commit.tear.ts --runs 200",
+		"test:tear:host": "tear test --host 'bun test/tear/note-host-process.mjs' --runs 200",
 		"test:tear:node": "tear test --host 'bun test/tear/note-host-process.mjs' --runs 200",
 		"test:tear:jobs": "tear test test/tear/job-queue.tear.ts --runs 200",
 		"bench": "bun bench/hot-path.mjs",

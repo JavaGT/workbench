@@ -17,6 +17,7 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 11
+          standalone: true
       - run: pnpm install --frozen-lockfile
       # One run gates both tests and coverage: check-coverage.mjs runs the
       # full bun suite with --coverage and fails below its 85% threshold
@@ -40,6 +41,7 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 11
+          standalone: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm run lint
 
@@ -53,6 +55,7 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 11
+          standalone: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
       - run: pnpm run typecheck:browser

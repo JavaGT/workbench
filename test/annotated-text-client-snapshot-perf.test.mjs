@@ -78,12 +78,10 @@ function measureP95CpuMs() {
 // contention. GitHub Actions sets CI=true, so CI scales the budget to
 // 120 ms: comfortably above the worst observed runner sample, yet still
 // catches a further ~2× regression over the runner baseline.
-const LOCAL_NODE_P95_BUDGET_MS = 40;
 const LOCAL_BUN_P95_BUDGET_MS = 60;
 const CI_P95_BUDGET_MS = 120;
 const isCI = Boolean(process.env.CI);
-const isBun = Boolean(process.versions.bun);
-const p95BudgetMs = isCI ? CI_P95_BUDGET_MS : (isBun ? LOCAL_BUN_P95_BUDGET_MS : LOCAL_NODE_P95_BUDGET_MS);
+const p95BudgetMs = isCI ? CI_P95_BUDGET_MS : LOCAL_BUN_P95_BUDGET_MS;
 
 test(`36k-word / 72k-annotation materialization stays under the ${p95BudgetMs} ms p95 budget`, () => {
   const measured = measureP95CpuMs();

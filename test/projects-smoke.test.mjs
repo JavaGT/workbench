@@ -80,7 +80,7 @@ function loadSample(file) {
     // through the test runner under Bun; plain `bun <file>` refuses.
     const isTestSample = readFileSync(file, 'utf8').includes("from 'node:test'")
       || readFileSync(file, 'utf8').includes('from "node:test"');
-    const childArgs = process.versions.bun && isTestSample ? ['test', file] : [file];
+    const childArgs = isTestSample ? ['test', file] : [file];
     const child = spawn(process.execPath, childArgs, {
       cwd,
       detached: process.platform !== 'win32',

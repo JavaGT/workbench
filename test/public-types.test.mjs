@@ -11,14 +11,17 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 test('the packed package typechecks a strict consumer without ambient shims', () => {
   const consumer = mkdtempSync(join(tmpdir(), 'workbench-public-types-'));
   try {
-    const [{ filename }] = JSON.parse(execFileSync(
-      'npm',
-      ['pack', '--json', '--pack-destination', consumer],
+    // Bun-native pack+install (no npm on PATH required); see
+    // public-contract.test.mjs for why the last stdout line is the path.
+    const packOut = execFileSync(
+      process.execPath,
+      ['pm', 'pack', '--destination', consumer, '--quiet'],
       { cwd: root, encoding: 'utf8' },
-    ));
+    );
+    const tarball = join(consumer, packOut.trim().split('\n').pop().split('/').pop());
     execFileSync(
-      'npm',
-      ['install', '--ignore-scripts', '--no-package-lock', join(consumer, filename)],
+      process.execPath,
+      ['add', tarball],
       { cwd: consumer, stdio: 'pipe' },
     );
     copyFileSync(join(root, 'type-test/public-api.ts'), join(consumer, 'public-api.ts'));
@@ -40,8 +43,8 @@ test('the packed package typechecks a strict consumer without ambient shims', ()
     let failure = null;
     try {
       execFileSync(
-        join(root, 'node_modules/.bin/tsc'),
-        ['--project', join(consumer, 'tsconfig.json')],
+        process.execPath,
+        [join(root, 'node_modules/typescript/bin/tsc'), '--project', join(consumer, 'tsconfig.json')],
         { cwd: consumer, encoding: 'utf8', stdio: 'pipe' },
       );
     } catch (error) {

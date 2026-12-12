@@ -167,6 +167,83 @@ test('strict JSON copies keep __proto__ as data and preserve null-prototype obje
   assert.equal(Object.getPrototypeOf(projectedNull[0].payload), null);
 });
 
+test('recipient record accessors are rejected without invoking getters, including changing and throwing getters', () => {
+  const accessorRecord = (key, get) => {
+    const record = { id: 'safe-1', family: 'words', formatVersion: 1, payload: { visibleChars: 7 } };
+    Object.defineProperty(record, key, { enumerable: true, configurable: true, get });
+    return record;
+  };
+  let payloadCalls = 0;
+  assert.throws(
+    () => project({ measurements: canonical(['m-1']), hook: () => [accessorRecord('payload', () => { payloadCalls += 1; return { visibleChars: 7 }; })] }),
+    /invalid recipient record/,
+  );
+  assert.equal(payloadCalls, 0);
+  let changingCalls = 0;
+  assert.throws(
+    () => project({
+      measurements: canonical(['m-1']),
+      hook: () => [accessorRecord('id', () => { changingCalls += 1; return changingCalls === 1 ? 'safe-1' : 'SECRET-id'; })],
+    }),
+    /invalid recipient record/,
+  );
+  assert.equal(changingCalls, 0);
+  let throwingCalls = 0;
+  let caught;
+  try {
+    project({
+      measurements: canonical(['m-1']),
+      hook: () => [accessorRecord('payload', () => { throwingCalls += 1; throw new Error('raw-boom'); })],
+    });
+  } catch (error) {
+    caught = error;
+  }
+  assert.equal(throwingCalls, 0);
+  assert.match(caught.message, /invalid recipient record/);
+  assert.equal(caught.message.includes('raw-boom'), false);
+});
+
+test('recipient records must be plain records with exactly four enumerable data keys', () => {
+  const base = () => ({ id: 'safe-1', family: 'words', formatVersion: 1, payload: {} });
+  const withSymbol = base();
+  withSymbol[Symbol('secret')] = 'x';
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: () => [withSymbol] }), /invalid recipient record/);
+  const nonEnumerable = base();
+  Object.defineProperty(nonEnumerable, 'id', { value: 'safe-1', enumerable: false, writable: true, configurable: true });
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: () => [nonEnumerable] }), /invalid recipient record/);
+  const classInstance = new (class Record { constructor() { Object.assign(this, base()); } })();
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: () => [classInstance] }), /invalid recipient record/);
+  const nullPrototype = Object.create(null);
+  Object.assign(nullPrototype, base());
+  assert.deepEqual(project({ measurements: canonical(['m-1']), hook: () => [nullPrototype] }), [
+    { id: 'safe-1', family: 'words', formatVersion: 1, payload: {} },
+  ]);
+});
+
+test('hook result list elements are read by descriptor, never through getters or iterators', () => {
+  let calls = 0;
+  const result = [{ id: 'safe-1', family: 'words', formatVersion: 1, payload: {} }];
+  Object.defineProperty(result, '0', {
+    enumerable: true,
+    configurable: true,
+    get() { calls += 1; return { id: 'safe-1', family: 'words', formatVersion: 1, payload: {} }; },
+  });
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: () => result }), /invalid recipient record/);
+  assert.equal(calls, 0);
+  const sparseResult = [];
+  sparseResult[1] = { id: 'safe-1', family: 'words', formatVersion: 1, payload: {} };
+  assert.throws(() => project({ measurements: canonical(['m-1']), hook: () => sparseResult }), /invalid recipient record/);
+});
+
+test('recipient records are rebuilt from descriptor values read once, so later mutation of the hook record cannot change the projection', () => {
+  const record = { id: 'safe-1', family: 'words', formatVersion: 1, payload: { visibleChars: 7 } };
+  const projected = project({ measurements: canonical(['m-1']), hook: () => [record] });
+  record.id = 'SECRET-id';
+  record.payload.visibleChars = 999;
+  assert.deepEqual(projected, [{ id: 'safe-1', family: 'words', formatVersion: 1, payload: { visibleChars: 7 } }]);
+  assert.notEqual(projected[0], record);
+});
+
 test('families are projected independently: a no-hook family is withheld while a hooked family discloses its returned records', () => {
   const measurements = [
     ...canonical(['SECRET-words']),

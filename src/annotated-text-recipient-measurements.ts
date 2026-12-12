@@ -64,18 +64,55 @@ function strictJsonCopy(value: unknown, seen: Set<object> = new Set()): unknown 
   }
 }
 
+function arrayElementValues(value: unknown[]): unknown[] | null {
+  try {
+    const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length');
+    if (lengthDescriptor === undefined || !('value' in lengthDescriptor)) return null;
+    const length = lengthDescriptor.value;
+    if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0) return null;
+    const entries: unknown[] = [];
+    for (let index = 0; index < length; index += 1) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+      if (descriptor === undefined || !('value' in descriptor)) return null;
+      entries.push(descriptor.value);
+    }
+    return entries;
+  } catch {
+    return null;
+  }
+}
+
 function recipientRecord(value: unknown, family: string, fail: (message: string) => never): RecipientMeasurementShape {
   const invalid = (): never => fail(`measurement family '${family}' recipient projection returned an invalid recipient record`);
   if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid();
-  const record = value as Record<string, unknown>;
-  const keys = Reflect.ownKeys(record);
-  if (keys.length !== 4 || keys.some((key) => typeof key !== 'string' || !['id', 'family', 'formatVersion', 'payload'].includes(key))) return invalid();
-  if (typeof record.id !== 'string' || record.id.length === 0) return invalid();
-  if (record.family !== family) return invalid();
-  if (typeof record.formatVersion !== 'number' || !Number.isSafeInteger(record.formatVersion) || record.formatVersion < 1) return invalid();
-  const payload = strictJsonCopy(record.payload);
+  let fields: Record<string, unknown> | null = null;
+  try {
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype === Object.prototype || prototype === null) {
+      const keys = Reflect.ownKeys(value);
+      const expectedKeys = ['id', 'family', 'formatVersion', 'payload'];
+      if (keys.length === 4 && keys.every((key) => typeof key === 'string') && expectedKeys.every((key) => keys.includes(key))) {
+        const collected: Record<string, unknown> = {};
+        let complete = true;
+        for (const key of expectedKeys) {
+          const descriptor = Object.getOwnPropertyDescriptor(value, key);
+          if (descriptor === undefined || !('value' in descriptor) || descriptor.enumerable !== true) { complete = false; break; }
+          Object.defineProperty(collected, key, { value: descriptor.value, enumerable: true, writable: true, configurable: true });
+        }
+        if (complete) fields = collected;
+      }
+    }
+  } catch {
+    fields = null;
+  }
+  if (fields === null) return invalid();
+  const { id, family: recordFamily, formatVersion, payload: rawPayload } = fields;
+  if (typeof id !== 'string' || id.length === 0) return invalid();
+  if (recordFamily !== family) return invalid();
+  if (typeof formatVersion !== 'number' || !Number.isSafeInteger(formatVersion) || formatVersion < 1) return invalid();
+  const payload = strictJsonCopy(rawPayload);
   if (payload === STRICT_JSON_INVALID) return fail(`measurement family '${family}' recipient projection is not strict JSON data`);
-  return { id: record.id, family: record.family, formatVersion: record.formatVersion, payload };
+  return { id, family: recordFamily, formatVersion, payload };
 }
 
 /**
@@ -130,7 +167,9 @@ export function projectMeasurementsForRecipient({ measurements, measurementConfi
     } catch { fail(`measurement family '${family}' recipient projection failed`); }
     if (result === undefined) continue;
     if (!Array.isArray(result)) return fail(`measurement family '${family}' recipient projection must return recipient records or undefined`);
-    for (const entry of result as unknown[]) {
+    const entries = arrayElementValues(result);
+    if (entries === null) return fail(`measurement family '${family}' recipient projection returned an invalid recipient record`);
+    for (const entry of entries) {
       const record = recipientRecord(entry, family, fail);
       if (seenIds.has(record.id)) fail(`measurement family '${family}' recipient projection returned duplicate id '${record.id}'`);
       seenIds.add(record.id);

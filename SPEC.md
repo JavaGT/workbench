@@ -19,8 +19,15 @@ shipped `scope` workbench proves is buildable) and
 **`projects/STRESS-TEST-FINDINGS.md`** (the 9-app synthesis, with per-app
 evidence under `projects/<name>/PAIN-POINTS.md`).
 
-> **Status: implemented.** The framework is built — zero-dependency (Node 26:
-> `node:http`/`crypto`/`sqlite`/`fs`), suite green under `node --test`. The
+> **Status: implemented.** The framework is built for Bun (CI pins Bun
+> 1.4.5;
+> node-compatible built-ins `node:http`/`crypto`/`fs`, native
+> `bun:sqlite`) plus six small runtime dependencies (`ws`, `cookie`,
+> `@mjackson/multipart-parser`, `msgpackr`, `rou3`, `lru-cache` — see
+> `package.json`). Bun only is the target runtime (owner decision,
+> 2026-12-13); removal of the legacy Node driver, Node test runner,
+> and Node CI jobs is a follow-up slice — see
+> `docs/testing-evaluation.md`. The
 > binding exemplars (`doc.mjs`, `gdoc.mjs`, `note.mjs`, `comment.mjs`,
 > `todo.mjs`, `session.mjs`) are running code. Some sections below still use
 > future tense from the original roadmap; prefer running code and DECISIONLOG

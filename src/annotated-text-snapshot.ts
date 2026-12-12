@@ -847,7 +847,10 @@ async function projectAnnotatedText({ db, entity, row, principal, fieldName, des
   // admission runs — never from snapshot readability, subscription admission,
   // or the presence of a live authoring session. The canonical document keeps
   // empty hints; only the recipient decisions carry the granted names.
-  const canWrite = principal == null ? false : await mayFieldOp(entity, fieldName, write, row, principal);
+  let canWrite = false;
+  if (principal != null) {
+    try { canWrite = await mayFieldOp(entity, fieldName, write, row, principal); } catch { canWrite = false; } // throwing write check: no hints
+  }
   profile?.('protector and field authorization await', performance.now() - started, { protectors: activeProtectors.length });
   const allProtectorsAllowed = protectors.every((protector) => protector.outcome === 'allow');
   const capabilityHints = canWrite ? Object.keys(meta.capabilityHandles ?? {}) : [];

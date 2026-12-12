@@ -35,6 +35,7 @@ import { read, write } from './grant.ts';
 import { mayFieldOp, mayRow } from './row-grant.ts';
 import type { EntityRecord } from './row-grant.ts';
 import type { AuthorizationAdapter } from './authorization-adapter.ts';
+import { getLog } from './log.ts';
 import type { Principal } from './principal.ts';
 
 function isRequestPrincipal(principal: unknown): boolean {
@@ -64,25 +65,58 @@ export async function mayReadField(
   authorization?: AuthorizationAdapter | null,
 ): Promise<boolean> {
   if (!isRequestPrincipal(principal)) return true;
-  if (authorization) {
-    const decision = await authorization.admit({
-      category: 'entity',
-      verb: 'read',
-      operation: 'read',
-      principal: principal as Principal,
-      entity,
-      row,
+  try {
+    if (authorization) {
+      const decision = await authorization.admit({
+        category: 'entity',
+        verb: 'read',
+        operation: 'read',
+        principal: principal as Principal,
+        entity,
+        row,
+        fieldName,
+        capability: read,
+        resourceId: rowId(row),
+      });
+      return decision?.admitted === true;
+    }
+    const descriptor = (entity?.fields ?? {})[fieldName] as { access?: unknown } | undefined;
+    if (typeof descriptor?.access !== 'function') {
+      return await mayRow(entity, 'read', row, principal);
+    }
+    return await mayFieldOp(entity, fieldName, read, row, principal);
+  } catch {
+    // Fail closed at the shared read-admission boundary: a throwing field
+    // check body (or a throwing/malformed adapter decision) denies THIS
+    // field — projection omits/redacts it, inference denies generically —
+    // and the thrown text never reaches the caller. The diagnostic names
+    // only the entity/field, never the exception or row data. Declaration/
+    // compile errors stay loud pre-serve; they never reach this runtime path.
+    getLog().debug('auth', 'field read admission failed; denying field', {
+      entity: entity?.name,
       fieldName,
-      capability: read,
-      resourceId: rowId(row),
     });
-    return decision.admitted;
+    return false;
   }
-  const descriptor = (entity?.fields ?? {})[fieldName] as { access?: unknown } | undefined;
-  if (typeof descriptor?.access !== 'function') {
-    return mayRow(entity, 'read', row, principal);
+}
+
+// The caller-supplied field names a write floor must consult: fields with
+// their own `.can`, plus — when an authorization adapter is wired — every
+// supplied field (the adapter decides plain fields too). Shared by the
+// create floor and the no-db update refusal so both name the same set.
+export function flooredFieldNames(
+  fields: Record<string, { access?: unknown } | undefined> | undefined,
+  suppliedNames: Iterable<string>,
+  authorization?: AuthorizationAdapter | null,
+): string[] {
+  const floored: string[] = [];
+  for (const fieldName of suppliedNames) {
+    const descriptor = fields?.[fieldName];
+    if (descriptor && (authorization || typeof descriptor.access === 'function') && !floored.includes(fieldName)) {
+      floored.push(fieldName);
+    }
   }
-  return mayFieldOp(entity, fieldName, read, row, principal);
+  return floored;
 }
 
 // The declared field names the principal can READ on this row — exactly the

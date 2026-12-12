@@ -163,6 +163,107 @@ test('a field admission denies with no-field-access when the field .can denies',
   assert.equal(d.reasonCode, 'no-field-access');
 });
 
+test('a factory mayRow denial governs field admission too (plain and protected fields, read and write)', async () => {
+  const Note = entity('Note', {
+    body: text(),
+    secret: text().can(async () => grant(read, write)),
+    owner: ref('User', { role: 'owner' }),
+    grant: () => [scope(({ is }) => is.owner()).can(async ({ is }) => (await is.owner()) ? grant(read, write, subscribe) : deny('no'))],
+  });
+  const adapter = createAuthorizationAdapter({ mayRow: async () => false });
+  for (const [verb, fieldName, capability] of [
+    ['read', 'secret', read],
+    ['update', 'secret', write],
+    ['read', 'body', read],
+    ['create', 'body', write],
+  ]) {
+    const d = await adapter.admit({
+      category: 'entity', verb, principal: alice, entity: Note, row: aliceRow,
+      fieldName, capability,
+    });
+    assert.equal(d.admitted, false, `${verb}/${fieldName} denied by the factory row decision`);
+    assert.equal(d.reasonCode, 'no-capability');
+  }
+});
+
+test('factory mayRow allow still requires the field decision (intersection, both must pass)', async () => {
+  const Note = entity('Note', {
+    body: text(),
+    secret: text().can(async () => deny('no field access')),
+    owner: ref('User', { role: 'owner' }),
+    grant: () => [scope(({ is }) => is.owner()).can(async ({ is }) => (await is.owner()) ? grant(read, write, subscribe) : deny('no'))],
+  });
+  const adapter = createAuthorizationAdapter({ mayRow: async () => true });
+  const denied = await adapter.admit({
+    category: 'entity', verb: 'read', principal: alice, entity: Note, row: aliceRow,
+    fieldName: 'secret', capability: read,
+  });
+  assert.equal(denied.admitted, false, 'row allowed but field .can denies');
+  assert.equal(denied.reasonCode, 'no-field-access');
+  const admitted = await adapter.admit({
+    category: 'entity', verb: 'read', principal: alice, entity: Note, row: aliceRow,
+    fieldName: 'body', capability: read,
+  });
+  assert.equal(admitted.admitted, true, 'row and plain-field inheritance both allow');
+});
+
+test('a custom fieldCapabilities policy can narrow but never widen past a denied row', async () => {
+  const adapter = createAuthorizationAdapter({
+    mayRow: async () => false,
+    fieldCapabilities: async () => ({ granted: true, capabilities: [read, write] }),
+  });
+  const d = await adapter.admit({
+    category: 'entity', verb: 'update', principal: alice, entity: ownedNote(), row: aliceRow,
+    fieldName: 'body', capability: write,
+  });
+  assert.equal(d.admitted, false, 'custom field grant cannot turn a denied row into allowed');
+});
+
+test('malformed factory/custom field decisions deny instead of admitting', async () => {
+  const malformedCaps = createAuthorizationAdapter({
+    mayRow: async () => true,
+    fieldCapabilities: async () => ({ granted: true, capabilities: 'write' }),
+  });
+  const d1 = await malformedCaps.admit({
+    category: 'entity', verb: 'update', principal: alice, entity: ownedNote(), row: aliceRow,
+    fieldName: 'body', capability: write,
+  });
+  assert.equal(d1.admitted, false);
+
+  const malformedGranted = createAuthorizationAdapter({
+    mayRow: async () => true,
+    fieldCapabilities: async () => ({ granted: 'yes', capabilities: [write] }),
+  });
+  const d2 = await malformedGranted.admit({
+    category: 'entity', verb: 'update', principal: alice, entity: ownedNote(), row: aliceRow,
+    fieldName: 'body', capability: write,
+  });
+  assert.equal(d2.admitted, false);
+
+  const truthyMayRow = createAuthorizationAdapter({ mayRow: async () => 'yes' });
+  const d3 = await truthyMayRow.admit({
+    category: 'entity', verb: 'read', principal: alice, entity: ownedNote(), row: aliceRow,
+    fieldName: 'body', capability: read,
+  });
+  assert.equal(d3.admitted, false, 'a non-boolean factory mayRow decision is malformed and denies');
+});
+
+test('the default adapter requires BOTH the row decision and the field decision', async () => {
+  const Note = entity('Note', {
+    body: text(),
+    secret: text().can(async () => grant(read, write)),
+    owner: ref('User', { role: 'owner' }),
+    grant: () => [scope(({ is }) => is.owner()).can(async ({ is }) => (await is.owner()) ? grant(read, write, subscribe) : deny('no'))],
+  });
+  const adapter = createAuthorizationAdapter();
+  const d = await adapter.admit({
+    category: 'entity', verb: 'read', principal: bob, entity: Note, row: aliceRow,
+    fieldName: 'secret', capability: read,
+  });
+  assert.equal(d.admitted, false, 'bob is row-denied on alice row even though the field .can grants');
+  assert.equal(d.reasonCode, 'no-capability');
+});
+
 test('a field admission admits when the field .can grants the capability', async () => {
   const Note = entity('Note', {
     body: text(),

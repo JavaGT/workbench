@@ -18,8 +18,7 @@ import { applyOffsetTextEdit } from './workbench-annotated-text-continuous.mjs';
 import { BLOCK_ID, displayPoint, displayPointFor, rootSpan, textWalker, wireDocumentOf } from './workbench-annotated-text-editor-dom.mjs';
 import { tryResolveRangesOffsets, shiftOffsetRangesOverEdit } from './workbench-annotated-text-snapshot.mjs';
 
-// The coordinate aggregator re-exports these from the editor, so the editor
-// keeps the bindings while the single implementation lives in the leaf module.
+// Keep the existing editor exports for callers that import these helpers here.
 export { changedRange, scalarEnd, scalarStart };
 
 // Project a caret offset through the single edit between `before` and `after`.

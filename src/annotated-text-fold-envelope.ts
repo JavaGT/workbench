@@ -181,16 +181,6 @@ function opsWellFormed(operations: any[], beforeFrontier: unknown): boolean {
   return sameFrontier(operations[0][4], beforeFrontier);
 }
 
-function scopeParts(scope: unknown): { entity: string | null; id: string | null } {
-  // The Scope-handle grammar is the one authority for scope-key parsing
-  // (fail-closed tryParseScopeKey): an ad-hoc split accepted empty ids
-  // ('Doc:' -> id ''), which then defeated the documentId fallback below,
-  // and dotted entity names the grammar rejects. Null here preserves this
-  // function's fall-through-to-document intent.
-  const parsed = tryParseScopeKey(scope as string);
-  return parsed ? { entity: parsed.entity, id: parsed.id } : { entity: null, id: null };
-}
-
 /**
  * Build a single recipient-authorized annotated-text fold envelope, or null when
  * this projector should fall through to the ordinary envelope grammar.

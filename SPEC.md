@@ -666,7 +666,7 @@ client-supplied id is a transport correlation id only — the client cannot supp
 its own identity.
 
 `package.json` declares `workbench`, `type: module`, with the package entry point
-at `build/index.mjs`; the browser client is `workbench/client` and the server-only
+at `build/index.mjs`; the browser client is `@workbench/client` (staged at pack time by `scripts/pack-packages.mjs`) and the server-only
 surface is `workbench/server`.
 
 ---

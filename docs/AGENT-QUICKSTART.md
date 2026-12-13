@@ -9,7 +9,7 @@ Follow links for depth; never load the archived history logs whole.
 | --- | --- | --- |
 | App API (`workbench`) | `src/index.ts` → `build/index.mjs` | entity/field/grant declarations; `workbench({ db })` |
 | Server helpers (`workbench/server`) | `src/server.ts` → `build/server.mjs` | sessions, jobs, blobs, migrations, live delivery |
-| Browser SDK (`workbench/client`) | `public/workbench-client.mjs` | zero-import LiveChannel / LiveList / store |
+| Browser SDK (`@workbench/client`) | `public/workbench-client.mjs` (staged into client package at pack time) | zero-import LiveChannel / LiveList / store |
 | UI bindings | `public/workbench-ui-bindings.mjs` | read-only reactive projections over the SDK |
 | Annotated text | `src/annotated-text*.ts`; `package.json` `exports` | 3 surfaces: `annotated-text`, `-coords`, `-authoring` (coords in `public/`) |
 | Where a module fits | `docs/architecture-map.md` | compile / commit / deliver / coat |

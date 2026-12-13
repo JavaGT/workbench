@@ -15,6 +15,17 @@ into the existing push/pin ritual.
 Changes since `v0.1.3` (`3546e35da0179300648ad1bdc8da149ee65690ec`). Version
 and tag are assigned at the next release.
 
+### Changed
+
+- Package split (breaking for tarball consumers): `workbench/client` is now
+  `@workbench/client` and `workbench/annotated-text*` are now
+  `@workbench/annotated-text` (+ `/annotated-text-coords`,
+  `/annotated-text-authoring` subpaths). Core `workbench` and
+  `workbench/server` specifiers are unchanged. Tarballs are staged by
+  `bun scripts/pack-packages.mjs` from one emit; consumers install all
+  three with local overrides for `workbench` + `@workbench/client`
+  (see `docs/package-split.md`). In-repo imports are unaffected.
+
 ### Added
 
 - `compileQueryRowFilter(compiled, entity)`: the JavaScript projection of a

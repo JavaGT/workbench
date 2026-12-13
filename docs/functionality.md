@@ -1,7 +1,7 @@
 # Functionality reference (public app API)
 
 This document describes **shipped, public** library functionality: what you import
-from `workbench` and `workbench/client`, and the major optional seams apps engage
+from `workbench` and `@workbench/client`, and the major optional seams apps engage
 when constructing the app (`workbench({ … })`, `.auth()`, jobs, blobs).
 
 - Domain nouns: **[CONTEXT.md](../CONTEXT.md)**  
@@ -14,11 +14,11 @@ Package entrypoints (`package.json` `exports`):
 | Entrypoint | Runtime file |
 | --- | --- |
 | `.` (`workbench`) | `build/index.mjs` |
-| `./client` (`workbench/client`) | `public/workbench-client.mjs` |
+| `@workbench/client` | `workbench-client.mjs` (staged from `public/`) |
 | `./server` (`workbench/server`) | `build/server.mjs` |
-| `./annotated-text` (`workbench/annotated-text`) | `build/annotated-text-public.mjs` |
-| `./annotated-text-coords` (`workbench/annotated-text-coords`) | `public/workbench-annotated-text-coords.mjs` |
-| `./annotated-text-authoring` (`workbench/annotated-text-authoring`) | `build/annotated-text-authoring-public.mjs` |
+| `@workbench/annotated-text` | `build/annotated-text-public.mjs` |
+| `@workbench/annotated-text/annotated-text-coords` | `public/workbench-annotated-text-coords.mjs` |
+| `@workbench/annotated-text/annotated-text-authoring` | `build/annotated-text-authoring-public.mjs` |
 
 Status: **implemented** (green `bun test` suite). Prefer this guide and running
 samples over historical roadmap wording in older SPEC sections.
@@ -237,9 +237,9 @@ entrypoint table at the top):
 
 | Entrypoint | Purpose |
 | --- | --- |
-| `workbench/annotated-text` | Alias over the `annotatedText` family above — the same declaration authority, no separate registry (`build/annotated-text-public.mjs`) |
-| `workbench/annotated-text-coords` | Coordinate grammar for recipient documents: wire↔display redaction mapping and scalar-bounded edit intervals (`public/workbench-annotated-text-coords.mjs`) |
-| `workbench/annotated-text-authoring` | Server authoring entry: stream/lease/position-frame minting and the blockless continuous-family primitives (`build/annotated-text-authoring-public.mjs`) |
+| `@workbench/annotated-text` | Alias over the `annotatedText` family above — the same declaration authority, no separate registry (`build/annotated-text-public.mjs`) |
+| `@workbench/annotated-text/annotated-text-coords` | Coordinate grammar for recipient documents: wire↔display redaction mapping and scalar-bounded edit intervals (`public/workbench-annotated-text-coords.mjs`) |
+| `@workbench/annotated-text/annotated-text-authoring` | Server authoring entry: stream/lease/position-frame minting and the blockless continuous-family primitives (`build/annotated-text-authoring-public.mjs`) |
 
 Author edits through the `annotatedText*Action` builders; they return the same
 declared-action shape (`{ type, payload }`) as registered actions in §1, so
@@ -597,7 +597,7 @@ CSRF: foreign Origin/Referer rejected on mutations; same-origin / non-browser
 
 ---
 
-## 7. Browser client — `workbench/client`
+## 7. Browser client — `@workbench/client`
 
 ```js
 import {
@@ -607,7 +607,7 @@ import {
   createScopeLiveStore,
   createAuthClient,
   decodeResult,
-} from 'workbench/client';
+} from '@workbench/client';
 // or script src="/workbench.mjs" from a listening server
 ```
 

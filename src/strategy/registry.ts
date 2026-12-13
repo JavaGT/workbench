@@ -76,6 +76,38 @@ export function parseContributedDeleteFact<T = any>(value: unknown): T {
   throw new TypeError('no field-kind contribution can parse delete facts (plugin not engaged)');
 }
 
+/** True when any engaged contribution canonical-checks the value as its native text-history fact. */
+export function isContributedNativeTextHistoryFact(value: unknown): boolean {
+  return FIELD_KIND_CONTRIBUTIONS.some((c) => c.isNativeTextHistoryFact?.(value) === true);
+}
+
+/**
+ * Parse a native text-history fact via the first engaged contribution that
+ * parses facts. Throws when none is engaged (fail closed) or the value is invalid.
+ */
+export function parseContributedNativeTextHistoryFact<T = any>(value: unknown): T {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.parseNativeTextHistoryFact) return c.parseNativeTextHistoryFact(value) as T;
+  }
+  throw new TypeError('no field-kind contribution can parse native text history facts (plugin not engaged)');
+}
+
+/** True when any engaged contribution canonical-checks the value as its native-compensation fact. */
+export function isContributedNativeCompensationFact(value: unknown): boolean {
+  return FIELD_KIND_CONTRIBUTIONS.some((c) => c.isNativeCompensationFact?.(value) === true);
+}
+
+/**
+ * Parse a native-compensation fact via the first engaged contribution that
+ * parses facts. Throws when none is engaged (fail closed) or the value is invalid.
+ */
+export function parseContributedNativeCompensationFact<T = any>(value: unknown): T {
+  for (const c of FIELD_KIND_CONTRIBUTIONS) {
+    if (c.parseNativeCompensationFact) return c.parseNativeCompensationFact(value) as T;
+  }
+  throw new TypeError('no field-kind contribution can parse native compensation facts (plugin not engaged)');
+}
+
 /** The log-event codec from the first engaged contribution that provides one, if any. */
 export function logEventCodecViaContribution(): NonNullable<FieldKindContribution['logEventCodec']> | undefined {
   for (const c of FIELD_KIND_CONTRIBUTIONS) {

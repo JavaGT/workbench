@@ -5,8 +5,7 @@
 import type { DbHandle } from './driver.ts';
 import { writeQueueForDatabase } from './pipeline-write-queue.ts';
 import { recordFactDependencies } from './private-action-fact-dependency.ts';
-import { isContributedDeleteFact, parseAnnotationTransitionViaContribution } from './strategy/index.ts';
-import { isNativeCompensationFact, isNativeTextHistoryFact } from './entity/annotated-text-native-history.ts';
+import { isContributedDeleteFact, isContributedNativeCompensationFact, isContributedNativeTextHistoryFact, parseAnnotationTransitionViaContribution } from './strategy/index.ts';
 import { decodeLogRowData } from './committed-log.ts';
 import {
   applicationPrivateFactView,
@@ -165,8 +164,8 @@ function annotatedPrivateFact(fact: PrivateFactLike): boolean {
   // input; canonicality is delegated to the exact-key parser (never drift
   // from the algebra module). Checked BEFORE the v2 gate (own version contract).
   if (fact.kind === 'annotated-text.delete-contribution') return isContributedDeleteFact(fact);
-  if (fact.kind === 'annotated-text.native-text-history') return isNativeTextHistoryFact(fact);
-  if (fact.kind === 'annotated-text.native-compensation') return isNativeCompensationFact(fact);
+  if (fact.kind === 'annotated-text.native-text-history') return isContributedNativeTextHistoryFact(fact);
+  if (fact.kind === 'annotated-text.native-compensation') return isContributedNativeCompensationFact(fact);
   if (fact.version !== 2 || typeof fact.documentId !== 'string' || fact.documentId.length === 0) return false;
   if (fact.kind === 'annotated-text.contribution') {
     const contributionKeys = ['version', 'kind', 'documentId', 'contribution',

@@ -21,8 +21,7 @@
 // untouched, and an unrelated fact remains undoable.
 
 import type { DbHandle } from './driver.ts';
-import { parseContributedDeleteFact } from './strategy/index.ts';
-import { parseNativeCompensationFact, parseNativeTextHistoryFact } from './entity/annotated-text-native-history.ts';
+import { parseContributedDeleteFact, parseContributedNativeCompensationFact, parseContributedNativeTextHistoryFact } from './strategy/index.ts';
 import { compoundKindOf, parseCompoundContributionFact } from './compound-contribution-fact.ts';
 
 export interface FactDependency {
@@ -77,7 +76,7 @@ export function factDependencies(canonicalFact: unknown): readonly FactDependenc
   // Native history and native compensation facts carry the same resurrection
   // prerequisites as their nested delete algebra.
   if (record.kind === 'annotated-text.native-text-history') {
-    const fact = parseNativeTextHistoryFact(record).deleteFact;
+    const fact = parseContributedNativeTextHistoryFact(record).deleteFact;
     for (const image of fact.contribution.annotations) for (const prerequisite of image.prerequisites) {
       byKey.set(`${prerequisite.entity}\u0000${prerequisite.id}`, { entity: prerequisite.entity, entityId: prerequisite.id });
     }
@@ -85,7 +84,7 @@ export function factDependencies(canonicalFact: unknown): readonly FactDependenc
     return [...byKey.values()].sort(dependencyOrder);
   }
   if (record.kind === 'annotated-text.native-compensation') {
-    const fact = parseNativeCompensationFact(record).origin.deleteFact;
+    const fact = parseContributedNativeCompensationFact(record).origin.deleteFact;
     for (const image of fact.contribution.annotations) for (const prerequisite of image.prerequisites) {
       byKey.set(`${prerequisite.entity}\u0000${prerequisite.id}`, { entity: prerequisite.entity, entityId: prerequisite.id });
     }

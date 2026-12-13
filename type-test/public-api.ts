@@ -2,7 +2,8 @@ import type { QueryFamilyRequest as ClientQueryFamilyRequest, QueryPage as Clien
 import workbench, {
   action, event, entity, text, date, ref, number, projected, computed, ephemeral, inherit, log, state,
   schedule, tick,
-  admin, authorizedRows, principal, read, write, grant, membership, parseCookies, SESSION_COOKIE,
+  admin, authorizedRows, principal, read, write, subscribe, grant, deny, membership, parseCookies, SESSION_COOKIE,
+  scope, anyOf,
   apiKeyPrincipalOf, createInvitationApi as createRootInvitationApi, emailSeam,
   FAILURE_CATEGORIES, failure, failureOutcome, isWorkbenchFailure, sanitizeUnexpectedFailure,
   createAuditor, createDenialAuditor, isOpaqueId, sanitizeOpaqueId, noopAuditSink,
@@ -414,6 +415,27 @@ const Project = entity('Project', {
   grant: grant(read, write),
   routes: (routes) => routes.resource(),
 });
+// Strict owner grant: sync scope predicate over { is, fields }, async .can over { is, entity },
+// a field .can body, and a zero-arg grant thunk (row-grant calls it with no context).
+const StrictOwnerDoc = entity('StrictOwnerDoc', {
+  title: text().can(async ({ is }) => (await is.owner()) ? grant(read, write) : deny('not the owner')),
+  status: text(),
+  owner: ref('User', { role: 'owner' }),
+  grant: () => [
+    scope(({ is, fields }) => anyOf(fields.status.is('open'), is.owner()))
+      .can(async ({ is, entity }) => (await is.owner())
+        ? grant(read, write, subscribe)
+        : entity.status === 'open' ? grant(read) : deny('not the owner')),
+  ],
+});
+void [StrictOwnerDoc];
+// @ts-expect-error scope predicates are synchronous (compiled to SQL, never awaited)
+const asyncScopePredicate = scope(async ({ is }) => is.owner());
+// @ts-expect-error a .can body must return a grant()/deny() decision, not a boolean
+const booleanCanBody = scope(({ is }) => is.owner()).can(async () => true);
+// @ts-expect-error the entity grant thunk is called with no context — do not invent one
+const contextualGrantThunk = entity('ContextualGrantThunk', { grant: ({ is }) => [scope(({ is }) => is.owner())] });
+void [asyncScopePredicate, booleanCanBody, contextualGrantThunk];
 entity('ProjectIndex', {
   name: text(),
   ownerId: ref('User'),

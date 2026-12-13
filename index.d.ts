@@ -485,8 +485,8 @@ export interface FieldDescriptor<Value = unknown, Mode extends FieldMode = 'requ
   readonly kind: string;
   readonly type?: string;
   readonly target?: string | WorkbenchEntity;
-  readonly access?: (context: unknown) => unknown;
-  can(check: (context: unknown) => unknown): FieldDescriptor<Value, Mode>;
+  readonly access?: FieldAccessBody;
+  can(check: FieldAccessBody): FieldDescriptor<Value, Mode>;
   readonly __value?: Value;
   readonly __mode?: Mode;
   readonly [property: string]: unknown;
@@ -508,6 +508,8 @@ export interface FieldHandle<Value = unknown, Key extends PropertyKey = string, 
   gte(value: Value): QueryPredicate;
   lte(value: Value): QueryPredicate;
   matches(query: string): QueryPredicate;
+  has?(value: unknown): QueryPredicate;
+  nearest?(query: unknown, k: number): QueryPredicate;
 }
 
 export type EntityFields<Row extends object> = Readonly<{
@@ -1464,16 +1466,37 @@ export type GrantDecision =
 export function grant(...capabilities: Capability[]): GrantDecision;
 export function deny(reason?: unknown): GrantDecision;
 
+/** Async per-row checks inside a `.can` body (row-grant): each declared check bound to the row + principal; await every call. */
+export type GrantChecks = Readonly<Record<string, (...args: unknown[]) => Promise<boolean>>>;
+/** Context a `.can` body receives: the bound checks plus the row being judged. */
+export interface GrantCanContext {
+  readonly is: GrantChecks;
+  readonly entity: Readonly<Record<string, unknown>>;
+}
+/** A `.can` body (scope clause or field): async allowed; must return a grant()/deny() decision. */
+export type GrantCanBody = (context: GrantCanContext) => GrantDecision | Promise<GrantDecision>;
+/** Field `.can` body: same context as a scope `.can`, plus the row grant's decision as `defaults` to narrow. */
+export type FieldAccessBody = (
+  context: GrantCanContext,
+  defaults?: { readonly granted: boolean; readonly capabilities: readonly Capability[] },
+) => GrantDecision | Promise<GrantDecision>;
+/** Synchronous checks inside a scope predicate: each returns a query predicate node — compiled to SQL, never awaited. */
+export type ScopeChecks = Readonly<Record<string, (...args: unknown[]) => QueryPredicate>>;
+/** Context a scope predicate receives: check builders plus field handles (scope-sql harvest). */
+export interface ScopeContext {
+  readonly is: ScopeChecks;
+  readonly fields: Readonly<Record<string, FieldHandle<unknown>>>;
+}
 export interface ScopeClause {
-  readonly predicate?: (context: unknown) => boolean;
-  can(check: (context: unknown) => GrantDecision): ScopeClause;
+  readonly predicate?: ScopePredicate;
+  can(check: GrantCanBody): ScopeClause;
   readonly [property: string]: unknown;
 }
-export type ScopePredicate = (context: unknown) => unknown;
+export type ScopePredicate = (context: ScopeContext) => QueryPredicate;
 export function scope(predicate: ScopePredicate): ScopeClause;
-export const everyone: ScopePredicate;
-export const never: ScopePredicate;
-export function anyOf(...clauses: ScopePredicate[]): ScopePredicate;
+export const everyone: () => QueryPredicate;
+export const never: () => QueryPredicate;
+export function anyOf(...nodes: QueryPredicate[]): QueryPredicate;
 export interface InheritDirective {
   readonly inherit: AnyWorkbenchEntity;
   readonly via: string;
@@ -1482,6 +1505,14 @@ export function inherit(
   parent: AnyWorkbenchEntity,
   options: { via: string },
 ): InheritDirective;
+/** What an entity `grant` may declare: scope clauses, a bare predicate, an inherit directive, or a bare grant()/deny() decision — or a zero-arg thunk returning any of those (row-grant calls the thunk with no context). */
+export type EntityGrant =
+  | ScopeClause
+  | ScopePredicate
+  | InheritDirective
+  | GrantDecision
+  | readonly ScopeClause[]
+  | (() => ScopeClause | ScopePredicate | InheritDirective | GrantDecision | readonly ScopeClause[]);
 
 export interface ActionHandle<Payload = Record<string, unknown>> {
   readonly brand: 'action';
@@ -1693,7 +1724,7 @@ export function tierOf(resource: unknown): DataTier;
 
 export type EntityDeclaration<Row extends object> = Readonly<Record<string, unknown>> & {
   routes?: (routes: EntityRouteBuilder, entity: BoundWorkbenchEntity<Row>) => unknown | Promise<unknown>;
-  grant?: ScopeClause | ScopePredicate | InheritDirective | GrantDecision | ((context: unknown) => GrantDecision);
+  grant?: EntityGrant;
   history?: Readonly<{ create?: HistoryVerbMode; update?: HistoryVerbMode }>;
   live?: boolean;
   tier?: EntityTier;

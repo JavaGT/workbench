@@ -1,8 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as coords from '../public/workbench-annotated-text-coords.mjs';
-import * as editor from '../public/workbench-annotated-text-editor.mjs';
 import * as redactionCoords from '../public/workbench-annotated-text-redaction-coords.mjs';
 
 // The coordinate grammar's public surface: exactly these 8 functions. Scope
@@ -20,13 +20,16 @@ test('annotated-text-coords re-exports exactly the 8 coordinate-grammar function
 });
 
 test('annotated-text-coords re-exports resolve from their source modules', () => {
-  const redactionNames = ['wireToDisplayPosition', 'displayToWirePosition', 'classifyDisplayOffset', 'selectionCrossesDisplayRedaction', 'placeholderDisplayWidth'];
-  for (const name of redactionNames) {
+  for (const name of EXPECTED) {
     assert.equal(coords[name], redactionCoords[name], `${name} must be the redaction-coords binding`);
   }
-  for (const name of ['scalarStart', 'scalarEnd', 'changedRange']) {
-    assert.equal(coords[name], editor[name], `${name} must be the editor binding`);
-  }
+});
+
+// The editor exports the same bindings, so identity checks alone miss the extra download.
+test('annotated-text-coords depends only on the coordinate helpers', () => {
+  const source = readFileSync(new URL('../public/workbench-annotated-text-coords.mjs', import.meta.url), 'utf8');
+  const imports = Array.from(source.matchAll(/\b(?:from|import)\s*['"]([^'"]+)['"]/g), match => match[1]);
+  assert.deepEqual([...new Set(imports)], ['./workbench-annotated-text-redaction-coords.mjs']);
 });
 
 test('annotated-text-coords functions behave as the grammar they re-export', () => {

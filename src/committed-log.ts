@@ -302,9 +302,14 @@ export function readSincePage(db: DbHandle, scope: string, cursor: number, limit
   return rows.map((r) => ({ ...r, data: decodeLogRowData(r as unknown as LogRowLike) }) as LogEvent);
 }
 
-// historyBudget — replay size owed after cursor (COUNT + byte-accurate SUM(LENGTH(CAST(eventData AS BLOB)))), computed without decoding any row.
-export function historyBudget(db: DbHandle, scope: string, cursor: number): { count: number; storedBytes: number } {
-  const row = prepareCached(db, 'SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(CAST(eventData AS BLOB))), 0) AS storedBytes FROM _Log WHERE scope = :scope AND seq > :cursor').get({ scope, cursor });
+// A replay limit plus one row proves count overflow. Otherwise the sum covers
+// every owed event. Omit maxRows for exact totals across the whole backlog.
+export function historyBudget(db: DbHandle, scope: string, cursor: number, maxRows?: number): { count: number; storedBytes: number } {
+  if (maxRows !== undefined && (!Number.isSafeInteger(maxRows) || maxRows < 1)) throw new TypeError('historyBudget maxRows must be a positive safe integer');
+  const sql = `SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(CAST(eventData AS BLOB))), 0) AS storedBytes
+    FROM (SELECT eventData FROM _Log WHERE scope = :scope AND seq > :cursor ORDER BY seq LIMIT :limit)`;
+  // SQLite treats a negative LIMIT as unbounded.
+  const row = prepareCached(db, sql).get({ scope, cursor, limit: maxRows ?? -1 });
   return { count: Number(row?.count ?? 0), storedBytes: Number(row?.storedBytes ?? 0) };
 }
 

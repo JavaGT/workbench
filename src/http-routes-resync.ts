@@ -27,7 +27,7 @@ import type { QuerySnapshotDb } from './query-scoped-read.ts';
 function boundedSinceRows(app: FrameworkApp, res: HttpResponseLike, scope: string, cursor: number) {
   const db = app.db! as unknown as DbHandle;
   const { maxEvents, maxBytes } = catchupBudgets(app);
-  const owed = historyBudget(db, scope, cursor);
+  const owed = historyBudget(db, scope, cursor, maxEvents + 1);
   const rows = owed.count > maxEvents || owed.storedBytes > maxBytes ? null : readSincePage(db, scope, cursor, maxEvents + 1);
   if (rows === null || rows.length > maxEvents) { sendJson(res, 200, { resync: 'stale', reason: 'recipient-snapshot-required' }); return null; }
   return rows;

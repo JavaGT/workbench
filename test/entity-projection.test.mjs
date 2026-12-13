@@ -13,7 +13,8 @@ import { randomUUID } from 'node:crypto';
 import workbench, { entity, generateFrameworkDDL } from '../build/internal.mjs';
 import { createLog, withLog } from '../build/log.mjs';
 import { materializeStoredRow } from '../build/entity/materialize-row.mjs';
-import { createEntityProjection } from '../build/entity/projection.mjs';
+import { createEntityProjection, createConditionalHistoryProjection, createConditionalCreateHistoryProjection } from '../build/entity/projection.mjs';
+import { deletedRowAnchorTableDDL } from '../build/deleted-row-anchor.mjs';
 import { parseEventType } from '../build/event-handle.mjs';
 
 function captureSwallowed() {
@@ -546,6 +547,150 @@ test('projection: stored-computed failure rethrows with the original error as ca
         && err.cause instanceof Error
         && err.cause.message === 'compute-secret',
     );
+  } finally {
+    db.close();
+  }
+});
+
+function countingDb(realDb, preparations) {
+  return new Proxy(realDb, {
+    get(target, prop) {
+      if (prop === 'prepare') {
+        return (sql) => {
+          preparations.push(sql);
+          return target.prepare(sql);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+const prepareCount = (preparations, sql) => preparations.filter((seen) => seen === sql).length;
+
+test('projection: fixed-shape statements prepare once per db; payload shapes stay uncached; no cross-db leak', () => {
+  const projection = createEntityProjection({
+    name: 'ReuseNote',
+    fields: { body: { kind: 'value', type: 'text' } },
+    verbs: {
+      created: { type: 'ReuseNote.created' },
+      updated: { type: 'ReuseNote.updated' },
+      removed: { type: 'ReuseNote.removed' },
+    },
+    storedComputedFields: [['shout', { compute: (row) => String(row.body ?? '').toUpperCase() }]],
+    sideTableStrategyEntries: [],
+  });
+  const created = (id, body) => ({ handle: parseEventType('ReuseNote.created'), data: { id, body } });
+  const updated = (id, body) => ({ handle: parseEventType('ReuseNote.updated'), data: { id, body } });
+  const removed = (id) => ({ handle: parseEventType('ReuseNote.removed'), data: { id }, committedAt: '2026-01-01T00:00:00.000Z' });
+  const makeDb = () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE ReuseNote (id TEXT PRIMARY KEY, body TEXT, shout TEXT)');
+    db.exec(deletedRowAnchorTableDDL());
+    const preparations = [];
+    return { db, wrapped: countingDb(db, preparations), preparations };
+  };
+  const INSERT_SQL = 'INSERT INTO ReuseNote ("id", "body", "shout") VALUES (:id, :body, :shout)';
+  const SELECT_STAR_SQL = 'SELECT * FROM ReuseNote WHERE id = :id';
+  const UPDATE_SQL = 'UPDATE ReuseNote SET "body" = :body, "shout" = :shout WHERE id = :id';
+  const DELETE_SQL = 'DELETE FROM ReuseNote WHERE id = ?';
+  const first = makeDb();
+  const second = makeDb();
+  try {
+    // Payload-shaped INSERT: prepared fresh for every apply (never cached).
+    projection.apply(created('n1', 'hello'), first.wrapped);
+    projection.apply(created('n2', 'world'), first.wrapped);
+    assert.equal(prepareCount(first.preparations, INSERT_SQL), 2, 'variable INSERT is not cached');
+    assert.equal(first.db.prepare('SELECT shout FROM ReuseNote WHERE id = ?').get('n1').shout, JSON.stringify('HELLO'));
+
+    // Stored-computed update: the fixed `SELECT *` read is prepared once across
+    // repeated applies, the payload UPDATE fresh each time, and the computed
+    // value still derives from the merged row (declared order preserved).
+    projection.apply(updated('n1', 'again'), first.wrapped);
+    projection.apply(updated('n2', 'two chapters'), first.wrapped);
+    assert.equal(prepareCount(first.preparations, SELECT_STAR_SQL), 1, 'fixed SELECT * prepared once');
+    assert.equal(prepareCount(first.preparations, UPDATE_SQL), 2, 'variable UPDATE is not cached');
+    const updatedRow = first.db.prepare('SELECT body, shout FROM ReuseNote WHERE id = ?').get('n1');
+    assert.equal(updatedRow.body, 'again', 'computed recomputes from the updated value');
+    assert.equal(updatedRow.shout, JSON.stringify('AGAIN'), 'computed recomputes from the updated value');
+
+    // Fixed DELETE-by-id: prepared once across repeated removes.
+    projection.apply(removed('n1'), first.wrapped);
+    projection.apply(removed('n2'), first.wrapped);
+    assert.equal(prepareCount(first.preparations, DELETE_SQL), 1, 'fixed DELETE prepared once');
+    assert.equal(first.db.prepare('SELECT * FROM ReuseNote').all().length, 0, 'rows deleted');
+
+    // Isolation: the SAME projection on a second db prepares its own
+    // statements and writes only to that db.
+    projection.apply(created('iso1', 'one'), second.wrapped);
+    projection.apply(updated('iso1', 'uno'), second.wrapped);
+    assert.equal(prepareCount(second.preparations, SELECT_STAR_SQL), 1, 'second db prepares its own SELECT *');
+    assert.equal(prepareCount(first.preparations, SELECT_STAR_SQL), 1, 'first db cache untouched');
+    assert.equal(second.db.prepare('SELECT shout FROM ReuseNote WHERE id = ?').get('iso1').shout, JSON.stringify('UNO'));
+    assert.equal(first.db.prepare('SELECT * FROM ReuseNote WHERE id = ?').get('iso1'), undefined, 'no write leaked to first db');
+    projection.apply(removed('iso1'), second.wrapped);
+    assert.equal(prepareCount(second.preparations, DELETE_SQL), 1, 'second db prepares its own DELETE');
+    assert.equal(prepareCount(first.preparations, DELETE_SQL), 1, 'first db DELETE count unchanged');
+    assert.equal(second.db.prepare('SELECT * FROM ReuseNote WHERE id = ?').get('iso1'), undefined);
+  } finally {
+    first.db.close();
+    second.db.close();
+  }
+});
+
+test('projection: conditional-history PRAGMA-derived shapes prepare once per db', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('CREATE TABLE CondNote (id TEXT PRIMARY KEY, body TEXT)');
+    db.exec('CREATE TABLE CondCreateNote (id TEXT PRIMARY KEY, body TEXT)');
+    db.exec(deletedRowAnchorTableDDL());
+    const seed = db.prepare('INSERT INTO CondNote (id, body) VALUES (?, ?)');
+    seed.run('c1', 'old');
+    seed.run('c2', 'old');
+    const seedCreate = db.prepare('INSERT INTO CondCreateNote (id, body) VALUES (?, ?)');
+    seedCreate.run('d1', 'keep');
+    seedCreate.run('d2', 'keep');
+    const preparations = [];
+    const wrapped = countingDb(db, preparations);
+
+    const history = createConditionalHistoryProjection({
+      name: 'CondNote',
+      verbs: { updated: { type: 'CondNote.updated' } },
+    });
+    const applyUpdate = (id) => history.apply(
+      { data: { id } },
+      wrapped,
+      { privateFact: { before: { id, body: 'old' }, after: { id, body: 'new' } } },
+    );
+    applyUpdate('c1');
+    applyUpdate('c2');
+    assert.equal(prepareCount(preparations, 'PRAGMA table_info(CondNote)'), 1, 'PRAGMA prepared once');
+    assert.equal(
+      prepareCount(preparations, 'UPDATE CondNote SET "body" = :after_body WHERE "id" IS :before_id AND "body" IS :before_body'),
+      1,
+      'schema-derived UPDATE prepared once',
+    );
+    assert.equal(db.prepare('SELECT body FROM CondNote WHERE id = ?').get('c2').body, 'new');
+
+    const removeProjection = createConditionalCreateHistoryProjection({
+      name: 'CondCreateNote',
+      verbs: { created: { type: 'CondCreateNote.created' }, removed: { type: 'CondCreateNote.removed' } },
+    })[1];
+    const applyRemove = (id) => removeProjection.apply(
+      { type: 'CondCreateNote.removed', data: { id }, committedAt: '2026-01-01T00:00:00.000Z' },
+      wrapped,
+      { privateFact: { before: { id, body: 'keep' }, after: null } },
+    );
+    applyRemove('d1');
+    applyRemove('d2');
+    assert.equal(prepareCount(preparations, 'PRAGMA table_info(CondCreateNote)'), 1, 'PRAGMA prepared once');
+    assert.equal(
+      prepareCount(preparations, 'DELETE FROM CondCreateNote WHERE "id" IS :id AND "body" IS :body'),
+      1,
+      'schema-derived DELETE prepared once',
+    );
+    assert.equal(db.prepare('SELECT * FROM CondCreateNote').all().length, 0, 'rows deleted');
   } finally {
     db.close();
   }

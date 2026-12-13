@@ -118,7 +118,6 @@ authorization (`authz.mjs`, `scope-sql`, `row-grant`) stays outside this folder.
 | `auth/entities.mjs` / `auth/routes.mjs` / `auth/session.mjs` | User, Session, login routes, cookie principal |
 | `auth/passkey.mjs` / `auth/totp.mjs` / `auth/invitation.mjs` | Auth product |
 | `auth/membership.mjs` | Two-plane membership sugar |
-| `auth/index.mjs` | Coat barrel |
 | `job-queue.mjs` | Worker claim/lease board |
 | `post-commit-effects.mjs` (runner) | Fenced app-owned claim/complete/fail for declared external work; never executes I/O |
 | `blob-store.mjs` | Blob bytes |

@@ -45,6 +45,8 @@ jobs:
           version: 11
           standalone: true
       - run: pnpm install --frozen-lockfile
+      # prepare leaves build/ in core-only pack shape; restore the full dev build
+      - run: bun scripts/emit-ts.mjs
       - run: pnpm run lint
 
   typecheck:

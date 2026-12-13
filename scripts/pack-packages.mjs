@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { transformSync } from 'esbuild';
 import { emit } from './emit-ts.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,6 +39,44 @@ const ANNOTATED_BUILDER_NAMES = new Set([
   'annotationAction', 'annotationEntityAction', 'annotationEntityRemoveAction',
   'annotatedTextClientHandle',
 ]);
+
+// Pack-time minification (staged .mjs + core-only build/). Dev emit stays
+// unminified (scripts/emit-ts.mjs untouched) so check:emit-fresh and local
+// debugging read live build/ output; .d.ts hover docs are never touched.
+function minifyMjs(code) {
+  return transformSync(code, {
+    loader: 'js', format: 'esm', target: 'esnext', minify: true, logLevel: 'silent',
+  }).code;
+}
+
+function minifyTree(dir, { skipAnnotated = false } = {}, relDir = '') {
+  for (const name of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, name.name);
+    const rel = relDir ? `${relDir}/${name.name}` : name.name;
+    if (name.isDirectory()) { minifyTree(p, { skipAnnotated }, rel); continue; }
+    if (!name.name.endsWith('.mjs')) continue;
+    // Never minify the root build/field.mjs: its oneOf validator arrow
+    // source text is hashed into v16 declaration fingerprints via
+    // Function.prototype.toString (declarationFieldShape), so minifying
+    // it breaks replay of pre-upgrade and dev-vs-packed events.
+    if (rel === 'field.mjs') continue;
+    // Vendor leaves are already bundled+minified by emit; re-minifying a
+    // bundle gains nothing and only risks changing bundled output.
+    if (/-vendor-/.test(name.name)) continue;
+    if (skipAnnotated && name.name.startsWith('annotated-')) continue;
+    writeFileSync(p, minifyMjs(readFileSync(p, 'utf8')));
+  }
+}
+
+// The RGA grammar + family validator are authored once in src/ and ship
+// for real only in @workbench/client (dependency-free). The annotated
+// package re-exports them so its ./build/*.mjs deep-import contract and
+// every relative internal import resolve to the single client copy
+// (one TextRebootstrapRequiredError identity across both packages).
+const GRAMMAR_SHIMS = {
+  'annotated-text.mjs': '@workbench/client/workbench-annotated-text-grammar.mjs',
+  'annotated-text-family.mjs': '@workbench/client/workbench-annotated-text-family.mjs',
+};
 
 function rewriteBuildImports(content, relFromBuildRoot) {
   // Field-builder partition: core field.mjs re-exports the annotated
@@ -152,6 +191,11 @@ if (process.argv.includes('--core-only')) {
     if (leftover.length) throw new Error(`core-only prep: ${rel} still references annotated modules: ${leftover[0].trim().slice(0, 100)}`);
     writeFileSync(p, rewritten);
   }
+  // Pack-time minification of the core build in place (annotated modules
+  // stay unminified: they ship only via the annotated package, which
+  // minifies its own staged copies). Dev emit re-expands build/ on the
+  // next `pnpm build`.
+  minifyTree(buildRoot, { skipAnnotated: true });
   console.log('core-only prep done');
   process.exit(0);
 }
@@ -187,10 +231,9 @@ for (const name of readdirSync(join(root, 'public'))) {
 }
 
 // Grammar copies for client-side text ops (text-edit, live-store): the
-// RGA grammar + family validator ship flat in the client package. The
-// annotated package carries its own build copies of the same modules
-// (pure functions/data only; the one exported error class is only ever
-// thrown and caught within the same copy).
+// RGA grammar + family validator ship flat (for real) in the client
+// package. The annotated package stages re-export shims to these copies
+// (see GRAMMAR_SHIMS), so both packages share one grammar instance.
 writeFileSync(
   join(clientStage, 'workbench-annotated-text-grammar.mjs'),
   readFileSync(join(root, 'build', 'annotated-text.mjs'), 'utf8'),
@@ -228,6 +271,11 @@ function stageBuild(dirRel) {
     const src = join(buildRoot, rel);
     const dest = join(annStage, 'build', rel);
     mkdirSync(dirname(dest), { recursive: true });
+    const shimTarget = GRAMMAR_SHIMS[rel];
+    if (shimTarget) {
+      writeFileSync(dest, `export * from '${shimTarget}';\n`);
+      continue;
+    }
     writeFileSync(dest, rewriteBuildImports(readFileSync(src, 'utf8'), rel));
   }
 }
@@ -298,6 +346,13 @@ stageCoreBuild('');
     throw new Error(`staged core still references annotated modules:\n${offenders.join('\n')}`);
   }
 }
+
+// Minify every staged .mjs after all rewrites/shims (vendor leaves
+// already minified at emit). .d.ts files are copied verbatim above and
+// keep their hover docs.
+minifyTree(join(coreStage, 'build'));
+minifyTree(clientStage);
+minifyTree(annStage);
 
 // --- pack all three ---
 pack(coreStage, 'workbench (core)');

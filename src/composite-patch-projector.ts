@@ -623,14 +623,6 @@ export function deriveVisibilityExtended(plan: AnchorPatchPlan, projected: Recor
   return { visible, addresses };
 }
 
-/**
- * Compatibility wrapper: bootstrap and legacy callers that only need the
- * visibility map. See deriveVisibilityExtended for the addressed form (#157).
- */
-export function deriveVisibility(plan: AnchorPatchPlan, projected: Record<string, unknown>): Map<string, Map<string, Set<string>>> {
-  return deriveVisibilityExtended(plan, projected).visible;
-}
-
 function provenVisible(prior: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>>, branchId: string, entity: string, id: string): boolean {
   return prior.get(branchId)?.get(entity)?.has(id) ?? false;
 }

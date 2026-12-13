@@ -15,6 +15,7 @@
 		"README.md",
 		"CHANGELOG.md",
 		"!build/annotated-*.mjs",
+		"!build/entity/annotated-*.mjs",
 		"!public/workbench-annotated-*.mjs",
 		"!public/workbench-client*.mjs",
 		"!public/workbench-client-annotated-*.mjs",

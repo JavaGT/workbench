@@ -5,6 +5,7 @@
 import { assertWellFormedText } from './annotated-text.ts';
 import type { Frontier } from './annotated-text.ts';
 import { ValidationError } from './field-strategy.ts';
+import { isObjectRecord } from './object-record.ts';
 import {
   REGION_DESCRIPTOR_MAX_UTF8_BYTES,
   REGION_REPLACEMENT_MAX_UTF8_BYTES,
@@ -79,10 +80,6 @@ const REMOVE_KEYS = ['annotationId', 'kind'] as const;
 const CREATE_KEYS = ['annotation', 'kind', 'ranges'] as const;
 const ANNOTATION_KEYS = ['family', 'fields', 'id', 'protectedTargetIds'] as const;
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function exactKeys(value: object, keys: readonly string[]): boolean {
   const own = Object.keys(value);
   return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
@@ -98,7 +95,7 @@ function parseNonEmptyId(value: unknown, label: string): string {
 }
 
 function parseRelativeRange(value: unknown, label: string): Readonly<{ start: number; end: number }> {
-  if (!isPlainObject(value) || !exactKeys(value, RANGE_KEYS)) failClosed(`${label} must be { start, end }`);
+  if (!isObjectRecord(value) || !exactKeys(value, RANGE_KEYS)) failClosed(`${label} must be { start, end }`);
   const start = value.start;
   const end = value.end;
   if (typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end <= start) {
@@ -113,12 +110,12 @@ function parseRanges(value: unknown, label: string): readonly Readonly<{ start: 
 }
 
 function parseCreateAnnotation(value: unknown): Extract<RegionEditTransition, { kind: 'create' }>['annotation'] {
-  if (!isPlainObject(value) || !exactKeys(value, ANNOTATION_KEYS)) {
+  if (!isObjectRecord(value) || !exactKeys(value, ANNOTATION_KEYS)) {
     failClosed('create.annotation must be { id, family, fields, protectedTargetIds }');
   }
   const id = parseNonEmptyId(value.id, 'create.annotation.id');
   const family = parseNonEmptyId(value.family, 'create.annotation.family');
-  if (!isPlainObject(value.fields)) failClosed('create.annotation.fields must be a non-array object');
+  if (!isObjectRecord(value.fields)) failClosed('create.annotation.fields must be a non-array object');
   const fieldNames = Object.keys(value.fields);
   if (fieldNames.some((name, index) => index > 0 && fieldNames[index - 1] >= name)) {
     failClosed('create.annotation.fields keys must be canonically ordered');
@@ -140,7 +137,7 @@ function parseCreateAnnotation(value: unknown): Extract<RegionEditTransition, { 
 
 function parseTransition(value: unknown, index: number, seenIds: Set<string>): RegionEditTransition {
   const label = `transitions[${index}]`;
-  if (!isPlainObject(value) || typeof value.kind !== 'string') failClosed(`${label} must be a closed transition`);
+  if (!isObjectRecord(value) || typeof value.kind !== 'string') failClosed(`${label} must be a closed transition`);
   if (value.kind === 'range.set') {
     if (!exactKeys(value, RANGE_SET_KEYS)) failClosed(`${label} range.set must be { kind, annotationId, ranges }`);
     const annotationId = parseNonEmptyId(value.annotationId, `${label}.annotationId`);
@@ -166,7 +163,7 @@ function parseTransition(value: unknown, index: number, seenIds: Set<string>): R
 }
 
 function parseBasis(value: unknown): RegionFamilyBasis {
-  if (!isPlainObject(value) || !exactKeys(value, BASIS_KEYS) || value.version !== 1) {
+  if (!isObjectRecord(value) || !exactKeys(value, BASIS_KEYS) || value.version !== 1) {
     failClosed('basis must be { version: 1, id, frontier }');
   }
   const id = parseNonEmptyId(value.id, 'basis.id');
@@ -203,7 +200,7 @@ export function parseRegionEditDescriptor(raw: unknown): RegionEditDescriptor {
   if (utf8ByteLength(serialized) > REGION_DESCRIPTOR_MAX_UTF8_BYTES) {
     throw regionLimitError(`region.edit descriptor exceeds ${REGION_DESCRIPTOR_MAX_UTF8_BYTES} UTF-8 bytes`);
   }
-  if (!isPlainObject(raw) || !exactKeys(raw, DESCRIPTOR_KEYS)) {
+  if (!isObjectRecord(raw) || !exactKeys(raw, DESCRIPTOR_KEYS)) {
     failClosed(`descriptor must carry exactly { ${DESCRIPTOR_KEYS.join(', ')} }`);
   }
   if (raw.version !== REGION_DESCRIPTOR_VERSION) failClosed(`version must be ${REGION_DESCRIPTOR_VERSION}`);

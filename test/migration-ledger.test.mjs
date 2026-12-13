@@ -434,6 +434,29 @@ test('ledger: downgrade guard refuses a newer database before any mutation, and 
   }
 });
 
+test('ledger: downgrade guard ignores undeclared namespaces (gamma@99 does not refuse boot)', () => {
+  const db = freshDb();
+  try {
+    const v1 = { namespace: 'alpha', name: 'v1', version: 1, up: (d) => d.exec('CREATE TABLE IF NOT EXISTS T1 (id TEXT PRIMARY KEY)') };
+    const v2 = { namespace: 'alpha', name: 'v2', version: 2, up: (d) => d.exec('CREATE TABLE IF NOT EXISTS T2 (id TEXT PRIMARY KEY)') };
+    const v3 = { namespace: 'alpha', name: 'v3', version: 3, up: (d) => d.exec('CREATE TABLE IF NOT EXISTS T3 (id TEXT PRIMARY KEY)') };
+    // Another lane's newer code wrote gamma@99 into this database. This code
+    // declares no gamma migrations, so the D-F2 guard skips that namespace
+    // (declaredMax is undefined for it) instead of refusing to boot.
+    db.exec(MIGRATION_DDL);
+    db.prepare(
+      `INSERT INTO ${MIGRATION_LEDGER_TABLE} (namespace, version, name, checksum, appliedAt, suppliedBy) VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run('gamma', 99, 'g99', '0'.repeat(64), '2026-07-14T00:00:00.000Z', null);
+    assert.doesNotThrow(() => runMigrations(db, [v1, v2, v3]));
+    assert.deepEqual(seq(db), ['alpha@1', 'alpha@2', 'alpha@3', 'gamma@99']);
+    assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='T1'").get());
+    assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='T2'").get());
+    assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='T3'").get());
+  } finally {
+    db.close();
+  }
+});
+
 test('ledger: migrations must declare namespace, name, positive version, and an up function', () => {
   assert.throws(() => validateMigrations([{ name: 'x', version: 1, up: () => {} }]), /migration namespace/);
   assert.throws(() => validateMigrations([{ namespace: 'alpha', version: 1, up: () => {} }]), /must declare a name/);

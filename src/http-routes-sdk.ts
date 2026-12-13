@@ -30,6 +30,23 @@ function resolveSdkFile(localPath: string, specifier: string): string {
   } catch { /* fall through to local path */ }
   return localPath;
 }
+function readSdkFile(path: string): string | null {
+  let body: string;
+  try {
+    body = readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+  // Packaged leaves import each other by bare package specifier; a
+  // browser cannot resolve those. Serve-time translation maps them
+  // back onto this route's flat URL namespace; fallthrough (false)
+  // at the call site keeps missing-package installs a clean 404.
+  return body
+    .replaceAll('@workbench/client/', '/')
+    .replaceAll('@workbench/annotated-text/', '/');
+}
+
+const CLIENT_SDK_LOCAL = existsSync(join(root, 'public', 'workbench-client.mjs'));
 const CLIENT_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-client.mjs'), '@workbench/client/workbench-client.mjs');
 const ANNOTATED_TEXT_SDK_PATH = resolveSdkFile(join(root, 'build', 'annotated-text.mjs'), '@workbench/annotated-text/build/annotated-text.mjs');
 const TEXT_EDIT_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-text-edit.mjs'), '@workbench/client/workbench-text-edit.mjs');
@@ -95,21 +112,24 @@ export function handleClientSdkRoute(
   const url = new URL(req.url ?? '/', 'http://localhost');
   if (url.pathname === '/workbench-annotated-text.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-text-edit.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(TEXT_EDIT_SDK_PATH);
+    const body = readSdkFile(TEXT_EDIT_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-annotated-text-snapshot.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_SNAPSHOT_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_SNAPSHOT_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
@@ -119,49 +139,56 @@ export function handleClientSdkRoute(
     // Browser port of the blockless continuous family (issue #33). Its imports
     // already name the browser SDK paths (./workbench-annotated-text.mjs,
     // ./workbench-annotated-text-family.mjs), so no rewrite is needed.
-    const body = readFileSync(ANNOTATED_TEXT_CONTINUOUS_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_CONTINUOUS_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-annotated-text-snapshot-internal.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_SNAPSHOT_INTERNAL_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_SNAPSHOT_INTERNAL_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-annotated-text-redaction-coords.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_REDACTION_COORDS_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_REDACTION_COORDS_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-annotated-text-action.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_ACTION_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_ACTION_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-annotated-text-editor.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_EDITOR_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_EDITOR_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-annotated-text-editor-dom.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_EDITOR_DOM_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_EDITOR_DOM_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-ui-bindings.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(UI_BINDINGS_SDK_PATH);
+    const body = readSdkFile(UI_BINDINGS_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
@@ -169,20 +196,27 @@ export function handleClientSdkRoute(
   const splitPath = CLIENT_SDK_SPLIT_PATHS.get(url.pathname);
   if (splitPath !== undefined) {
     if (!app || !app.db) return false;
-    const body = readFileSync(splitPath);
+    const body = readSdkFile(splitPath);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname !== '/workbench.mjs') return false;
   if (!app || !app.db) return false;
-  let body: Buffer;
-  try {
-    body = readFileSync(CLIENT_SDK_PATH);
-  } catch {
+  const sdkBody = readSdkFile(CLIENT_SDK_PATH);
+  if (sdkBody === null) {
     reject(res, 404, 'not found');
     return true;
   }
+  // Packaged barrel omits the annotated bindings (they live in the
+  // annotated package); re-append them against served leaf URLs.
+  const body = CLIENT_SDK_LOCAL ? sdkBody : sdkBody + "\n" + [
+    "export { bindAnnotatedTextEditor } from '/workbench-annotated-text-editor.mjs';",
+    "export { createAnnotatedTextHttpSession } from '/workbench-client-annotated-http.mjs';",
+    "export { materializeAnnotatedTextSnapshot } from '/workbench-annotated-text-snapshot.mjs';",
+    "export { projectEndpointToOffset } from '/workbench-annotated-text-continuous.mjs';",
+  ].join('\n') + '\n';
   res.writeHead(200, {
     'content-type': 'text/javascript; charset=utf-8',
     'content-length': Buffer.byteLength(body),

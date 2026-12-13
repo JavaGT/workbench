@@ -19,6 +19,8 @@ jobs:
           version: 11
           standalone: true
       - run: pnpm install --frozen-lockfile
+      # prepare leaves build/ in core-only pack shape; restore the full dev build
+      - run: bun scripts/emit-ts.mjs
       # One run gates both tests and coverage: check-coverage.mjs runs the
       # full bun suite with --coverage and fails below its 85% threshold
       # (the single threshold source, same as local `pnpm test:coverage`).

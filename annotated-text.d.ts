@@ -16,21 +16,8 @@
 // name below is `@deprecated`.
 
 export {
-  annotatedTextClientHandle,
-  annotatedText,
-  annotation,
-  protectingAnnotation,
-  measurement,
-  annotationAction,
-  annotationEntityAction,
-  annotationEntityRemoveAction,
   registerAnnotatedTextContract,
   registerAnnotatedTextStructuralExtension,
-  annotatedTextAction,
-  annotatedTextPosition,
-  annotatedTextAnnotationAction,
-  annotatedTextCreateAction,
-  annotatedTextRetireAction,
   exportAnnotatedText,
   readAnnotatedTextForRecipient,
   ValidationError,
@@ -104,7 +91,7 @@ export type {
   ValidationFailureDetails,
 } from './index.js';
 
-export { parseRegionEditDescriptor, isRegionEditDescriptor, annotatedTextOperation } from './index.js';
+export { parseRegionEditDescriptor, isRegionEditDescriptor } from './index.js';
 
 // ---------------------------------------------------------------------------
 // createAnnotatedTextHttpSession — document-bound typed authoring
@@ -217,6 +204,27 @@ export function bindAnnotatedTextEditor(config: {
 import type { AnnotatedTextRange, AnnotatedTextRedactionMarker } from './annotated-text-coords.js';
 
 import type {
+  AnnotatedTextActionContext,
+  AnnotatedTextActionDescriptor,
+  AnnotatedTextActionRequest,
+  AnnotatedTextAnnotationDescriptor,
+  AnnotatedTextAnnotationEntityActionDescriptor,
+  AnnotatedTextAnnotationEntityRemoveActionDescriptor,
+  AnnotatedTextAnnotationEntityRemoveContext,
+  AnnotatedTextCreateInput,
+  AnnotatedTextDeclaredActionDescriptor,
+  AnnotatedTextDomainActionHandle,
+  AnnotatedTextMeasurementDescriptor,
+  AnnotatedTextOperationCommand,
+  AnnotatedTextOperationHandle,
+  AnnotatedTextOperationPayload,
+  AnnotatedTextOptions,
+  AnnotatedTextProtectingAnnotationDescriptor,
+  AnnotatedTextShowThrough,
+  Capability,
+  FieldDescriptor,
+  FieldMode,
+  WorkbenchEntity,
   AnnotatedTextAnnotationActionValues,
   AnnotatedTextAnnotationEntityActionHandle,
   AnnotatedTextAnnotationEntityRemoveActionHandle,
@@ -233,6 +241,117 @@ import type {
   OnCaret,
   ScopeDispatchResult,
 } from './client.js';
+
+
+// Field-builder declarations live here (definitions in core field.mjs /
+// annotated-text-field.mjs); core staged types no longer promise them.
+export interface AnnotatedTextClientEntityHandle {
+  readonly name: string;
+  readonly fields: Readonly<Record<string, { readonly kind: string }>>;
+}
+
+export function annotatedText<
+  Annotations extends readonly (AnnotatedTextAnnotationDescriptor | AnnotatedTextProtectingAnnotationDescriptor)[] = readonly (AnnotatedTextAnnotationDescriptor | AnnotatedTextProtectingAnnotationDescriptor)[],
+>(options: AnnotatedTextOptions & { readonly annotations?: Annotations }): FieldDescriptor<AnnotatedTextFieldHandle<Annotations>>;
+
+export function annotation<
+  Name extends string,
+  Actions extends Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>> = Readonly<Record<string, never>>,
+>(name: Name, options?: {
+  appliesTo?: 'text-range';
+  cardinality?: 'many' | 'one';
+  fields?: Record<string, FieldDescriptor<unknown, FieldMode>>;
+  actions?: Actions;
+  empty?: 'delete' | 'orphan';
+  editOverlap?: 'remove' | { readonly fields: Readonly<Record<string, unknown>> };
+  /** Fully-hidden show-through disclosure; defaults to the fail-safe `'hideFields'`. */
+  showThrough?: AnnotatedTextShowThrough;
+}): AnnotatedTextAnnotationDescriptor<Name, Actions>;
+
+export function protectingAnnotation<
+  Name extends string,
+  Actions extends Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>> = Readonly<Record<string, never>>,
+>(name: Name, options?: {
+  fields?: Record<string, FieldDescriptor<unknown, FieldMode>>;
+  protects?: string | null;
+  placeholder?: string;
+  access?: (context: { readonly is: Record<string, () => Promise<boolean>>; readonly entity: unknown; readonly annotation: unknown }) => unknown;
+  actions?: Actions;
+  empty?: 'delete' | 'orphan';
+}): AnnotatedTextProtectingAnnotationDescriptor<Name, Actions>;
+
+export function measurement(name: string, options?: {
+  extension?: string | null;
+  formatVersion?: number;
+  queries?: readonly string[];
+}): AnnotatedTextMeasurementDescriptor;
+
+export function annotationAction<Input extends Readonly<Record<string, FieldDescriptor>>>(options: {
+  readonly input?: Input;
+  readonly authorize?: ((context: Readonly<AnnotatedTextActionContext<Input>>) => boolean) | null;
+  readonly change: AnnotatedTextActionDescriptor<Input>['change'];
+}): AnnotatedTextActionDescriptor<Input>;
+
+export function annotationEntityAction<
+  Input extends Readonly<Record<string, string>>,
+>(options: {
+  readonly relation: string;
+  readonly project: string;
+  readonly author: string;
+  readonly capability: Capability<'write'>;
+  readonly input: Input;
+}): AnnotatedTextAnnotationEntityActionDescriptor<Input>;
+
+export function annotationEntityRemoveAction(options: {
+  readonly relation: string;
+  readonly project: string;
+  readonly author: string;
+  readonly stale: string;
+  readonly capability?: Capability<'write'>;
+  readonly invariant?: (context: Readonly<AnnotatedTextAnnotationEntityRemoveContext>) => void;
+}): AnnotatedTextAnnotationEntityRemoveActionDescriptor;
+
+export function annotatedTextClientHandle<E extends WorkbenchEntity>(
+  entity: E,
+  field: AnnotatedTextFieldHandle,
+): AnnotatedTextClientEntityHandle & Readonly<Record<string, unknown>>;
+
+export function annotatedTextPosition(position: AnnotatedTextPosition): AnnotatedTextPosition;
+
+export function annotatedTextOperation(entity: AnyWorkbenchEntity, field: AnnotatedTextFieldHandle): AnnotatedTextOperationHandle;
+
+export function annotatedTextAction(
+  /** Runtime-loose slot: any compiled entity fits; variance-safe by construction. */
+  entity: AnyWorkbenchEntity,
+  field: AnnotatedTextFieldHandle,
+  command: AnnotatedTextOperationCommand,
+): AnnotatedTextActionRequest<AnnotatedTextOperationPayload>;
+
+export function annotatedTextAnnotationAction<
+  Action extends AnnotatedTextAnnotationEntityActionHandle | AnnotatedTextDomainActionHandle,
+>(
+  /** Runtime-loose slot: any compiled entity fits; variance-safe by construction. */
+  entity: AnyWorkbenchEntity,
+  field: AnnotatedTextFieldHandle,
+  actionHandle: Action,
+  input: {
+    readonly id: string;
+    readonly basis: string;
+    readonly mutationId: string;
+    readonly from: number;
+    readonly to: number;
+    readonly values: AnnotatedTextAnnotationActionValues<Action>;
+  },
+): AnnotatedTextActionRequest;
+
+export function annotatedTextCreateAction(
+  /** Runtime-loose slot: any compiled entity fits; variance-safe by construction. */
+  entity: AnyWorkbenchEntity,
+  field: AnnotatedTextFieldHandle,
+  input: AnnotatedTextCreateInput,
+): AnnotatedTextActionRequest;
+
+export function annotatedTextRetireAction(entity: AnyWorkbenchEntity, documentId: string): AnnotatedTextActionRequest<{ readonly id: string }>;
 
 // ---------------------------------------------------------------------------
 // materializeAnnotatedTextSnapshot — browser snapshot materialization

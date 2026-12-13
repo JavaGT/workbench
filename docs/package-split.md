@@ -56,3 +56,29 @@ Scope imports `workbench`, `workbench/server`, `workbench/client`,
 `workbench/server` (unchanged), `@workbench/client`,
 `@workbench/annotated-text` (+ subpaths). Its pin script moves from
 one git-SHA tarball to three pins from the same commit.
+
+## Consumer install (tarball pins)
+
+Packages are not published to a registry; consumers pin git-SHA
+tarballs from `bun scripts/pack-packages.mjs`. The annotated
+tarball depends on `workbench` + `@workbench/client` by version,
+so install with overrides mapping both names to the local
+tarball files (Bun shown; pnpm `overrides` equivalent):
+
+```json
+{
+  "overrides": {
+    "workbench": "file:./vendor/workbench-0.1.3.tgz",
+    "@workbench/client": "file:./vendor/workbench-client-0.1.3.tgz"
+  }
+}
+```
+
+Then `bun add ./vendor/workbench-annotated-text-0.1.3.tgz`.
+The client package declares no dependencies: its barrel omits the
+annotated bindings in the tarball, and the core SDK route appends
+them at serve time when running from installed packages (flat
+served-URL namespace, no bare specifiers reach the browser).
+The deep `./build/*.mjs` core export is a deliberate compat
+surface for the annotated package's internal imports; treat it
+as public API.

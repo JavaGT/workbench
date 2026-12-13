@@ -45,7 +45,7 @@
 		"emit:ts": "bun scripts/emit-ts.mjs",
 		"build": "pnpm emit:ts",
 		"prepack": "bun scripts/emit-ts.mjs",
-		"prepare": "bun scripts/emit-ts.mjs",
+		"prepare": "bun scripts/pack-packages.mjs --core-only",
 		"setup:hooks": "sh scripts/setup-hooks.sh",
 		"lint": "bunx --bun eslint --max-warnings 0 .",
 		"test": "pnpm emit:ts && bun scripts/run-tests.mjs",

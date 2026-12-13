@@ -12,8 +12,8 @@ function makeOpenChannel() {
     send(data) { sent.push(JSON.parse(data)); },
     close() {},
   };
-  channel._state = 'online';
-  channel._generation = 1;
+  channel._lifecycle.send({ type: 'CONNECT' });
+  channel._lifecycle.send({ type: 'OPENED', generation: channel._generation });
   return { channel, sent };
 }
 

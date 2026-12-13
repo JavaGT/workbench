@@ -3,20 +3,6 @@
 import { ClientClosedError, normalizeSubscribeArgs, subscribeEnvelope } from './workbench-client-core.mjs';
 import { createActor, createMachine } from './workbench-client-vendor-xstate.mjs';
 
-const compatStateEvents = {
-  FORCE_STATE: ({ event }) => (
-    ['idle', 'connecting', 'online', 'backoff'].includes(event.state)
-      ? { target: event.state }
-      : undefined
-  ),
-  SET_GENERATION: ({ context, event }) => ({
-    context: { ...context, generation: event.generation },
-  }),
-  SET_RECONNECT_ATTEMPT: ({ context, event }) => ({
-    context: { ...context, reconnectAttempt: event.reconnectAttempt },
-  }),
-};
-
 const liveSyncLifecycleMachine = createMachine({
   id: 'liveSyncLifecycle',
   initial: 'idle',
@@ -27,7 +13,6 @@ const liveSyncLifecycleMachine = createMachine({
   states: {
     idle: {
       on: {
-        ...compatStateEvents,
         CONNECT: ({ context }) => ({
           target: 'connecting',
           context: { ...context, generation: context.generation + 1 },
@@ -46,7 +31,6 @@ const liveSyncLifecycleMachine = createMachine({
     },
     connecting: {
       on: {
-        ...compatStateEvents,
         OPENED: ({ context, event }) => (
           event.generation === context.generation
             ? { target: 'online', context: { ...context, reconnectAttempt: 0 } }
@@ -73,7 +57,6 @@ const liveSyncLifecycleMachine = createMachine({
     },
     online: {
       on: {
-        ...compatStateEvents,
         SOCKET_RETIRED: ({ context, event }) => (
           event.generation === context.generation
             ? { target: 'backoff', context: { ...context, generation: context.generation + 1 } }
@@ -90,7 +73,6 @@ const liveSyncLifecycleMachine = createMachine({
     },
     backoff: {
       on: {
-        ...compatStateEvents,
         CONNECT: ({ context }) => ({
           target: 'connecting',
           context: { ...context, generation: context.generation + 1 },
@@ -165,10 +147,6 @@ export class LiveSyncSession {constructor(baseUrl, options = {}) {
     return this._lifecycle.getSnapshot().value;
   }
 
-  set _state(value) {
-    this._lifecycle.send({ type: 'FORCE_STATE', state: value });
-  }
-
   get _closed() {
     const state = this._lifecycle.getSnapshot().value;
     return state === 'closing' || state === 'closed';
@@ -178,16 +156,8 @@ export class LiveSyncSession {constructor(baseUrl, options = {}) {
     return this._lifecycle.getSnapshot().context.generation;
   }
 
-  set _generation(value) {
-    this._lifecycle.send({ type: 'SET_GENERATION', generation: value });
-  }
-
   get _reconnectAttempt() {
     return this._lifecycle.getSnapshot().context.reconnectAttempt;
-  }
-
-  set _reconnectAttempt(value) {
-    this._lifecycle.send({ type: 'SET_RECONNECT_ATTEMPT', reconnectAttempt: value });
   }
 
   // Subscribe to an (entity, id). Opens the WebSocket lazily on first call.

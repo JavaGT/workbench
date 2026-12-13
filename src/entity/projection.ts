@@ -3,7 +3,7 @@ import { serializeField, flattenStruct, NON_STRATEGY_FIELD_KINDS, resolveStrateg
 import * as eventHandle from '../event-handle.ts';
 import { captureDeletedRowAnchor } from '../deleted-row-anchor.ts';
 import { CASCADE_DESCENDANT, CASCADE_PREIMAGE } from './removal-cascade.ts';
-import type { DbHandle } from '../driver.ts';
+import { prepareCached, type DbHandle } from '../driver.ts';
 import type { SideTableStrategyEntry, ProjectionEvent } from '../side-table-strategy.ts';
 import { readableFieldNames } from '../field-admission.ts';
 import { FIELD_KIND_CONTRIBUTIONS, fieldKindContribution, markFieldKindProjections, textStateCodecViaContribution, type FieldDescriptor } from '../strategy/index.ts';
@@ -94,6 +94,8 @@ export async function projectRowForRecipient(
   return projected;
 }
 
+// Cache only SQL fixed by the schema. Payload column combinations and
+// ordering would grow the per-database statement cache without bound.
 export function createEntityProjection({ name, fields, verbs, storedComputedFields, sideTableStrategyEntries, conditionalHistory = false, conditionalCreateHistory = false }: {
   name: string;
   fields: Fields;
@@ -137,12 +139,12 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
       if (descriptor?.kind !== 'crdt' || descriptor.type !== 'text') return;
       const id = event.data?.id;
       if (!id) return;
-      const current = db.prepare(`SELECT ${handle.field} FROM ${table} WHERE id = ?`).get(id);
+      const current = prepareCached(db, `SELECT ${handle.field} FROM ${table} WHERE id = ?`).get(id);
       if (!current) return;
       const codec = textStateCodecViaContribution();
       const state = codec.restore(JSON.parse(current[handle.field] as string));
       const next = codec.apply(state, event.data?.operation);
-      db.prepare(`UPDATE ${table} SET ${handle.field} = ? WHERE id = ?`)
+      prepareCached(db, `UPDATE ${table} SET ${handle.field} = ? WHERE id = ?`)
         .run(JSON.stringify(codec.checkpoint(next)), id);
       getLog().debug('dispatch', `${name}.${handle.field}.applied`, { id });
       return;
@@ -214,7 +216,7 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
         params[key] = stored;
       }
       if (storedComputedFields.length > 0) {
-        const existing = db.prepare(`SELECT * FROM ${table} WHERE id = :id`).get({ id });
+        const existing = prepareCached(db, `SELECT * FROM ${table} WHERE id = :id`).get({ id });
         if (existing) {
           const merged = { ...existing };
           for (const [key] of Object.entries(data)) {
@@ -252,7 +254,7 @@ export function createEntityProjection({ name, fields, verbs, storedComputedFiel
       for (const contribution of FIELD_KIND_CONTRIBUTIONS) {
         contribution.cleanupOnRemove?.({ entityName: name, fields, db, id });
       }
-      db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
+      prepareCached(db, `DELETE FROM ${table} WHERE id = ?`).run(id);
       getLog().debug('dispatch', `${name}.removed`, { id });
     }
   }
@@ -276,7 +278,7 @@ export function createConditionalHistoryProjection({ name, verbs }: { name: stri
       const before = privateFact?.before;
       const after = privateFact?.after;
       if (!before || !after || before.id !== after.id || event.data?.id !== before.id) throw new Error(`${name}.update private fact is invalid`);
-      const columns = db.prepare(`PRAGMA table_info(${name})`).all().map((column) => column.name as string);
+      const columns = prepareCached(db, `PRAGMA table_info(${name})`).all().map((column) => column.name as string);
       if (columns.some((column) => !Object.hasOwn(before, column) || !Object.hasOwn(after, column))) throw new Error(`${name}.update private fact is incomplete`);
       const current = rawRow(db, name, before.id);
       if (!current) throw Object.assign(new Error(`${name} ${before.id} not found`), { status: 404 });
@@ -290,9 +292,9 @@ export function createConditionalHistoryProjection({ name, verbs }: { name: stri
         params[`before_${column}`] = before[column];
         return `${quoteColumn(column)} IS :before_${column}`;
       });
-      const result = db.prepare(`UPDATE ${name} SET ${assignments.join(', ')} WHERE ${preimage.join(' AND ')}`).run(params);
+      const result = prepareCached(db, `UPDATE ${name} SET ${assignments.join(', ')} WHERE ${preimage.join(' AND ')}`).run(params);
       if (Number(result.changes) !== 1) {
-        if (!db.prepare(`SELECT 1 FROM ${name} WHERE id = ?`).get(before.id)) {
+        if (!prepareCached(db, `SELECT 1 FROM ${name} WHERE id = ?`).get(before.id)) {
           throw Object.assign(new Error(`${name} ${before.id} not found`), { status: 404 });
         }
         throw Object.assign(new Error(`${name} update conflicts`), { status: 409 });
@@ -304,7 +306,7 @@ export function createConditionalHistoryProjection({ name, verbs }: { name: stri
 export function createConditionalCreateHistoryProjection({ name, verbs }: { name: string; verbs: Record<string, { type: string }> }) {
   const apply = (event: EventLike, db: Db, { privateFact }: { privateFact?: { before?: Row | null; after?: Row | null } }) => {
     const { before, after } = privateFact ?? {};
-    const columns = db.prepare(`PRAGMA table_info(${name})`).all().map((column) => column.name as string);
+    const columns = prepareCached(db, `PRAGMA table_info(${name})`).all().map((column) => column.name as string);
     if (event.type === verbs.created.type) {
       if (before !== null || !after || after.id !== event.data?.id) throw new Error(`${name}.create private fact is invalid`);
       const current = rawRow(db, name, after.id);
@@ -319,7 +321,7 @@ export function createConditionalCreateHistoryProjection({ name, verbs }: { name
       if (!columns.every((column) => Object.is(current[column], before[column]))) throw Object.assign(new Error(`${name} remove conflicts`), { status: 409 });
       captureDeletedRowAnchor(db as Parameters<typeof captureDeletedRowAnchor>[0], name, before.id as string, current, event.committedAt as string);
       const predicates = columns.map((column) => `${quoteColumn(column)} IS :${column}`);
-      const result = db.prepare(`DELETE FROM ${name} WHERE ${predicates.join(' AND ')}`).run(before);
+      const result = prepareCached(db, `DELETE FROM ${name} WHERE ${predicates.join(' AND ')}`).run(before);
       if (Number(result.changes) !== 1) throw Object.assign(new Error(`${name} remove conflicts`), { status: 409 });
     }
   };

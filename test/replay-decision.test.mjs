@@ -37,3 +37,40 @@ test('decideReplay: non-finite cursors coerce to 0 instead of freezing replay', 
     assert.deepEqual(decideReplay(poisoned, 0), { kind: 'duplicate' });
   }
 });
+
+test('createClient is span-aware via decideReplay (shared core)', async () => {
+  const { createClient, event } = await import('../build/pipeline.mjs');
+  const e = event('Note.created', (s, ev) => ({ ...s, ...ev.data }));
+  const client = createClient({ events: [e] });
+  client.bootstrap('Note:1', { id: '1' }, 0);
+
+  assert.deepEqual(
+    client.ingest({ type: 'Note.created', scope: 'Note:1', seq: 1, data: { title: 'a' } }),
+    { applied: true },
+  );
+  assert.equal(client.cursor('Note:1'), 1);
+
+  assert.deepEqual(
+    client.ingest({
+      type: 'Note.created',
+      scope: 'Note:1',
+      seq: 4,
+      seqSpan: [2, 4],
+      data: { title: 'b' },
+    }),
+    { applied: true },
+  );
+  assert.equal(client.cursor('Note:1'), 4);
+
+  assert.deepEqual(
+    client.ingest({ type: 'Note.created', scope: 'Note:1', seq: 3, data: {} }),
+    { applied: false, duplicate: true },
+  );
+  assert.deepEqual(
+    client.ingest({ type: 'Note.created', scope: 'Note:1', seq: 9, data: {} }),
+    { applied: false, resync: true },
+  );
+
+  assert.deepEqual(decideReplay(1, [2, 4]), { kind: 'next', cursor: 4 });
+  assert.deepEqual(normalizeSeqSpan(7), [7, 7]);
+});

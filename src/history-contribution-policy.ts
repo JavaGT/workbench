@@ -105,7 +105,7 @@ export interface NativeInsertPolicyOptions {
   readonly fieldName: string;
 }
 
-/** Compile a native annotated text-insert contribution policy. */
+/** Compile a native annotated text contribution policy. */
 export function compileNativeInsertContributionPolicy(handle: NativeInsertPolicyOptions, actionType: string): HistoryContributionPolicy {
   return compilePolicy({ actionType, handle, nativeInsert: true });
 }
@@ -152,13 +152,13 @@ function compilePolicy(opts: { actionType: string; handle: ContributionHandle; n
           // where the pipeline converts the throw into a resolved failure
           // object instead of the fail-closed rejection the undo contract
           // requires (malformed/erased inverse facts fail closed).
-          // Eligible native origins only: v2 contribution (text.insert,
-          // annotation.paste) and v2 annotation-update, bound to the origin
-          // document. Delete/barrier origins never reach selection (barriers
-          // cleave the cursor); anything else fails closed here.
+          // Eligible native origins: v2 insert/paste/update contributions and
+          // v1 native delete/replace history facts, all bound to the origin
+          // document. Anything else fails closed here.
           const of = originFact as { version?: unknown; kind?: unknown; documentId?: unknown };
-          if ((of?.kind !== 'annotated-text.contribution' && of?.kind !== 'annotated-text.annotation-update')
-            || of?.version !== 2
+          const nativeHistory = of?.kind === 'annotated-text.native-text-history' && of?.version === 1;
+          const legacyContribution = (of?.kind === 'annotated-text.contribution' || of?.kind === 'annotated-text.annotation-update') && of?.version === 2;
+          if ((!nativeHistory && !legacyContribution)
             || of?.documentId !== (origin.payload as { id?: unknown } | null | undefined)?.id) throw forbidden();
         }
         return originFact;
@@ -170,7 +170,9 @@ function compilePolicy(opts: { actionType: string; handle: ContributionHandle; n
         : null;
       if (nativeInsert) {
         const tf = targetFact as { version?: unknown; kind?: unknown; documentId?: unknown };
-        if (tf?.version !== 2 || tf.kind !== 'annotated-text.compensation'
+        const nativeCompensation = tf?.version === 1 && tf.kind === 'annotated-text.native-compensation';
+        const legacyCompensation = tf?.version === 2 && tf.kind === 'annotated-text.compensation';
+        if ((!nativeCompensation && !legacyCompensation)
           || tf.documentId !== (origin.payload as { id?: unknown } | null | undefined)?.id
           || linkage?.rootActionId !== rootActionId
           || linkage?.targetActionId !== target.historyTargetActionId
@@ -221,18 +223,16 @@ function classifyNativeInsert(handle: ContributionHandle, payload: unknown): Con
   if (!documentIdPresent(payload)) return 'barrier';
   // Strict-equivalent classification (hostile review MAJOR 1): the retired
   // classifier only called an action eligible after the FULL v9 offset-edit
-  // shape validation (assertV9AnnotatedTextOffsetEditPayload) AND a non-empty
-  // text.insert edit. A malformed persisted receipt (missing fields, wrong
+  // shape validation (assertV9AnnotatedTextOffsetEditPayload) AND a supported
+  // edit kind. A malformed persisted receipt (missing fields, wrong
   // types, bad offsets/position tokens) must never reconstruct as eligible on
   // cursor/list reconstruction. Per the rev-2 matrix, classification fails
-  // CLOSED: malformed/non-insert native actions are BARRIERS (the "unsupported
-  // annotated action is a barrier" law) — the cursor cleaves there instead of
-  // exposing an older insert across it. There is no annotated-move special case.
-  //
-  // #174 exception: `annotation.update` is also ELIGIBLE — it is a semantic
-  // atomic step whose compensation rides its own captured before/after image
-  // fact (annotated-text.annotation-update), with compare-and-compensate no-ops
-  // when the live state moved on.
+  // CLOSED: malformed or unsupported native actions are BARRIERS (the
+  // "unsupported annotated action is a barrier" law) — the cursor cleaves
+  // there instead of exposing an older insert across it. There is no
+  // annotated-move special case. Eligible kinds: text.insert (incl. paste),
+  // annotation.update (#174), and native text.delete/text.replace
+  // (compensated through v16 replay).
   let command: { edit: { kind: string; text?: string } };
   try {
     command = assertOffsetEditViaContribution(handle.entity, handle.fieldName, payload);
@@ -248,6 +248,9 @@ function classifyNativeInsert(handle: ContributionHandle, payload: unknown): Con
     return 'eligible';
   }
   if (command.edit.kind === 'annotation.update') {
+    return 'eligible';
+  }
+  if (command.edit.kind === 'text.delete' || command.edit.kind === 'text.replace') {
     return 'eligible';
   }
   return 'barrier';

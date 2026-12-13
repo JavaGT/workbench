@@ -29,6 +29,7 @@ import { applyTextOp, canonicalTextOp, createTextState, materializeText, restore
 import { restoreTextFamily, serializeCompactTextFamilyCheckpoint } from './annotated-text-continuous.ts';
 import { projectAnnotatedTextSnapshot } from './annotated-text-snapshot.ts';
 import { isDeleteFact, parseDeleteFact } from './annotated-text-delete-history.ts';
+import { isNativeCompensationFact, isNativeTextHistoryFact, parseNativeCompensationFact, parseNativeTextHistoryFact } from './entity/annotated-text-native-history.ts';
 import { parseAnnotationTransition } from './annotated-text-transition.ts';
 import type { AnnotatedTextFieldDeclaration } from './annotated-text-field-types.ts';
 import { annotatedTextAuthoringStreamDDL, annotatedTextDDL, annotatedTextHistorySession, getAnnotatedTextCompiledMetadata, hasAnnotatedField, resolveAnnotatedTextOwningScope, validateAnnotatedTextDeclaration, validateAnnotatedTextEntityActions } from './annotated-text-field.ts';
@@ -155,6 +156,22 @@ const annotatedTextAssemblyContribution = {
 
   parseDeleteFact(value) {
     return parseDeleteFact(value);
+  },
+
+  isNativeTextHistoryFact(value) {
+    return isNativeTextHistoryFact(value);
+  },
+
+  parseNativeTextHistoryFact(value) {
+    return parseNativeTextHistoryFact(value);
+  },
+
+  isNativeCompensationFact(value) {
+    return isNativeCompensationFact(value);
+  },
+
+  parseNativeCompensationFact(value) {
+    return parseNativeCompensationFact(value);
   },
 
 

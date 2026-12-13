@@ -13,9 +13,10 @@ import { DatabaseSync } from 'node:sqlite';
 
 import workbench, {
   annotatedText, annotation, annotationAction, annotationEntityRemoveAction, entity, everyone, executeDDL,
-  executeFrameworkDDL, grant, number as numberField, read, ref, scope, write,
+  executeFrameworkDDL, grant, number as numberField, parseEventType, read, ref, scope, write,
 } from '../build/internal.mjs';
 import { defineSqliteSchema } from '../build/server.mjs';
+import { rowToEvent } from '../build/committed-log.mjs';
 import { annotatedTextAnnotationAction } from '../build/annotated-text-public.mjs';
 import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 
@@ -429,4 +430,61 @@ test('annotationEntityRemoveAction validates its declaration surface', () => {
   // Omitting the invariant stays legal.
   const plain = annotationEntityRemoveAction(base);
   assert.equal(plain.invariant, undefined);
+});
+
+test('a v14 apply-range naming an unknown annotation still fails closed on replay with zero writes', async (t) => {
+  const ctx = await appFor(docDecl({ change({ input }) { return { fields: input }; } }), {
+    ranges: [{ annotationId: 'confidence-1', family: 'transcriptionConfidence', start: 0, end: 5, fields: { confidence: 0.98 } }],
+  });
+  t.after(async () => { await ctx.app.shutdown(); ctx.db.close(); });
+
+  // Valid path first: applying a NEW timing annotation whose range postimage
+  // includes the pre-existing confidence range must still commit (the bulk
+  // family map hits, exactly as the old per-range SELECT did).
+  const applied = await correct(ctx, ctx.Document.body.annotations.timing.actions.correct, { startMs: 0, durationMs: 420 });
+  assert.equal(applied.ok, true, applied.failure?.message);
+  assert.equal(ctx.db.prepare('SELECT COUNT(*) AS count FROM ActionDoc_body_annotation').get().count, 2);
+
+  // Forge the committed apply-range row: add a range naming an annotation
+  // that does not exist in this document. The wire/event format is otherwise
+  // byte-identical to the committed v14 row.
+  const logRows = ctx.db.prepare('SELECT * FROM _Log ORDER BY seq').all();
+  const operatedIndex = logRows.findIndex((row) => row.eventType === 'ActionDoc.body.operated');
+  assert.ok(operatedIndex >= 0, 'expected a committed operated row to tamper');
+  const tampered = JSON.parse(logRows[operatedIndex].eventData);
+  assert.equal(tampered.operation.kind, 'annotation.apply-range');
+  assert.ok(tampered.facts.ranges.length >= 1, 'the committed apply-range must carry ranges');
+  tampered.facts.ranges.push({ ...tampered.facts.ranges[0], annotationId: 'ghost-1' });
+  logRows[operatedIndex] = { ...logRows[operatedIndex], eventData: JSON.stringify(tampered) };
+
+  // Replay through the real projector seam into a fresh database: rows before
+  // the forged event apply, the forged apply-range fails closed before any write.
+  const rebuilt = new DatabaseSync(':memory:');
+  t.after(() => rebuilt.close());
+  const freshDecl = docDecl({ change({ input }) { return { fields: input }; } });
+  executeFrameworkDDL(rebuilt);
+  rebuilt.exec("CREATE TABLE Project (id TEXT PRIMARY KEY); CREATE TABLE User (id TEXT PRIMARY KEY); INSERT INTO Project VALUES ('p1'); INSERT INTO User VALUES ('u1'), ('u2')");
+  executeDDL(freshDecl, rebuilt);
+  const rebuiltApp = workbench({ db: rebuilt, schema: externalReferences, entities: [freshDecl] });
+  const projection = rebuiltApp.entities.get('ActionDoc').projection;
+  for (const raw of logRows.slice(0, operatedIndex)) {
+    projection.apply(rowToEvent(raw, parseEventType), rebuilt);
+  }
+  const rows = () => [
+    rebuilt.prepare('SELECT * FROM ActionDoc_body_annotation').all(),
+    rebuilt.prepare('SELECT * FROM ActionDoc_body_membership').all(),
+  ];
+  const before = rows();
+  const statements = [];
+  const prepare = rebuilt.prepare.bind(rebuilt);
+  rebuilt.prepare = (sql) => {
+    statements.push(sql);
+    return prepare(sql);
+  };
+  assert.throws(
+    () => projection.apply(rowToEvent(logRows[operatedIndex], parseEventType), rebuilt),
+    /annotation range names an unknown annotation/,
+  );
+  assert.equal(statements.filter(sql => /SELECT id FROM ActionDoc_body_annotation WHERE id =/.test(sql)).length, 0);
+  assert.deepEqual(rows(), before);
 });

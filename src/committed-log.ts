@@ -338,11 +338,10 @@ export function rowToEvent(row: LogRowLike, parseEventType: EventTypeParser): Lo
 // actionId, and committedAt. The caller handles NOW-token resolution and
 // per-scope sequence assignment before calling this.
 //
-// A package-branded v16 operated event carries its canonical `_Log.eventData`
-// text precomputed by the sole constructor (annotated-text-operated-event.ts);
-// it is inserted verbatim so the durable bytes are byte-identical to what the
-// canonicalizer produced. Applications cannot supply the brand or
-// pre-serialized text: `data` must literally be that constructor's return.
+// A v16 operated event is admitted only when `data` is the exact frozen
+// envelope registered by the sole constructor, read through the plugin
+// log-event codec. Its canonical bytes and full append identity must match
+// that registration, and an identical prior _Log row is a replay.
 export function appendEvents(db: DbHandle, events: AppendedEvent[]) {
   const stmt = prepareCached(db,
     'INSERT INTO _Log (scope, seq, eventType, eventData, actionId, committedAt) VALUES (:scope, :seq, :eventType, :eventData, :actionId, :committedAt)',
@@ -588,101 +587,84 @@ export interface AppendedEvent {
   committedAt: string;
 }
 
-// One durable-bytes decision per appended event. A version-16 operated
-// envelope is admitted ONLY through one of two capability proofs (Finding 3,
-// review round 2):
-//   1. BRAND — the object is literally the constructor's frozen return
-//      (module-private symbol stamp) and its bytes match the stamp.
-//   2. NONCE CAPABILITY — for the pipeline's symbol-stripping deep copy, the
-//      caller supplies `v16Capability.nonce`; claimV16NonceCapability consumes
-//      it exactly once and binds it to canonical bytes + document identity.
-// Clones, replays, stale/duplicate reuse, mutated bytes, and post-restart
-// tokens all fail BEFORE the _Log insert. Everything else keeps stable
-// stringify.
-function serializeAppendedEventData(db: DbHandle, event: AppendedEvent): string {
-  const data = event.data as Record<string, unknown> | undefined;
-  const appendedCodec = logEventCodecViaContribution();
-  if (data && typeof data === 'object' && !Array.isArray(data)
-    && (appendedCodec ? appendedCodec.isVersionedProbe(data) : data.version === 16)) {
-    if (!appendedCodec) throw new Error('versioned operated eventData requires the plugin log-event codec (not engaged)');
-    // Canonicalize the incoming datum FIRST (bounded accounting applies to any
-    // claimant).
-    const canonical = appendedCodec.serialize(data);
-    const documentId = typeof data.id === 'string' ? data.id : '';
-    const bytesDigest = appendedCodec.bytesDigest(canonical);
+// One durable-bytes decision per appended event. The exact constructor-owned
+// frozen envelope is the only in-process admission proof; _Log is the durable
+// one-shot replay guard. Distinct action IDs with identical bytes remain
+// independent, while rollback removes the log row and permits a retry.
+// Admission goes through the plugin log-event codec only: core imports no
+// plugin module, and a versioned envelope with no engaged codec fails closed.
+const V16_ADMISSION_ERROR = 'operated v16 admission capability was missing, reused, or expired';
 
-    // Durable one-shot claim (Findings 3+4, review rounds 2-3): the claim row
-    // is written in the SAME transaction as the _Log insert. ROLLBACK removes
-    // it — a failed compound action restores the capability so a legitimate
-    // retry of the SAME action succeeds; COMMIT makes consumption permanent.
-    // Distinct actions with identical bytes carry distinct nonces and are both
-    // admitted; replay/reuse of one action's nonce fails forever. Binding:
-    // owning scope + entity + field + document + exact bytes + action id.
-    const nonce = resolveAdmissionNonce(event, data, canonical, documentId, appendedCodec);
-    let claimChanges: number;
+function rejectV16Admission(): never {
+  throw new Error(V16_ADMISSION_ERROR);
+}
+
+function hasV16Version(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+    && 'version' in value && value.version === 16;
+}
+
+function serializeAppendedEventData(db: DbHandle, event: AppendedEvent): string {
+  const data = event.data;
+  if (hasV16Version(data)) {
+    const appendedCodec = logEventCodecViaContribution();
+    if (!appendedCodec) rejectV16Admission();
+    const admission = appendedCodec.readAdmission(data);
+    if (admission === null) rejectV16Admission();
+    const canonical = appendedCodec.serialize(data);
+    if (canonical !== admission.eventDataText) rejectV16Admission();
+
+    // Bind the exact canonical bytes to the full actual append identity.
+    // The event type, not caller-supplied handle metadata, owns entity/field.
+    let handle: EventIdentityHandle;
     try {
-      const claimed = prepareCached(db,
-        'INSERT INTO _V16CapabilityClaim (nonce, document_id, bytes_digest) VALUES (?, ?, ?)',
-      );
-      claimChanges = Number(claimed.run(nonce, documentId, bytesDigest).changes);
-    } catch (error) {
-      // A PRIMARY KEY conflict is a nonce REUSE — same fail-closed signature
-      // as every other admission failure (no distinguishing oracle).
-      if (/UNIQUE constraint failed: _V16CapabilityClaim.nonce/.test(String((error as Error).message))) {
-        throw new Error('operated v16 admission capability was missing, reused, or expired');
-      }
-      throw error;
+      handle = parseEventType(event.type);
+    } catch {
+      rejectV16Admission();
     }
-    if (claimChanges === 0) {
-      throw new Error('operated v16 admission capability was missing, reused, or expired');
+    const identity = admission.identity;
+    if (handle.kind !== 'native' || handle.nativeName !== 'operated'
+      || event.type !== handle.type
+      || identity.owningScope !== event.scope
+      || identity.entity !== handle.entity
+      || identity.field !== handle.field
+      || identity.documentId !== ('id' in data ? data.id : undefined)
+      || identity.actionId !== event.actionId) {
+      rejectV16Admission();
     }
-    if (!v16ClaimMatches(db, nonce, documentId, bytesDigest)) {
-      throw new Error('operated v16 admission capability was missing, reused, or expired');
-    }
+
+    rejectIdenticalPriorV16Event(db, event, canonical, appendedCodec);
     // The canonical v16 text is the admission identity; enveloping it keeps
     // the stored bytes decompressing to exactly those canonical bytes.
     return maybeEnvelopeStoredPayload(db, canonical);
   }
-  return maybeEnvelopeStoredPayload(db, JSON.stringify(event.data ?? {}));
+  const serialized = JSON.stringify(event.data ?? {});
+  // Legacy JSON.stringify invokes toJSON, proxy traps, and JSON.rawJSON. An
+  // unmarked value must not be able to serialize itself into a v16 envelope
+  // and bypass the exact-object admission above. Parse every fallback result:
+  // raw JSON can use noncanonical number spellings or escaped keys that no
+  // substring probe can safely recognize.
+  const probe: unknown = JSON.parse(serialized);
+  if (hasV16Version(probe)) rejectV16Admission();
+  return maybeEnvelopeStoredPayload(db, serialized);
 }
 
-// Resolve which capability proof this append carries:
-//  - brand: the object IS the constructor's frozen return; its stamp must
-//    match the re-serialized bytes. Its nonce comes from the brand itself.
-//  - capability: a pipeline-copied envelope (brand stripped by Object.keys)
-//    carries the nonce on the appended event frame.
-function resolveAdmissionNonce(event: AppendedEvent, data: Record<string, unknown>, canonical: string, documentId: string, codec: NonNullable<ReturnType<typeof logEventCodecViaContribution>>): string {
-  const handle = event.handle as { entity?: unknown; field?: unknown } | undefined;
-  const identity = {
-    owningScope: typeof event.scope === 'string' ? event.scope : '',
-    entity: typeof handle?.entity === 'string' ? handle.entity : '',
-    field: typeof handle?.field === 'string' ? handle.field : '',
-    documentId,
-    actionId: event.actionId,
-  };
-  // The nonce is a pure function of the FULL append identity, so it can be
-  // re-derived and VERIFIED here — a forged/random nonce fails this equality
-  // exactly like a missing one, with no distinguishing oracle.
-  const expected = codec.admissionNonce(identity, canonical);
-  const branded = codec.readBrand(data);
-  if (branded !== null) {
-    if (canonical !== branded.eventDataText || branded.nonce !== expected) {
-      throw new Error('noncanonical operated v16 eventData reached _Log');
-    }
-    return expected;
+function rejectIdenticalPriorV16Event(db: DbHandle, event: AppendedEvent, canonical: string, codec: NonNullable<ReturnType<typeof logEventCodecViaContribution>>): void {
+  // actionId is the indexed leading predicate; scope and exact event type
+  // finish the actual append identity. Strict-decode every candidate before
+  // canonical reserialization so compressed and plain histories share one
+  // fail-closed replay decision.
+  const candidates = prepareCached(db,
+    'SELECT * FROM _Log WHERE actionId = :actionId AND scope = :scope AND eventType = :eventType ORDER BY seq',
+  ).all({ actionId: event.actionId, scope: event.scope, eventType: event.type });
+  for (const candidate of candidates) {
+    decodeLogRowData(candidate as unknown as LogRowLike);
+    const candidateText = unwrapStoredPayloadText(candidate.eventData);
+    const parsed: unknown = JSON.parse(candidateText);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+      || !('version' in parsed) || parsed.version !== 16) continue;
+    if (codec.serialize(parsed) === canonical) rejectV16Admission();
   }
-  const supplied = (event as { v16Capability?: { nonce?: unknown } }).v16Capability?.nonce;
-  if (supplied !== expected) {
-    throw new Error('operated v16 admission capability was missing, reused, or expired');
-  }
-  return expected;
-}
-
-function v16ClaimMatches(db: DbHandle, nonce: string, documentId: string, bytesDigest: string): boolean {
-  const row = prepareCached(db,
-    'SELECT document_id, bytes_digest FROM _V16CapabilityClaim WHERE nonce = ?',
-  ).get(nonce) as { document_id: string; bytes_digest: string } | undefined;
-  return !!row && row.document_id === documentId && row.bytes_digest === bytesDigest;
 }
 
 export interface EventRef {

@@ -307,9 +307,10 @@ export interface FieldKindContribution {
     isVersionedProbe(value: unknown): boolean;
     parseStored(text: string, context: { entity: string; field: string }): unknown;
     serialize(envelope: unknown): string;
-    bytesDigest(canonical: string): string;
-    admissionNonce(identity: unknown, canonical: string): string;
-    readBrand(data: unknown): { eventDataText: string; nonce: string } | null;
+    readAdmission(data: unknown): {
+      eventDataText: string;
+      identity: { owningScope: string; entity: string; field: string; documentId: string; actionId: string };
+    } | null;
   };
   /** Authoring stream/lease lifecycle owned by this kind (live authoring sessions). */
   authoringStream?: {

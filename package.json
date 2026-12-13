@@ -42,6 +42,7 @@
 	"scripts": {
 		"lanes": "bun scripts/lane.mjs",
 		"check:heavy": "bun scripts/heavy-command.mjs",
+		"flow": "bun scripts/flow/cli.mjs",
 		"emit:ts": "bun scripts/emit-ts.mjs",
 		"check:emit-fresh": "bun scripts/emit-ts.mjs --check",
 		"build": "bun scripts/emit-ts.mjs",
@@ -77,7 +78,7 @@
 		"test:deletion:annotated-text-composition": "bun scripts/deletion-test-annotated-text-composition.mjs",
 		"benchmark:annotated-text-composite-resync": "bun benchmark/annotated-text-composite-resync.mjs",
 		"benchmark:annotated-text-composite-resync:acceptance": "bun benchmark/annotated-text-composite-resync-runner.mjs",
-		"verify:concise": "bun run lint && bun run typecheck && bun run typecheck:browser && bun run check:annotated-text-single-authority && bun run check:architecture-map && bun run check:dep-graph && bun run check:file-sizes && bun run check:dts-parity && bun run test"
+		"verify:concise": "bun scripts/flow/gate.mjs run verify -- bun scripts/verify.mjs"
 	},
 	"devDependencies": {
 		"@anomaly/tear": "^0.3.0",

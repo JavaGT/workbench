@@ -16,7 +16,7 @@ Structurally it is a **small machine** (compile → commit → deliver) wearing 
 **Implemented.** Minimal, focused runtime dependencies (see
 [`AGENTS.md`](AGENTS.md#dependencies)). Bun is the only supported runtime
 (≥1.4.5): node-compatible built-ins (`node:http`, `node:crypto`, `node:fs`)
-plus native `bun:sqlite`. Suite: `pnpm test` (Bun).
+plus native `bun:sqlite`. Suite: `bun run test` (Bun).
 
 ## Quick start
 
@@ -35,9 +35,9 @@ bun projects/chat/server.mjs
 ```
 
 ```sh
-pnpm test                # full suite (Bun)
-pnpm test:coverage       # suite + coverage gate (85%)
-pnpm bench               # compile/commit/deliver performance report
+bun run test             # full suite (Bun)
+bun run test:coverage    # suite + coverage gate (85%)
+bun run bench            # compile/commit/deliver performance report
 ```
 
 ## Functionality reference

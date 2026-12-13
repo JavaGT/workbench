@@ -464,3 +464,53 @@ test('raster.crdt field compiles and stores pixel data', () => {
   assert.equal(RasterLayer.fields.imageData.type, 'raster');
   assert.equal(RasterLayer.fields.imageData.mergeStrategy, 'blend');
 });
+
+// ---- ACCEPTANCE 12: project export.png route is principal-scoped ----
+// Regression: the route used unscoped Canvas.getOrFail (imperative routes
+// get no auto-load/authorizeRow), so any authenticated user could download
+// any canvas's export. It now loads via findByIdFor(req.principal).
+
+test('project canvas export.png: owner/viewer 200, stranger/nonexistent 404', async (t) => {
+  const { Canvas, RasterLayer } = await import('../projects/photo-editor/photo-editor.mjs');
+  const db = new DatabaseSync(':memory:');
+  let who = alice;
+  const app = workbench({ db, entities: [Canvas, RasterLayer] });
+  app.mount('/canvases', Canvas);
+  app.listen(0, { principalOf: () => who });
+  await app.ready;
+  t.after(() => {
+    app.httpServer.close();
+    db.close();
+  });
+  const origin = `http://127.0.0.1:${app.httpServer.address().port}`;
+
+  const created = await fetch(`${origin}/canvases`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Sunset edit' }),
+  });
+  assert.equal(created.status, 201);
+  const { id: canvasId } = await created.json();
+
+  const share = await app.dispatch({
+    actionId: 'share-bob-viewer',
+    type: 'Canvas.collaborators.add',
+    payload: { owner: canvasId, member: 'bob', role: 'viewer' },
+    principal: alice,
+  });
+  assert.equal(share.ok, true, JSON.stringify(share));
+
+  const exportAs = async (p) => {
+    who = p;
+    const res = await fetch(`${origin}/canvases/${canvasId}/export.png`);
+    await res.arrayBuffer();
+    return res.status;
+  };
+  assert.equal(await exportAs(alice), 200, 'owner downloads export');
+  assert.equal(await exportAs(bob), 200, 'viewer collaborator downloads export');
+  assert.equal(await exportAs(stranger), 404, 'stranger gets 404 (no cross-owner download)');
+
+  who = alice;
+  const missing = await fetch(`${origin}/canvases/no-such-canvas/export.png`);
+  assert.equal(missing.status, 404);
+});

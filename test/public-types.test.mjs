@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -11,17 +11,20 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 test('the packed package typechecks a strict consumer without ambient shims', () => {
   const consumer = mkdtempSync(join(tmpdir(), 'workbench-public-types-'));
   try {
-    // Bun-native pack+install (no npm on PATH required); see
-    // public-contract.test.mjs for why the last stdout line is the path.
-    const packOut = execFileSync(
-      process.execPath,
-      ['pm', 'pack', '--destination', consumer, '--quiet'],
-      { cwd: root, encoding: 'utf8' },
-    );
-    const tarball = join(consumer, packOut.trim().split('\n').pop().split('/').pop());
+    // Three-tarball pack + overrides install; see public-contract.test.mjs.
+    const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+    const dist = join(consumer, 'dist');
+    execFileSync(process.execPath, ['scripts/pack-packages.mjs', '--destination', dist], { cwd: root, encoding: 'utf8', stdio: 'pipe' });
+    writeFileSync(join(consumer, 'package.json'), JSON.stringify({
+      type: 'module',
+      overrides: {
+        workbench: `file:${join(dist, `workbench-${version}.tgz`)}`,
+        '@workbench/client': `file:${join(dist, `workbench-client-${version}.tgz`)}`,
+      },
+    }) + '\n');
     execFileSync(
       process.execPath,
-      ['add', tarball],
+      ['add', join(dist, `workbench-annotated-text-${version}.tgz`)],
       { cwd: consumer, stdio: 'pipe' },
     );
     copyFileSync(join(root, 'type-test/public-api.ts'), join(consumer, 'public-api.ts'));

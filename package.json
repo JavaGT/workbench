@@ -11,13 +11,20 @@
 		"build/",
 		"public/",
 		"index.d.ts",
-		"client.d.ts",
-		"annotated-text.d.ts",
-		"annotated-text-coords.d.ts",
-		"annotated-text-authoring.d.ts",
 		"src/server.d.ts",
 		"README.md",
-		"CHANGELOG.md"
+		"CHANGELOG.md",
+		"!build/annotated-*.mjs",
+		"!public/workbench-annotated-*.mjs",
+		"!public/workbench-client*.mjs",
+		"!public/workbench-client-annotated-*.mjs",
+		"!public/workbench-ui-bindings.mjs",
+		"!public/workbench-text-edit.mjs",
+		"!public/workbench-local-*.mjs",
+		"!client.d.ts",
+		"!annotated-text.d.ts",
+		"!annotated-text-coords.d.ts",
+		"!annotated-text-authoring.d.ts"
 	],
 	"main": "build/index.mjs",
 	"types": "index.d.ts",
@@ -26,26 +33,11 @@
 			"types": "./index.d.ts",
 			"default": "./build/index.mjs"
 		},
-		"./client": {
-			"types": "./client.d.ts",
-			"default": "./public/workbench-client.mjs"
-		},
 		"./server": {
 			"types": "./src/server.d.ts",
 			"default": "./build/server.mjs"
 		},
-		"./annotated-text": {
-			"types": "./annotated-text.d.ts",
-			"default": "./build/annotated-text-public.mjs"
-		},
-		"./annotated-text-coords": {
-			"types": "./annotated-text-coords.d.ts",
-			"default": "./public/workbench-annotated-text-coords.mjs"
-		},
-		"./annotated-text-authoring": {
-			"types": "./annotated-text-authoring.d.ts",
-			"default": "./build/annotated-text-authoring-public.mjs"
-		}
+		"./build/*.mjs": "./build/*.mjs"
 	},
 	"scripts": {
 		"lanes": "bun scripts/lane.mjs",

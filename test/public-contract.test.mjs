@@ -25,8 +25,6 @@ export const PUBLIC_API = Object.freeze({
       'normalizeTierDeclaration', 'tierOf', 'isDataTier', 'isEntityTier',
       'DATA_TIERS', 'ENTITY_TIERS', 'TIER_DESCRIPTIONS',
       'createAuditor', 'createDenialAuditor', 'isOpaqueId', 'sanitizeOpaqueId',
-      'annotatedTextClientHandle',
-       'annotationEntityAction', 'annotatedTextAnnotationAction',
       'User', 'Session', 'Inbox', 'Credential', 'Invitation', 'ApiKey',
       'TwoFactor',
     ]),
@@ -47,24 +45,24 @@ export const PUBLIC_API = Object.freeze({
         'createSchemaReport', 'EMPTY_BLOB_CENSUS',
      ]),
   }),
-  'workbench/client': Object.freeze({
+  '@workbench/client': Object.freeze({
     default: false,
     named: Object.freeze([
       'LiveChannel', 'LiveList', 'WorkbenchFailureError', 'decodeResult', 'createLiveStore',
-       'createScopeLiveStore', 'createLiveDeliverySession', 'createLiveDeliveryHttpSession', 'createAnnotatedTextHttpSession',
-      'createAuthClient', 'projectEndpointToOffset',
+       'createScopeLiveStore', 'createLiveDeliverySession', 'createLiveDeliveryHttpSession',
+      'createAuthClient',
     ]),
   }),
-  'workbench/annotated-text': Object.freeze({
+  '@workbench/annotated-text': Object.freeze({
     default: false,
     exact: true,
     named: Object.freeze([
        'annotatedText', 'annotation', 'protectingAnnotation', 'measurement',
        'annotationAction', 'annotationEntityAction', 'registerAnnotatedTextContract',
-        'registerAnnotatedTextStructuralExtension', 'annotatedTextAction', 'annotatedTextPosition', 'annotatedTextAnnotationAction', 'annotatedTextCreateAction', 'annotatedTextRetireAction', 'parseRegionEditDescriptor', 'isRegionEditDescriptor', 'annotationEntityRemoveAction', 'annotatedTextOperation', 'exportAnnotatedText', 'readAnnotatedTextForRecipient', 'ValidationError',
+        'registerAnnotatedTextStructuralExtension', 'annotatedTextAction', 'annotatedTextPosition', 'annotatedTextAnnotationAction', 'annotatedTextCreateAction', 'annotatedTextRetireAction', 'parseRegionEditDescriptor', 'isRegionEditDescriptor', 'annotationEntityRemoveAction', 'annotatedTextOperation', 'exportAnnotatedText', 'readAnnotatedTextForRecipient', 'ValidationError', 'annotatedTextClientHandle', 'createAnnotatedTextHttpSession', 'bindAnnotatedTextEditor', 'materializeAnnotatedTextSnapshot', 'projectEndpointToOffset',
     ]),
   }),
-  'workbench/annotated-text-coords': Object.freeze({
+  '@workbench/annotated-text/annotated-text-coords': Object.freeze({
     default: false,
     exact: true,
     named: Object.freeze([
@@ -73,7 +71,7 @@ export const PUBLIC_API = Object.freeze({
       'scalarStart', 'scalarEnd', 'changedRange',
     ]),
   }),
-  'workbench/annotated-text-authoring': Object.freeze({
+  '@workbench/annotated-text/annotated-text-authoring': Object.freeze({
     default: false,
     exact: true,
     named: Object.freeze([
@@ -84,15 +82,11 @@ export const PUBLIC_API = Object.freeze({
   }),
 });
 
+// Deep build paths are exported by design (the annotated package imports
+// core internals via workbench/build/*); only the internal test surface
+// stays private.
 const PRIVATE_ENTRYPOINTS = Object.freeze([
   'workbench/internal',
-  'workbench/build/committed-log.mjs',
-  'workbench/build/history-read.mjs',
-  'workbench/build/post-commit-effects.mjs',
-  'workbench/build/operational-consumer.mjs',
-  'workbench/build/durable-history.mjs',
-  'workbench/build/pipeline.mjs',
-  'workbench/build/driver.mjs',
 ]);
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -152,17 +146,24 @@ for (const { dts, runtime } of DECLARATION_ENTRYPOINTS) {
 test('the packed package exposes the supported runtime contract', () => {
   const consumer = mkdtempSync(join(tmpdir(), 'workbench-public-contract-'));
   try {
-    // Bun-native pack+install (no npm on PATH required): `bun pm pack`
-    // runs prepack (emit) and --quiet prints the tarball path last.
-    const packOut = execFileSync(
-      process.execPath,
-      ['pm', 'pack', '--destination', consumer, '--quiet'],
-      { cwd: root, encoding: 'utf8' },
-    );
-    const tarball = join(consumer, packOut.trim().split('\n').pop().split('/').pop());
+    // Three-tarball pack (scripts/pack-packages.mjs): core + client are
+    // mapped via consumer overrides so the annotated tarball's versioned
+    // deps resolve locally instead of from a registry.
+    const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+    const dist = join(consumer, 'dist');
+    execFileSync(process.execPath, ['scripts/pack-packages.mjs', '--destination', dist], { cwd: root, encoding: 'utf8', stdio: 'pipe' });
+    const coreTarball = join(dist, `workbench-${version}.tgz`);
+    const clientTarball = join(dist, `workbench-client-${version}.tgz`);
+    writeFileSync(join(consumer, 'package.json'), JSON.stringify({
+      type: 'module',
+      overrides: {
+        workbench: `file:${coreTarball}`,
+        '@workbench/client': `file:${clientTarball}`,
+      },
+    }) + '\n');
     execFileSync(
       process.execPath,
-      ['add', tarball],
+      ['add', join(dist, `workbench-annotated-text-${version}.tgz`)],
       { cwd: consumer, stdio: 'pipe' },
     );
 
@@ -197,11 +198,6 @@ test('the packed package exposes the supported runtime contract', () => {
         + `  try { runMigrations(migrationDb, [{ namespace: 'WorkBench', name: 'impersonator', version: 1, up() {} }]); } catch { rejected = true; }\n`
         + `  if (!rejected) throw new Error('workbench/server can run reserved-namespace migrations');\n`
         + `} finally { migrationDb.close(); }\n`
-        + `const root = await import('workbench');\n`
-        + `const annotatedText = await import('workbench/annotated-text');\n`
-        + `for (const symbol of ${JSON.stringify(['annotatedText', 'annotation', 'protectingAnnotation', 'measurement', 'annotationAction', 'registerAnnotatedTextContract', 'registerAnnotatedTextStructuralExtension', 'annotatedTextAction', 'annotatedTextCreateAction', 'annotatedTextRetireAction', 'parseRegionEditDescriptor', 'isRegionEditDescriptor', 'annotationEntityRemoveAction', 'annotatedTextOperation', 'exportAnnotatedText', 'readAnnotatedTextForRecipient'])}) {\n`
-        + `  if (root[symbol] !== annotatedText[symbol]) throw new Error('workbench/annotated-text must share root binding ' + symbol);\n`
-        + `}\n`
         + `for (const entrypoint of ${JSON.stringify(PRIVATE_ENTRYPOINTS)}) {\n`
         + `  try {\n`
         + `    await import(entrypoint);\n`

@@ -1,5 +1,5 @@
 // Seq cursor + Replay decision — pure duplicate / next / gap verdict from
-// comparing an incoming seq span to a Seq cursor (CONTEXT.md / ADR program #4).
+// comparing an incoming seq span to a Seq cursor (CONTEXT.md).
 //
 // Both createClient (server/test path) and LiveList (browser SDK) call this.
 // Folds stay separate; only the decision is shared.
@@ -42,7 +42,7 @@ function readSeqSpan(
   return target;
 }
 
-/** Normalize a seq or [lo, hi] span to a frozen [lo, hi] pair. */
+/** Normalize a seq or [lo, hi] span to a [lo, hi] pair. */
 export function normalizeSeqSpan(
   seqOrSpan: number | readonly [number, number] | number[],
 ): SeqSpan {
@@ -56,14 +56,15 @@ export function normalizeSeqSpan(
  * @param seqOrSpan - event seq or [lo, hi] span
  *
  * Defensive cursor coercion: a falsy cursor (`undefined`, `null`, `NaN`, `0`)
- * is treated as 0 via `Number(cursor) || 0`, so a missing or poisoned local
- * cursor falls back to "expected seq 1" — every finite event is a `duplicate`
- * rather than crashing. This coercion is load-bearing (the browser embed shares
- * it; the parity test blesses it). NOTE: `Infinity` is truthy and is NOT
- * coerced — an `Infinity` cursor makes every finite event a `duplicate`
- * indefinitely. That is a poisoned-cursor hazard, not a supported recovery
- * path; callers must never persist an `Infinity` cursor. The parity test does
- * not bless `Infinity` as expected behavior (it would freeze replay recovery).
+ * is treated as 0, so a missing local cursor falls back to "expected seq 1".
+ * Non-finite cursors (`Infinity`, `-Infinity`) are coerced to 0 as well: an
+ * `Infinity` cursor previously made every finite event a `duplicate`
+ * indefinitely — a poisoned persisted cursor wedged replay recovery instead
+ * of taking the ordinary gap → resync path. Coercing to 0 keeps recovery
+ * reachable (seq 1 applies as `next`, later seqs read as `gap`). This
+ * coercion is load-bearing: the generated browser block shares it verbatim
+ * (scripts/emit-ts.mjs CLIENT_GRAMMAR_TARGET) and the SDK contract test
+ * checks it.
  */
 export function decideReplay(
   cursor: number,
@@ -72,7 +73,8 @@ export function decideReplay(
   readSeqSpan(seqOrSpan, replaySpanScratch);
   const lo = replaySpanScratch[0];
   const hi = replaySpanScratch[1];
-  const expected = (Number(cursor) || 0) + 1;
+  const cursorNumber = Number(cursor);
+  const expected = (Number.isFinite(cursorNumber) ? cursorNumber : 0) + 1;
   if (hi < expected) return { kind: 'duplicate' };
   if (lo > expected) return { kind: 'gap' };
   return { kind: 'next', cursor: hi };

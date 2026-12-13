@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import workbench from '../build/internal.mjs';
+import workbench, { generateFrameworkDDL } from '../build/internal.mjs';
 import { defineSqliteSchema } from '../build/server.mjs';
 import { SEARCH_STALENESS_LEDGER_DDL, DERIVED_RESOURCE_TABLE_DDL, SCHEMA_MAINTENANCE_TABLE_DDL, SEARCH_STALENESS_TABLE_NAME, DERIVED_RESOURCE_TABLE_NAME, SCHEMA_MAINTENANCE_TABLE_NAME } from '../build/operational-ledger-ddl.mjs';
 import { SEARCH_STALENESS_LEDGER_TABLE } from '../build/search-plugin.mjs';
@@ -51,6 +51,32 @@ test('schema lifecycle creates a complete machine-readable census and is idempot
   } finally {
     db.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('schema lifecycle omits the retired claim table and removes a legacy copy before exact census', async () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    assert.equal(
+      generateFrameworkDDL().some((sql) => sql.includes('_V16CapabilityClaim')),
+      false,
+      'canonical framework DDL must not declare the retired claim table',
+    );
+    db.exec('CREATE TABLE _V16CapabilityClaim (nonce TEXT PRIMARY KEY, document_id TEXT NOT NULL, bytes_digest TEXT NOT NULL)');
+    const app = workbench({ db });
+    await app.prepareSchema();
+    assert.equal(
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '_V16CapabilityClaim'").get(),
+      undefined,
+      'legacy claim table survived boot cleanup',
+    );
+    assert.equal(
+      app.schemaReport().objects.some((object) => object.name === '_V16CapabilityClaim'),
+      false,
+      'retired claim table reached the settled schema report',
+    );
+  } finally {
+    db.close();
   }
 });
 

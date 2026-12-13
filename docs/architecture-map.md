@@ -57,6 +57,8 @@ Action → authorize → handler → `_Log` append → projection (+ in-txn effe
 | `blob-lifecycle.mjs` (in-txn adopt) | Blob adopt atomic with commit |
 | `post-commit-effects.mjs` (declaration) | Immutable private fact + ordered external-work declarations atomic with commit |
 | `action-authorization.mjs` | Multi-row action admission through existing row grants/check registry |
+| `entity/annotated-text-native-history.mjs` | Native delete/replace provenance and before/after annotation witness facts |
+| `entity/annotated-text-native-compensation.mjs` | Current-state CAS and replay-safe v16 compensation planning for native delete/replace |
 
 ## Deliver loop
 
@@ -66,6 +68,7 @@ Post-commit → re-auth → wire → client Replay decision → fold.
 | --- | --- |
 | `query-scoped-read.mjs` | Authorized query pages over compiled grants (`scopeFilter` + keyset) with `_CommittedRevision` tokens and invalidation/refetch signals — not a second auth or write path (ADR-0009, #225) |
 | `query-family.mjs` | Registered query families over host + typed value catalog/elements; clients name a family and pass a validated field id (ADR-0009 phase 2) |
+| `entity/query-aggregate.mjs` | Grant-checked grouped reads with typed dimensions/measures, deterministic secondary sort, bounded totals and committed-revision provenance (ADR-0009 aggregate contract) |
 | `query-row-filter.mjs` | The JavaScript projection of a compiled contract's filter: same normalized tree, same three-valued rules, for rows a caller already holds (ADR-0009 §6) |
 | `live-delivery.mjs` | Framework WebSocket seam `createWebSocketLiveDelivery` → `{ count, close, createConsumer, wake }` (stateful delta/reducer envelopes) |
 | `live-delivery-public.mjs` | Transport-neutral committed seam `createOwnedLiveDelivery` (public `createLiveDelivery` via `./server`) — stateless recipient envelopes |
@@ -74,6 +77,10 @@ Post-commit → re-auth → wire → client Replay decision → fold.
 | `field-delta.mjs` / `field-pace.mjs` | Delta + pace |
 | `live-delivery-ephemeral.mjs` | Named ephemeral-cells delivery variant (`ephemeral-cells` spec, per-subscription pace gate, seq-span accounting) on the shared core |
 | `replay-decision.mjs` | Pure dup/next/gap (also embedded in client) |
+| `public/workbench-client-delivery.mjs` | One client recovery/fold session; snapshot, catch-up, replay, receipt fences and revocation |
+| `public/workbench-client-outbox.mjs` | One logical mutation coordinator over the two existing durable lanes; owns no third queue |
+| `public/workbench-local-outbox.mjs` | Action/CRUD lane over local-log rows; Web Locks elect one sender, per-scope chains preserve order |
+| `public/workbench-client-text-outbox.mjs` | CRDT-text lane over replica reservations; transactional counters serialize tabs without a text leader |
 | `projected-async.mjs` / `durable-effects.mjs` / `email-seam.mjs` | Other post-commit consumers |
 | `blob-lifecycle.mjs` (finalize consumer) | Post-commit blob rename |
 | `schedule.mjs` (`startClockTriggers`) | Time → dispatch (feeds commit) |

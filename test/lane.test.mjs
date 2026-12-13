@@ -242,3 +242,32 @@ test('a non-owned commit still blocks close after claiming a brand-new file', (t
   assert.match(run(repo, ['extend', 'scoped', '--owns', 'docs'], laneRoot), /owns extended/);
   assert.match(run(repo, ['close', 'scoped', '--reason', 'mixed scope complete'], laneRoot), /closed and archived/);
 });
+
+test('close does not attribute merged mainline changes to the lane', (t) => {
+  const { repo, laneRoot } = fixture(t);
+  run(repo, ['create', 'synced', '--owns', 'src', '--no-install'], laneRoot);
+  const linkedLane = join(laneRoot, 'synced');
+
+  // The lane makes its own in-scope change.
+  writeFileSync(join(linkedLane, 'src', 'one.txt'), 'lane change\n');
+  git(linkedLane, ['add', '.']);
+  git(linkedLane, ['commit', '-m', 'in-scope lane change']);
+
+  // Main moves on outside the lane's owned paths, and the lane syncs by
+  // merging main in (the normal way to reduce drift). Those mainline
+  // changes must not count as lane scope creep at close.
+  writeFileSync(join(repo, 'docs', 'two.md'), 'mainline change\n');
+  git(repo, ['add', '.']);
+  git(repo, ['commit', '-m', 'mainline change outside lane ownership']);
+  git(linkedLane, ['merge', 'main', '-m', 'merge main into lane']);
+
+  // A further in-scope change after the merge stays attributed to the lane.
+  writeFileSync(join(linkedLane, 'src', 'one.txt'), 'lane change after merge\n');
+  git(linkedLane, ['add', '.']);
+  git(linkedLane, ['commit', '-m', 'in-scope change after merge']);
+
+  assert.match(
+    run(repo, ['close', 'synced', '--reason', 'merged mainline is not lane scope creep'], laneRoot),
+    /closed and archived at refs\/archive\/lane\/synced/,
+  );
+});

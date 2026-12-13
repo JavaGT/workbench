@@ -238,8 +238,15 @@ function ownedPathClaimable(repo, ref, path) {
 }
 
 function changedFiles(repo, lane) {
-  const base = lane.base ?? integrationRef(repo);
-  return git(repo, ['diff', '--name-only', `${base}..${lane.branch}`])
+  // Three-dot diff against the CURRENT integration ref: git compares from
+  // the merge-base of integration and the lane branch, so changes that
+  // arrived on the integration branch and were merged INTO the lane are
+  // not attributed to the lane. Diffing from the lane's recorded creation
+  // base (two- or three-dot alike) counts every merged mainline change as
+  // lane scope creep and makes any lane that synced with main unclosable.
+  // For an already-merged lane the merge-base is the lane head itself and
+  // the diff is empty, which is the correct attribution.
+  return git(repo, ['diff', '--name-only', `${integrationRef(repo)}...${lane.branch}`])
     .split('\n')
     .filter(Boolean);
 }

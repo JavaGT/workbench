@@ -20,7 +20,7 @@ import { attachAnnotatedTextCreateMetadata, assertV9AnnotatedTextOffsetEditPaylo
 import { annotatedTextProjectionEventTypes, applyAnnotatedTextNativeEvent, assertAnnotatedTextNotRetired, cleanupAnnotatedTextProtectedTargets, initializeAnnotatedText } from './annotated-text-projection.ts';
 import { compileComposedAnnotatedTextAction, createAnnotatedTextKernelSeam } from './annotated-text-kernel.ts';
 import { createAnnotatedTextMutationAdmission } from './annotated-text-admission.ts';
-import { normalizeOperatedEvent, parseStoredV16OperatedEvent, readV16Brand, serializeV16OperatedEvent, v16AdmissionNonce, v16CapabilityBytesDigest } from './annotated-text-operated-event.ts';
+import { normalizeOperatedEvent, parseStoredV16OperatedEvent, readV16Admission, serializeV16OperatedEvent } from './annotated-text-operated-event.ts';
 import { acknowledgeAndPruneSnapshot, AUTHORING_STREAM_LIMITS, countLiveLeases, ensureLease, ensureStream, hashClientNonce, resolveLease, resolveStream } from './annotated-text-authoring-stream.ts';
 import { tryBuildAnnotatedTextFoldEnvelopes } from './annotated-text-fold-envelope.ts';
 import { authoringRedactionsForRecipient } from './annotated-text-recipient-projection.ts';
@@ -29,6 +29,7 @@ import { applyTextOp, canonicalTextOp, createTextState, materializeText, restore
 import { restoreTextFamily, serializeCompactTextFamilyCheckpoint } from './annotated-text-continuous.ts';
 import { projectAnnotatedTextSnapshot } from './annotated-text-snapshot.ts';
 import { isDeleteFact, parseDeleteFact } from './annotated-text-delete-history.ts';
+import { isNativeCompensationFact, isNativeTextHistoryFact, parseNativeCompensationFact, parseNativeTextHistoryFact } from './entity/annotated-text-native-history.ts';
 import { parseAnnotationTransition } from './annotated-text-transition.ts';
 import type { AnnotatedTextFieldDeclaration } from './annotated-text-field-types.ts';
 import { annotatedTextAuthoringStreamDDL, annotatedTextDDL, annotatedTextHistorySession, getAnnotatedTextCompiledMetadata, hasAnnotatedField, resolveAnnotatedTextOwningScope, validateAnnotatedTextDeclaration, validateAnnotatedTextEntityActions } from './annotated-text-field.ts';
@@ -95,9 +96,7 @@ const annotatedTextAssemblyContribution = {
       && (value as { version?: unknown }).version === 16,
     parseStored: (text: string, context: { entity: string; field: string }) => parseStoredV16OperatedEvent(text, context),
     serialize: (envelope: unknown) => serializeV16OperatedEvent(envelope as never),
-    bytesDigest: (canonical: string) => v16CapabilityBytesDigest(canonical),
-    admissionNonce: (identity: unknown, canonical: string) => v16AdmissionNonce(identity as never, canonical),
-    readBrand: (data: unknown) => readV16Brand(data as never),
+    readAdmission: (data: unknown) => readV16Admission(data),
   },
 
   registerCrudHandlers(context: { record: any; handlers: Record<string, any>; cursorPolicy: Record<string, string> }) {
@@ -157,6 +156,22 @@ const annotatedTextAssemblyContribution = {
 
   parseDeleteFact(value) {
     return parseDeleteFact(value);
+  },
+
+  isNativeTextHistoryFact(value) {
+    return isNativeTextHistoryFact(value);
+  },
+
+  parseNativeTextHistoryFact(value) {
+    return parseNativeTextHistoryFact(value);
+  },
+
+  isNativeCompensationFact(value) {
+    return isNativeCompensationFact(value);
+  },
+
+  parseNativeCompensationFact(value) {
+    return parseNativeCompensationFact(value);
   },
 
 

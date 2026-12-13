@@ -6,7 +6,7 @@ import { LOG_SIDE_TABLE_STRATEGY } from './log.ts';
 import { EPHEMERAL_SIDE_TABLE_STRATEGY } from './ephemeral.ts';
 import { FTS_STRATEGY } from '../fts-strategy.ts';
 import { FIELD_KIND_CONTRIBUTIONS, fieldKindContribution } from './registry.ts';
-export { FIELD_KIND_CONTRIBUTIONS, compiledMetadataForDescriptor, fieldKindContribution, registerFieldKindContribution, isContributedDeleteFact, parseContributedDeleteFact, logEventCodecViaContribution, authoringStreamViaContribution, normalizeOperatedViaContribution, projectRecipientSnapshotViaContribution, recipientRedactionsViaContribution, buildFoldEnvelopesViaContribution, createCaretLiveViaContribution, familyCheckpointCodecViaContribution, historySessionViaContribution, assertOffsetEditViaContribution, parseAnnotationTransitionViaContribution, canonicalOperationViaContribution, textStateCodecViaContribution, owningScopeForContributedField } from './registry.ts';
+export { FIELD_KIND_CONTRIBUTIONS, compiledMetadataForDescriptor, fieldKindContribution, registerFieldKindContribution, isContributedDeleteFact, parseContributedDeleteFact, isContributedNativeTextHistoryFact, parseContributedNativeTextHistoryFact, isContributedNativeCompensationFact, parseContributedNativeCompensationFact, logEventCodecViaContribution, authoringStreamViaContribution, normalizeOperatedViaContribution, projectRecipientSnapshotViaContribution, recipientRedactionsViaContribution, buildFoldEnvelopesViaContribution, createCaretLiveViaContribution, familyCheckpointCodecViaContribution, historySessionViaContribution, assertOffsetEditViaContribution, parseAnnotationTransitionViaContribution, canonicalOperationViaContribution, textStateCodecViaContribution, owningScopeForContributedField } from './registry.ts';
 
 // Shared strategy helpers. Re-exported here so consumers that import from the
 // strategy barrel (annotated-text-admit, auth/invitation via side-table-strategy)
@@ -307,9 +307,10 @@ export interface FieldKindContribution {
     isVersionedProbe(value: unknown): boolean;
     parseStored(text: string, context: { entity: string; field: string }): unknown;
     serialize(envelope: unknown): string;
-    bytesDigest(canonical: string): string;
-    admissionNonce(identity: unknown, canonical: string): string;
-    readBrand(data: unknown): { eventDataText: string; nonce: string } | null;
+    readAdmission(data: unknown): {
+      eventDataText: string;
+      identity: { owningScope: string; entity: string; field: string; documentId: string; actionId: string };
+    } | null;
   };
   /** Authoring stream/lease lifecycle owned by this kind (live authoring sessions). */
   authoringStream?: {
@@ -342,6 +343,14 @@ export interface FieldKindContribution {
   isDeleteFact?(value: unknown): boolean;
   /** Parse a delete-contribution fact owned by this kind; throws on invalid input. */
   parseDeleteFact?(value: unknown): unknown;
+  /** Canonical-check a native text-history fact owned by this kind. */
+  isNativeTextHistoryFact?(value: unknown): boolean;
+  /** Parse a native text-history fact owned by this kind; throws on invalid input. */
+  parseNativeTextHistoryFact?(value: unknown): unknown;
+  /** Canonical-check a native-compensation fact owned by this kind. */
+  isNativeCompensationFact?(value: unknown): boolean;
+  /** Parse a native-compensation fact owned by this kind; throws on invalid input. */
+  parseNativeCompensationFact?(value: unknown): unknown;
   /** Delivery reason a generic layer emits when this kind needs a fresh snapshot. */
   readonly snapshotControlReason?: string;
 }

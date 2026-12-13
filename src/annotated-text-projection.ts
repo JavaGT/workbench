@@ -13,7 +13,7 @@ import {
   restoreTextFamilySerialized,
   serializeCompactTextFamilyCheckpoint,
 } from './annotated-text-continuous.ts';
-import { resolveDeclarationMeasurementExtension } from './annotated-text-field.ts';
+import { getAnnotatedTextCompiledMetadata, resolveDeclarationMeasurementExtension } from './annotated-text-field.ts';
 import { annotationRangeRows, attachAnnotationRange, canonicalEndpointJSON, loadAnnotationImages } from './annotated-text-storage.ts';
 import { normalizeOperatedEvent, type CanonicalOperatedEvent, type CanonicalRegionEdit } from './annotated-text-operated-event.ts';
 import {
@@ -31,6 +31,7 @@ import { invalidateAnnotatedTextSnapshotCache } from './annotated-text-snapshot.
 import { frozenJsonSnapshot } from './frozen-json.ts';
 import type { DbHandle } from './driver.ts';
 import { rawRow } from './entity/query.ts';
+import { declarationFingerprintMatches, regionDeclarationsFor } from './entity/annotated-text-region-declarations.ts';
 
 type Row = Record<string, unknown>;
 type Db = DbHandle;
@@ -952,32 +953,8 @@ function projectBlocklessAnnotationRemove({ name, handle, db, data }: { name: st
 }
 
 function regionDeclarations(descriptor: AnnotatedTextFieldDescriptor): RegionDeclaration[] {
-  return (descriptor.annotations ?? []).map((entry) => {
-    const record = entry as {
-      annotationName?: unknown;
-      fields: Readonly<Record<string, unknown>>;
-      empty?: string;
-      cardinality?: string;
-      kind?: unknown;
-      protects?: unknown;
-      placeholder?: unknown;
-      access?: unknown;
-    };
-    const access = record.access;
-    const isProtecting = typeof record.protects === 'string';
-    return {
-      annotationName: String(record.annotationName ?? ''),
-      fields: record.fields,
-      empty: record.empty,
-      cardinality: record.cardinality,
-      kind: typeof record.kind === 'string' ? record.kind : undefined,
-      protects: typeof record.protects === 'string' ? record.protects : null,
-      placeholder: typeof record.placeholder === 'string' ? record.placeholder : null,
-      accessPolicySource: isProtecting
-        ? (typeof access === 'function' ? Function.prototype.toString.call(access) : null)
-        : null,
-    };
-  });
+  // Replay resolves the same compiled declaration identity as emission.
+  return regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor);
 }
 
 function applyRegionTextOperations(family: ReturnType<typeof restoreTextFamilySerialized>, text: CanonicalRegionEdit['text']) {
@@ -1010,9 +987,10 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
   }
   const declarations = regionDeclarations(descriptor);
   // Replay ordering is fixed by the stored fingerprint (v2 codepoint for new writes,
-  // v1 locale for older stored events); matching neither fails closed here.
+  // v1 locale for older stored events incl. pre-unification access-only ones); no match fails closed.
   const storedFingerprint = canonical.declarationFingerprint;
-  const ordering = regionOrderingForStoredFingerprint(declarations, storedFingerprint);
+  const ordering = regionOrderingForStoredFingerprint(declarations, storedFingerprint)
+    ?? (declarationFingerprintMatches(storedFingerprint, declarations) ? 'legacy-locale' : null);
   if (ordering === null || storedFingerprint === null) throw new Error('region witness disagrees with operated event');
   const stored = loadAnnotationImages(db, { prefix, documentId: canonical.id, declarations });
   const images: RegionAnnotationImage[] = stored.map((image) => (
@@ -1032,7 +1010,9 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
     || JSON.stringify(closure.map((image) => image.id)) !== JSON.stringify(canonical.affectedIds)) {
     throw new Error(REGION_POSTIMAGE_DISAGREES);
   }
-  if (JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {
+  // Legacy acceptance: pre-unification access-only fingerprints stay projectable.
+  if (!declarationFingerprintMatches(canonical.declarationFingerprint, declarations)
+    || JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {
     throw new Error('region witness disagrees with operated event');
   }
   let afterFamily;
@@ -1063,12 +1043,7 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
   const emptiedFromFacts = (canonical.facts.emptiedAnnotations as unknown[]).map((entry) => JSON.stringify(entry));
   const emptiedFromWitness = postimage.emptied.map((entry) => JSON.stringify({
     annotationId: entry.annotationId,
-    disposition: {
-      kind: entry.disposition.kind,
-      family: entry.disposition.family,
-      savedQuote: entry.disposition.savedQuote,
-      lastRange: entry.disposition.lastRange,
-    },
+    disposition: { kind: entry.disposition.kind, family: entry.disposition.family, savedQuote: entry.disposition.savedQuote, lastRange: entry.disposition.lastRange },
   }));
   if (JSON.stringify(postimage.annotations) !== JSON.stringify(canonical.witnessAfter)
     || JSON.stringify(emptiedFromFacts.slice().sort()) !== JSON.stringify(emptiedFromWitness.slice().sort())) {
@@ -1092,29 +1067,31 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
         .run(emptied.annotationId, emptied.disposition.savedQuote ?? '', JSON.stringify(emptied.disposition.lastRange ?? null));
     }
   }
+  // Phase 1: every annotation row (and extension row) before any edge. The
+  // witness is ID-sorted, so a protector may precede its protected target.
   for (const image of postimage.annotations) {
-    const existing = beforeById.get(image.id);
-    if (!existing) {
-      db.prepare(`INSERT INTO ${prefix}_annotation (id, document_id, project_id, owner_id, family) VALUES (?, ?, ?, ?, ?)`)
-        .run(image.id, canonical.id, row[descriptor.project as string], row[descriptor.owner as string], image.family);
-      const fieldNames = Object.keys(image.fields);
-      if (fieldNames.length) {
-        const values = fieldNames.map((fieldName) => serializeField(descriptor.annotations!.find((entry) => entry.annotationName === image.family)!.fields[fieldName], image.fields[fieldName]));
-        db.prepare(`INSERT INTO ${prefix}_annotation_${image.family} (annotation_id, ${fieldNames.join(', ')}) VALUES (?, ${fieldNames.map(() => '?').join(', ')})`)
-          .run(image.id, ...values);
-      }
-    }
+    if (beforeById.has(image.id)) continue;
+    db.prepare(`INSERT INTO ${prefix}_annotation (id, document_id, project_id, owner_id, family) VALUES (?, ?, ?, ?, ?)`)
+      .run(image.id, canonical.id, row[descriptor.project as string], row[descriptor.owner as string], image.family);
+    const fieldNames = Object.keys(image.fields);
+    if (!fieldNames.length) continue;
+    const values = fieldNames.map((fieldName) => serializeField(descriptor.annotations!.find((entry) => entry.annotationName === image.family)!.fields[fieldName], image.fields[fieldName]));
+    db.prepare(`INSERT INTO ${prefix}_annotation_${image.family} (annotation_id, ${fieldNames.join(', ')}) VALUES (?, ${fieldNames.map(() => '?').join(', ')})`)
+      .run(image.id, ...values);
+  }
+  // Phase 2: protected edges, memberships and orphan state.
+  for (const image of postimage.annotations) {
     db.prepare(`DELETE FROM ${prefix}_annotation_protected_target WHERE annotation_id = ?`).run(image.id);
     for (const targetId of image.protectedTargetIds) {
       db.prepare(`INSERT INTO ${prefix}_annotation_protected_target (annotation_id, target_annotation_id) VALUES (?, ?)`).run(image.id, targetId);
     }
     db.prepare(`DELETE FROM ${prefix}_membership WHERE annotation_id = ?`).run(image.id);
+    if (image.memberships.length > 0) db.prepare(`DELETE FROM ${prefix}_annotation_orphan_state WHERE annotation_id = ?`).run(image.id);
     for (const membership of image.memberships) {
       attachAnnotationRange(db, prefix, canonical.id, image.id, membership.start, membership.end, membership.ordinal);
     }
   }
 }
-
 function deleteAnnotatedTextAnnotation(db: Db, prefix: string, annotationId: string) {
   db.prepare(`DELETE FROM ${prefix}_annotation_protected_target WHERE annotation_id = ? OR target_annotation_id = ?`).run(annotationId, annotationId);
   db.prepare(`DELETE FROM ${prefix}_annotation WHERE id = ?`).run(annotationId);

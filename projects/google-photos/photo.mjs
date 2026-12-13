@@ -286,13 +286,38 @@ export const Photo = entity('Photo', {
     // ===================================================================
 
     // Date-range query — range predicates shipped (Scope-support Slice 4).
+    // Principal-scoped: findAllFor is the app-handler read surface — it runs
+    // the compiled grant scope AND the runtime .can per row, where the
+    // unscoped findAll (trusted internal primitive) would return every
+    // user's photos in range, GPS EXIF included.
+    //
+    // Range filtering happens in JS over the principal-visible rows because
+    // capturedAt storage is representation-mixed: HTTP-created rows keep
+    // the JSON ISO string verbatim (text), while server-dispatched Date
+    // values serialize to epoch-ms integers — a SQL predicate bound to one
+    // representation silently drops the other (SQLite orders INTEGER <
+    // TEXT). Parse both to epoch ms and compare numerically.
     r.get('/timeline', async (req, res) => {
       const { from, to } = req.query;
-      const photos = await Photo.findAll(
-        Photo.capturedAt.gte(new Date(from)).and(
-        Photo.capturedAt.lte(new Date(to))),
-      ).sort(Photo.capturedAt, 'desc');
-      res.json(photos);
+      const fromMs = Date.parse(from ?? '');
+      const toMs = Date.parse(to ?? '');
+      if (!from || !to || Number.isNaN(fromMs) || Number.isNaN(toMs)) {
+        res.status(400).json({ error: 'valid from and to query params are required' });
+        return;
+      }
+      const epochOf = (v) => {
+        if (v == null) return NaN;
+        if (typeof v === 'number') return v;
+        if (v instanceof Date) return v.getTime();
+        return Date.parse(String(v));
+      };
+      const photos = await Photo.findAllFor(req.principal);
+      const inRange = photos.filter((p) => {
+        const t = epochOf(p.capturedAt);
+        return !Number.isNaN(t) && t >= fromMs && t <= toMs;
+      });
+      inRange.sort((a, b) => epochOf(b.capturedAt) - epochOf(a.capturedAt));
+      res.json(inRange);
     });
 
     // Upload endpoint — blob is a built-in field type (SPEC §5.1, ADR #9).

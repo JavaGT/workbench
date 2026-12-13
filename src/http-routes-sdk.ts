@@ -57,6 +57,7 @@ const ANNOTATED_TEXT_ACTION_SDK_PATH = resolveSdkFile(join(root, 'build', 'annot
 const ANNOTATED_TEXT_EDITOR_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-text-editor.mjs'), '@workbench/annotated-text/workbench-annotated-text-editor.mjs');
 const ANNOTATED_TEXT_EDITOR_DOM_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-text-editor-dom.mjs'), '@workbench/annotated-text/workbench-annotated-text-editor-dom.mjs');
 const ANNOTATED_TEXT_CONTINUOUS_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-text-continuous.mjs'), '@workbench/annotated-text/workbench-annotated-text-continuous.mjs');
+const ANNOTATED_TEXT_LOST_ANCHOR_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-text-lost-anchor.mjs'), '@workbench/annotated-text/workbench-annotated-text-lost-anchor.mjs');
 const UI_BINDINGS_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-ui-bindings.mjs'), '@workbench/client/workbench-ui-bindings.mjs');
 
 // The split browser SDK modules. The barrel at /workbench.mjs imports these by
@@ -139,6 +140,16 @@ export function handleClientSdkRoute(
     // already name the browser SDK paths (./workbench-annotated-text.mjs,
     // ./workbench-annotated-text-family.mjs), so no rewrite is needed.
     const body = readSdkFile(ANNOTATED_TEXT_CONTINUOUS_SDK_PATH);
+    if (body === null) return false;
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
+    res.end(body);
+    return true;
+  }
+  if (url.pathname === '/workbench-annotated-text-lost-anchor.mjs') {
+    if (!app || !app.db) return false;
+    // Lost-anchor error leaf imported by the continuous leaf; served under
+    // the same allowlist so browser import graphs resolve transitively.
+    const body = readSdkFile(ANNOTATED_TEXT_LOST_ANCHOR_SDK_PATH);
     if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);

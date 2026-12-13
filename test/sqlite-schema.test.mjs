@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { defineSqliteSchema } from '../build/server.mjs';
 import { buildOwnershipCensus, censusKey } from '../build/schema-census.mjs';
 import { validateExactSchema } from '../build/schema-exact-validation.mjs';
+import workbench, { executeFrameworkDDL } from '../build/internal.mjs';
 
 function taskSchema(overrides = {}) {
   return defineSqliteSchema({
@@ -399,6 +400,65 @@ test('externalIndexes are frozen declaration-only knowledge, never created or dr
       db.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((row) => row.name),
       ['Project_owner_idx'],
     );
+  } finally {
+    db.close();
+  }
+});
+
+test('the retired v16 claim table name remains framework-reserved', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    assert.throws(
+      () => defineSqliteSchema({
+        name: 'retired-claim',
+        tables: [],
+        adoptTables: { db, tables: ['_V16CapabilityClaim'] },
+      }),
+      /framework-reserved/i,
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test('declared schema cannot reclaim the retired v16 claim table name', async () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const schema = defineSqliteSchema({
+      name: 'retired-claim-declared',
+      tables: [{ name: '_V16CapabilityClaim', columns: [{ name: 'id', type: 'text', primaryKey: true }] }],
+    });
+    const app = workbench({ db, schema });
+    await assert.rejects(async () => app.prepareSchema(), /framework-reserved/i);
+    assert.equal(
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '_V16CapabilityClaim'").get(),
+      undefined,
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test('framework boot drops legacy and old-binary-recreated v16 claim tables idempotently', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    executeFrameworkDDL(db);
+    assert.equal(
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '_V16CapabilityClaim'").get(),
+      undefined,
+    );
+    for (const attempt of [1, 2]) {
+      db.exec('CREATE TABLE _V16CapabilityClaim (nonce TEXT PRIMARY KEY, document_id TEXT NOT NULL, bytes_digest TEXT NOT NULL)');
+      db.prepare('INSERT INTO _V16CapabilityClaim (nonce, document_id, bytes_digest) VALUES (?, ?, ?)')
+        .run(`old-binary-${attempt}`, 'doc-1', 'digest');
+      executeFrameworkDDL(db);
+      assert.equal(
+        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '_V16CapabilityClaim'").get(),
+        undefined,
+        `old-binary recreation ${attempt} survived re-upgrade`,
+      );
+    }
+    assert.doesNotThrow(() => executeFrameworkDDL(db));
   } finally {
     db.close();
   }

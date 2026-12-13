@@ -16,6 +16,7 @@ import { createBlobLifecycle } from '../build/blob-lifecycle.mjs';
 import { createBlobStore } from '../build/blob-store.mjs';
 import { generateDDL, generateFrameworkDDL, executeFrameworkDDL } from '../build/ddl.mjs';
 import { declaredBlobField } from '../build/server.mjs';
+import { createLog, setAmbientLog } from '../build/log.mjs';
 
 function photoNote() {
   return entity('Note', {
@@ -328,6 +329,42 @@ test('finalize over the census: entity references are resolved, action-declared 
 
   assert.ok(existsSync(store._pathFor(noteBlob)), 'the entity blob field was finalized over the census');
   assert.ok(!existsSync(store._pathFor(fileBlob)), 'the action-declared reference on a non-entity table is left to the pending-blob pipeline');
+  rmSync(root, { recursive: true, force: true });
+  db.close();
+});
+
+test('uncursored finalize failure warns instead of being swallowed', async () => {
+  const db = new DatabaseSync(':memory:');
+  executeFrameworkDDL(db);
+  const root = tmpRoot();
+  const store = createBlobStore({ root, db });
+  const Note = photoNote();
+  for (const sql of generateDDL(Note)) db.exec(sql);
+  const { id: blobId } = store.upload({ bytes: Buffer.from('uncursored'), mime: 'image/png' });
+
+  const throwingStore = {
+    finalize() { throw new Error('rename failed'); },
+  };
+  const { blobFinalizeConsumer } = createBlobLifecycle({
+    blobs: throwingStore,
+    entities: new Map([[Note.name, Note]]),
+  });
+  const warnings = [];
+  setAmbientLog(createLog({
+    level: 'warn',
+    format: 'json',
+    output: (...args) => warnings.push(args.join(' ')),
+  }));
+  try {
+    // No seq on the event -> uncursored best-effort branch.
+    await blobFinalizeConsumer([{ type: 'Note.created', data: { id: 'n1', photo: blobId } }]);
+  } finally {
+    setAmbientLog(null);
+  }
+  assert.ok(
+    warnings.some((line) => line.includes('blob finalize consumer failed')),
+    `expected finalize failure warning, got: ${JSON.stringify(warnings)}`,
+  );
   rmSync(root, { recursive: true, force: true });
   db.close();
 });

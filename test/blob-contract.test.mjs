@@ -131,9 +131,10 @@ export function blobContractSuite(session, { label }) {
     );
   });
 
-  run('finalizePending is idempotent — a missing pending slot is a no-op', (store) => {
-    // No pending slot was ever written — finalize must not throw.
-    assert.doesNotThrow(() => store.finalizePending('never-uploaded'));
+  run('finalizePending is idempotent only when already finalized — both slots missing throws', (store) => {
+    // No pending slot was ever written and no final slot exists: succeeding
+    // would adopt a blob with no bytes (e.g. pending reaped mid-stream).
+    assert.throws(() => store.finalizePending('never-uploaded'), /not found/i);
     assert.ok(!store.exists('never-uploaded', { pending: false }), 'no final slot created from nothing');
 
     // Finalizing an already-finalized blob is also a no-op.

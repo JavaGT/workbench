@@ -56,6 +56,13 @@ function harness(options = {}) {
   return { channel, sockets };
 }
 
+test('lifecycle compatibility setters are not exposed', () => {
+  const prototype = Object.getPrototypeOf(LiveChannel.prototype);
+  for (const name of ['_state', '_generation', '_reconnectAttempt']) {
+    assert.equal(Object.getOwnPropertyDescriptor(prototype, name)?.set, undefined, `${name} must be read-only`);
+  }
+});
+
 test('two concurrent subscriptions share one connection and send desired state once', async () => {
   const { channel, sockets } = harness();
   const first = channel.subscribe('Doc', 'a', () => {});
@@ -395,7 +402,7 @@ test('closed lifecycle stays permanently disconnected and ignores stale socket o
   assert.deepEqual(statuses, ['connecting', 'disconnected']);
 });
 
-test('lifecycle reducer keeps generation guards, reconnect counts, and compat setters', () => {
+test('lifecycle reducer keeps generation guards and reconnect counts', () => {
   const { channel } = harness();
   const send = (event) => channel._lifecycle.send(event);
 
@@ -414,8 +421,6 @@ test('lifecycle reducer keeps generation guards, reconnect counts, and compat se
   send({ type: 'CONNECT_FAILED', generation: 99 });
   assert.equal(channel._state, 'connecting');
 
-  channel._reconnectAttempt = 3;
-  assert.equal(channel._reconnectAttempt, 3);
   send({ type: 'OPENED', generation: 1 });
   assert.equal(channel._state, 'online');
   assert.equal(channel._reconnectAttempt, 0);
@@ -441,22 +446,14 @@ test('lifecycle reducer keeps generation guards, reconnect counts, and compat se
   send({ type: 'SCHEDULE_RECONNECT' });
   assert.equal(channel._reconnectAttempt, 3);
 
-  // Compat setters still work before close, and forceable states stay limited.
-  channel._state = 'online';
-  assert.equal(channel._state, 'online');
-  channel._state = 'closed';
-  assert.equal(channel._state, 'online');
-  channel._state = 'not-a-state';
-  assert.equal(channel._state, 'online');
-  channel._generation = 7;
-  assert.equal(channel._generation, 7);
-  send({ type: 'CLEAR_RECONNECT' });
+  send({ type: 'CONNECT' });
+  send({ type: 'OPENED', generation: 4 });
   assert.equal(channel._reconnectAttempt, 0);
   assert.equal(channel._state, 'online');
 
   send({ type: 'BEGIN_CLOSE' });
   assert.equal(channel._state, 'closing');
-  assert.equal(channel._generation, 8);
+  assert.equal(channel._generation, 5);
   assert.equal(channel._reconnectAttempt, 0);
   assert.equal(channel._closed, true);
 });
@@ -497,9 +494,6 @@ test('lifecycle reducer is deterministic, keeps prior snapshots intact, and clos
   first._lifecycle.send({ type: 'BEGIN_CLOSE' });
   assert.equal(first._state, 'closing');
   assert.equal(first._generation, 4);
-  first._state = 'online';
-  first._generation = 999;
-  first._reconnectAttempt = 5;
   first._lifecycle.send({ type: 'CONNECT' });
   first._lifecycle.send({ type: 'SCHEDULE_RECONNECT' });
   assert.equal(first._state, 'closing');
@@ -512,17 +506,14 @@ test('lifecycle reducer is deterministic, keeps prior snapshots intact, and clos
   const closedSnapshot = first._lifecycle.getSnapshot();
   first._lifecycle.send({ type: 'CONNECT' });
   first._lifecycle.send({ type: 'CLEAR_RECONNECT' });
-  first._state = 'idle';
   assert.equal(first._lifecycle.getSnapshot(), closedSnapshot);
 
-  // A stopped lifecycle (the close() path) ignores later sends and setters.
+  // A stopped lifecycle (the close() path) ignores later sends.
   const stopped = harness().channel;
   stopped.close();
   assert.equal(stopped._state, 'closed');
   const stoppedSnapshot = stopped._lifecycle.getSnapshot();
   stopped._lifecycle.send({ type: 'BEGIN_CLOSE' });
-  stopped._state = 'online';
-  stopped._generation = 42;
   assert.equal(stopped._lifecycle.getSnapshot(), stoppedSnapshot);
   assert.equal(stopped.status, 'disconnected');
 });

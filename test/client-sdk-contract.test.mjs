@@ -6,9 +6,9 @@
 //       declared VALUE export (class/function/const — not type-only) exists at
 //       runtime. Type-only declarations (interface/type) are allowed to have no
 //       runtime binding.
-//   (b) the decideReplay / normalizeSeqSpan copy embedded in the zero-import
+//   (b) the generated decideReplay / normalizeSeqSpan block in the zero-import
 //       browser client behaves identically to build/replay-decision.mjs over a
-//       table of valid and invalid cases.
+//       table of valid and invalid cases, and its authored source has no imports.
 //
 // This file is intentionally structural: it names no specific symbol it is
 // trying to pin, so adding a real export without a declaration (or declaring a
@@ -22,7 +22,12 @@ import { dirname, join, resolve } from 'node:path';
 
 import * as core from '../public/workbench-client.mjs';
 import * as annotated from '../public/workbench-annotated-browser.mjs';
+import {
+  decideReplay as browserDecideReplay,
+  normalizeSeqSpan as browserNormalizeSeqSpan,
+} from '../public/workbench-client-core.mjs';
 import { decideReplay, normalizeSeqSpan } from '../build/replay-decision.mjs';
+import { findImportSpecifiers } from '../scripts/check-dep-graph.mjs';
 
 const client = { ...core, ...annotated };
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -240,25 +245,7 @@ test('snapshotPatchVerdict derives its cursor verdict from decideReplay', () => 
   }
 });
 
-// --- decideReplay / normalizeSeqSpan parity -------------------------------
-
-const BEGIN_MARKER = '// --- BEGIN GENERATED from src/replay-decision.ts';
-const END_MARKER = '// --- END GENERATED from src/replay-decision.ts';
-
-function extractEmbeddedReplayDecision() {
-  const clientSource = readClientSources();
-  const begin = clientSource.indexOf(BEGIN_MARKER);
-  const end = clientSource.indexOf(END_MARKER);
-  assert.ok(begin !== -1, 'client missing BEGIN GENERATED marker');
-  assert.ok(end !== -1 && end > begin, 'client missing END GENERATED marker');
-  const blockStart = clientSource.indexOf('\n', begin) + 1;
-  const blockEnd = clientSource.lastIndexOf('\n', end);
-  // Split modules export these helpers for cross-slice imports; strip the
-  // keyword before evaluating the embedded copy in isolation.
-  const blockText = clientSource.slice(blockStart, blockEnd).replace(/^export\s+/gm, '');
-  const factory = new Function(`${blockText}\nreturn { normalizeSeqSpan, decideReplay };`);
-  return factory();
-}
+// --- generated replay grammar contract ------------------------------------
 
 function captureError(fn) {
   try {
@@ -269,8 +256,13 @@ function captureError(fn) {
   return null;
 }
 
-test('client decideReplay/normalizeSeqSpan behave identically to build/replay-decision.mjs', () => {
-  const embedded = extractEmbeddedReplayDecision();
+test('generated client decideReplay/normalizeSeqSpan behave identically to build/replay-decision.mjs', () => {
+  const replaySource = readFileSync(join(root, 'src/replay-decision.ts'), 'utf8');
+  assert.deepEqual(findImportSpecifiers(replaySource), [], 'replay grammar source must stay zero-import');
+  const embedded = {
+    decideReplay: browserDecideReplay,
+    normalizeSeqSpan: browserNormalizeSeqSpan,
+  };
 
   // Valid corpus: [cursor, seqOrSpan, expectedVerdict]. Covers next on a single
   // seq, duplicate (hi < expected), gap (lo > expected), span inputs, spans
@@ -330,6 +322,35 @@ test('client decideReplay/normalizeSeqSpan behave identically to build/replay-de
     assert.equal(embeddedError.message, buildError.message);
     assert.equal(embeddedError.name, buildError.name);
   }
+});
+
+test('generated replay grammar survives reentrant numeric coercion', () => {
+  const reentrantSpan = [
+    {
+      valueOf() {
+        browserDecideReplay(0, [1, 1]);
+        return 2;
+      },
+    },
+    4,
+  ];
+  assert.deepEqual(browserDecideReplay(1, reentrantSpan), { kind: 'next', cursor: 4 });
+
+  const reentrantScalar = {
+    valueOf() {
+      browserDecideReplay(0, [1, 1]);
+      return 3;
+    },
+  };
+  assert.deepEqual(browserDecideReplay(2, reentrantScalar), { kind: 'next', cursor: 3 });
+
+  const reentrantCursor = {
+    valueOf() {
+      browserDecideReplay(0, [1, 1]);
+      return 2;
+    },
+  };
+  assert.deepEqual(browserDecideReplay(reentrantCursor, 3), { kind: 'next', cursor: 3 });
 });
 
 // --- Reactive surface contract (Wave 3) -------------------------------------
@@ -423,7 +444,7 @@ test('LiveList.canFold and status getter are declared and implemented', () => {
     ['Doc.created', true], ['Doc.updated', true], ['Doc.removed', true],
     ['Doc.body.applied', true], ['Doc.items.inserted', true], ['Doc.items.moved', true],
     ['Doc.items.reordered', true], ['Doc.log.appended', true], ['Doc.members.added', true],
-    ['Doc.members.changed', true], ['Doc.members.removed', true],
+    ['Doc.members.roleChanged', true], ['Doc.members.changed', false], ['Doc.members.removed', true],
     ['Doc.unknown', false], ['Doc.body.unhandled', false], ['Doc', false], ['', false],
   ]) {
     const list = Object.create(client.LiveList.prototype);

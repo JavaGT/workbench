@@ -1,5 +1,5 @@
 import { type DbHandle } from './driver.ts';
-import { frameworkTableNamesWithoutAuthCompile } from './framework-table-names.ts';
+import { frameworkReservedNamesWithoutAuthCompile } from './framework-table-names.ts';
 
 // The shared table-safety guard for transaction-bound capabilities that reach
 // explicitly declared application-owned tables: erasure preparation writes and
@@ -7,7 +7,7 @@ import { frameworkTableNamesWithoutAuthCompile } from './framework-table-names.t
 // logic beside the erasure capability would be the exact seam where the two
 // paths drift (AGENTS.md: singular system).
 
-const PACKAGE_TABLES = new Set(frameworkTableNamesWithoutAuthCompile.map((name) => name.toLowerCase()));
+const RESERVED_FRAMEWORK_NAMES = frameworkReservedNamesWithoutAuthCompile;
 
 export type TableGuardFail = (message: string) => never;
 
@@ -44,7 +44,7 @@ export function applicationTable(
   if (canonical !== table
     || (canonical.startsWith('_') && !/^_[A-Za-z][A-Za-z0-9_]*$/.test(canonical))
     || canonical.toLowerCase().startsWith('sqlite_')
-    || PACKAGE_TABLES.has(canonical.toLowerCase())) {
+    || RESERVED_FRAMEWORK_NAMES.has(canonical.toLowerCase())) {
     fail(`application ${operation} cannot access undeclared table '${table}'`);
   }
   const name = identifier(canonical);

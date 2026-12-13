@@ -50,7 +50,7 @@ test('text.crdt is excluded from whole-value deltas', () => {
   assert.equal(result.body, undefined);
 });
 
-test('raster/polyline crdt stubs produce replace deltas and dev diagnostics', { skip: 'CRDT merge toolkit is deferred Phase 2; diagnostics gate on NODE_ENV≠production' }, () => {
+test('raster/polyline crdt stubs produce replace deltas and diagnostics', () => {
   const Drawing = entity('Drawing', {
         pixels: raster.crdt(),
     stroke: polyline.crdt(),
@@ -73,6 +73,23 @@ test('raster/polyline crdt stubs produce replace deltas and dev diagnostics', { 
     { entity: 'Drawing', field: 'pixels', type: 'raster' },
     { entity: 'Drawing', field: 'stroke', type: 'polyline' },
   ]);
+});
+
+test('unchanged raster stub produces no delta and no diagnostic', () => {
+  const Drawing = entity('Drawing', {
+    pixels: raster.crdt(),
+    grant: () => [scope(everyone()).can(() => grant(read))],
+  });
+  const diagnostics = [];
+  const result = computeDelta(
+    Drawing,
+    { pixels: 'same-pixels' },
+    { pixels: 'same-pixels' },
+    undefined,
+    { diagnostics: (ctx) => diagnostics.push(ctx) },
+  );
+  assert.deepEqual(result, {});
+  assert.deepEqual(diagnostics, []);
 });
 
 test('struct field: changed sub-cell produces { cells: { <subCell>: { set: value } } }', () => {

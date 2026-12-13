@@ -10,12 +10,21 @@ no Node required.
 | **Bun 1.4.5+** | Uses node-compatible built-ins (`node:http`, `node:crypto`, `node:fs`) and native `bun:sqlite` |
 | This repository | Clone or open the workbench monorepo; the package name is `workbench` |
 
+Install once from the **repository root** (its `prepare` script also
+emits `build/` from `src/`, in core pack shape — run `bun run build`
+for the full dev build before importing annotated builders from
+`workbench` in-repo):
+
+```sh
+bun install
+```
+
 From the **repository root**, Bun resolves `import … from 'workbench'` to
 `build/index.mjs` via `package.json` `exports`.
 
 ```sh
 cd /path/to/workbench
-pnpm test      # optional: confirm the suite is green
+bun run test   # optional: confirm the suite is green
 ```
 
 ## Option A — Minimal Note API (curl)
@@ -108,6 +117,6 @@ What this shows beyond Option A:
 ## Tests
 
 ```sh
-pnpm test                # full suite (Bun)
-pnpm test:coverage       # suite + coverage gate (85%)
+bun run test             # full suite (Bun)
+bun run test:coverage    # suite + coverage gate (85%)
 ```

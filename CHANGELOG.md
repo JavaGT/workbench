@@ -28,6 +28,16 @@ and tag are assigned at the next release.
 
 ### Added
 
+- Grant-checked grouped aggregate reads: `compileQueryAggregate(input, entity)`
+  and `executeQueryAggregate(db, entity, principal, compiled)` over one compiled
+  Entity — the aggregate variant of the query-scoped-read contract (ADR-0009).
+  Bounded dimensions (≤4), typed measures (`count`, `countDistinct`, `sum`,
+  `avg`, `min`, `max` with numeric-op field-type gates), deterministic
+  multi-key sort with dimension tie-break, optional total group count, and the
+  same `_CommittedRevision` provenance token as row pages, read in one SQLite
+  snapshot under the compiled grant scope filter. No raw SQL or second read
+  path. Harvested from the unmerged `lane/b21-grouped-aggregate` stack tip
+  (`a09d1e08`) with a corrected filter-leaf normalization.
 - `compileQueryRowFilter(compiled, entity)`: the JavaScript projection of a
   compiled query contract's filter. One grammar, two projections — the row
   filter repeats the SQL decision over rows a caller already holds, reusing the
@@ -76,9 +86,6 @@ and tag are assigned at the next release.
   case-insensitively merged `Vary`). Public declarations updated in both `index.d.ts` and
   `src/server.d.ts`; compile-time probes in `type-test/public-api.ts`.
 - `not-acceptable` failure category mapping to HTTP 406 in `statusForFailure`.
-
-### Added
-
 - Blob stream reads for large media: `readBlobStream`,
   `ByteStore.readPendingStream`, `lifecycle.readClaimedStream`
   (`50def23a52c6d28d936c55a94f4a7a629436dd3a`).

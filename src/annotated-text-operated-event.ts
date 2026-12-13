@@ -3,7 +3,7 @@
 // canonical form and do not branch on a wire version for kind dispatch.
 // Envelope construction lives only in this module.
 
-import { createHash } from 'node:crypto';
+import { preserveEventDataIdentity } from './pipeline-event-core.ts';
 import type { RegionEditTransition } from './annotated-text-region-descriptor.ts';
 import type { RegionPlan, RegionTextOperations } from './annotated-text-region-plan.ts';
 import type { RegionAnnotationImage, RegionOrphanImage, RegionPostimage } from './annotated-text-region-reducer.ts';
@@ -792,20 +792,17 @@ export type RegionWitnessEmptied = RegionPostimage['emptied'];
 /**
  * The ONLY new-emission region constructor. Takes the planner's validated
  * result (postimage already proven by `assertCompleteRegionWitness`) and
- * returns the frozen canonical envelope plus its canonical UTF-8 JSON text.
- * The text is what `_Log` must store verbatim — appendEvents never re-stringifies
- * a branded v16 event.
+ * returns the exact frozen canonical envelope plus its canonical UTF-8 JSON
+ * text. The envelope's object identity is its in-process admission capability;
+ * `_Log` remains the durable one-shot replay guard.
  */
 export function constructV16RegionEvent(plan: RegionPlan, admission?: V16AdmissionIdentity): {
   event: { version: 16; id: string; before: LegacyTextRevision; after: LegacyTextRevision; operation: Record<string, unknown>; facts: OperatedFacts };
   eventDataText: string;
-  /** Single-use admission capability for the pipeline-copied append path. */
-  capability: { nonce: string };
 } {
   // Bounded canonicalization happens FIRST, on a plain (unfrozen) envelope
   // view: an over-limit witness aborts here before the durable envelope is
-  // constructed or frozen. The canonical text is then attached as the
-  // unforgeable brand and the frozen result returned.
+  // constructed, frozen, or registered.
   const eventView = {
     version: 16 as const,
     id: plan.descriptor.id,
@@ -834,24 +831,21 @@ export function constructV16RegionEvent(plan: RegionPlan, admission?: V16Admissi
     }),
   };
   const eventDataText = canonicalV16Json(eventView, REGION_V16_MAX_EVENT_BYTES, 'operated v16 event');
-  // Brand while still extensible, THEN freeze — the stamp is immutable and
-  // invisible to JSON/enumeration, but must be installed before sealing. The
-  // returned nonce capability is the ONLY route for a pipeline-copied (symbol-
-  // stripped) envelope to be admitted at append; it is consumed exactly once.
-  const capability = brandV16Event(eventView as unknown as object, eventDataText, admission ?? {
-    owningScope: '', entity: '', field: '',
-    documentId: plan.descriptor.id, actionId: '',
-  });
   const event = Object.freeze(eventView) as unknown as { version: 16; id: string; before: { structuralRevision: number; frontier: unknown[] }; after: { structuralRevision: number; frontier: unknown[] }; operation: Record<string, unknown>; facts: OperatedFacts };
-  return Object.freeze({
-    event,
-    eventDataText,
-    capability: Object.freeze({ nonce: capability.nonce }),
+  const identity = Object.freeze({
+    owningScope: admission?.owningScope ?? '',
+    entity: admission?.entity ?? '',
+    field: admission?.field ?? '',
+    documentId: admission?.documentId ?? plan.descriptor.id,
+    actionId: admission?.actionId ?? '',
   });
+  v16Admissions.set(event, Object.freeze({ eventDataText, identity }));
+  preserveEventDataIdentity(event);
+  return Object.freeze({ event, eventDataText });
 }
 /**
- * The ONLY canonical byte serializer for operated events. For a branded v16
- * envelope it emits sorted-key canonical UTF-8 JSON under the full 2 MiB
+ * The ONLY canonical byte serializer for operated events. A v16 envelope
+ * emits sorted-key canonical UTF-8 JSON under the full 2 MiB
  * event/depth/string accounting; anything else falls back to stable
  * JSON.stringify (legacy rows keep their current durable representation).
  */
@@ -862,98 +856,29 @@ export function serializeV16OperatedEvent(event: OperatedWireEnvelope): string {
   return canonicalV16Json(event, REGION_V16_MAX_EVENT_BYTES, 'operated v16 event');
 }
 
-// ---- Unforgeable v16 admission capability (#149 review Findings 3+2R) ----
-// Two coordinated mechanisms, both owned exclusively by this module:
-//
-// 1. BRAND — a module-private Symbol (never Symbol.for) stamped on the
-//    constructor's frozen result. Non-enumerable/non-configurable, invisible
-//    to JSON and dedupe comparisons. Direct appends of the constructor's own
-//    return are admitted through it.
-//
-// 2. NONCE CAPABILITY — for the pipeline's NOW-token deep copy, which rebuilds
-//    event data key-by-key (Object.keys) and therefore drops symbols. The
-//    constructor mints a single-use opaque nonce bound to the canonical bytes
-//    plus document/event identity; `claimV16NonceCapability` consumes it
-//    EXACTLY once inside appendEvents. Replays, stale reuse after consumption,
-//    post-restart tokens (memory-only), and mutated bytes all fail before the
-//    _Log insert. The claim table is a Map keyed by nonce with a hard bound;
-//    every path (success, failure, expiry) removes its entry.
-const V16_BRAND: unique symbol = Symbol('workbench.annotated-text.v16.brand');
-
+// ---- Unforgeable v16 admission identity ----
+// Only this module can register an envelope, and only after the exact object
+// returned to the caller has been frozen. Clones, spreads, structured clones,
+// proxies, and parsed bytes are different WeakMap keys and carry no admission.
 export interface V16AdmissionIdentity {
-  owningScope: string;
-  entity: string;
-  field: string;
-  documentId: string;
-  actionId: string;
+  readonly owningScope: string;
+  readonly entity: string;
+  readonly field: string;
+  readonly documentId: string;
+  readonly actionId: string;
 }
 
-/** Install the brand + mint the one-shot nonce capability (sole owner). */
-function brandV16Event(
-  event: object,
-  eventDataText: string,
-  identity: V16AdmissionIdentity,
-): { nonce: string } {
-  // Deterministic single-use token bound to the FULL append identity — owning
-  // scope, entity, field, document, exact canonical bytes, and the canonical
-  // action/append id. Consumption is durable (committed-log's
-  // _V16CapabilityClaim row, written inside the append transaction), so a
-  // rollback removes the claim — restoring the capability for a legitimate
-  // retry of the SAME action — while a commit makes consumption permanent.
-  // Distinct actions with byte-identical envelopes mint distinct nonces and
-  // are both admitted; replay/reuse of one action's nonce fails forever.
-  const nonce = v16AdmissionNonce(identity, eventDataText);
-  Object.defineProperty(event, V16_BRAND, {
-    value: Object.freeze({ eventDataText, nonce }),
-    enumerable: false,
-    configurable: false,
-    writable: false,
-  });
-  return { nonce };
+export interface V16Admission {
+  readonly eventDataText: string;
+  readonly identity: V16AdmissionIdentity;
 }
 
-/**
- * Read the brand off an appended event's data. Returns null unless `data` is
- * exactly the constructor's frozen return carrying a valid stamp. (Exported
- * for the committed-log append authority only.)
- */
-export function readV16Brand(data: unknown): { eventDataText: string; nonce: string } | null {
+const v16Admissions = new WeakMap<object, V16Admission>();
+
+/** Read admission for the exact constructor-owned frozen envelope. */
+export function readV16Admission(data: unknown): V16Admission | null {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
-  const record = data as Record<PropertyKey, unknown>;
-  const brand = record[V16_BRAND];
-  if (!brand || typeof brand !== 'object') return null;
-  if (record.version !== 16 || !exactKeys(record, OPERATED_ENVELOPE_KEYS)) {
-    return null;
-  }
-  const stamp = brand as { eventDataText?: unknown; nonce?: unknown };
-  if (typeof stamp.eventDataText !== 'string' || typeof stamp.nonce !== 'string') return null;
-  return { eventDataText: stamp.eventDataText, nonce: stamp.nonce };
-}
-
-/**
- * The deterministic single-use admission token: binds owning scope, entity,
- * field, document, exact canonical bytes, and the canonical action/append id.
- * Two distinct actions with identical bytes derive distinct nonces; any change
- * to the binding or the bytes changes the nonce and fails verification.
- */
-export function v16AdmissionNonce(identity: V16AdmissionIdentity, canonicalText: string): string {
-  return createHash('sha256')
-    .update('workbench.v16.capability\u0000')
-    .update(identity.owningScope).update('\u0000')
-    .update(identity.entity).update('\u0000')
-    .update(identity.field).update('\u0000')
-    .update(identity.documentId).update('\u0000')
-    .update(identity.actionId).update('\u0000')
-    .update(canonicalText)
-    .digest('hex');
-}
-
-/**
- * The bytes digest recorded with a nonce claim — binds the capability to the
- * exact canonical envelope. Exported for committed-log's durable claim row.
- */
-export function v16CapabilityBytesDigest(canonicalText: string): string {
-  return createHash('sha256').update(canonicalText).digest('hex');
+  return v16Admissions.get(data) ?? null;
 }
 
 /**

@@ -23,6 +23,8 @@ plus native `bun:sqlite`. Suite: `pnpm test` (Bun).
 **Full guide:** **[docs/quickstart.md](docs/quickstart.md)**
 
 ```sh
+bun install  # once, from the repo root (also emits build/)
+
 # Minimal Note API (curl)
 bun examples/minimal-note.mjs
 # → http://127.0.0.1:3456  — POST /notes {"title":"hello"}

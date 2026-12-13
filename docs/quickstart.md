@@ -10,6 +10,13 @@ no Node required.
 | **Bun 1.4.5+** | Uses node-compatible built-ins (`node:http`, `node:crypto`, `node:fs`) and native `bun:sqlite` |
 | This repository | Clone or open the workbench monorepo; the package name is `workbench` |
 
+Install once from the **repository root** (its `prepare` script also
+emits `build/` from `src/`):
+
+```sh
+bun install
+```
+
 From the **repository root**, Bun resolves `import … from 'workbench'` to
 `build/index.mjs` via `package.json` `exports`.
 

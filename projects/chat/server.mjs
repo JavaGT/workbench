@@ -1,11 +1,11 @@
 // server.mjs — the WhatsApp-clone floor from the design doc (§1.8).
 //
 // Two entities (Chat + Message) and six lines of wiring, and two browser tabs
-// sync. Run:  node projects/chat/server.mjs  then open localhost:3000 in two
+// sync. Run:  bun projects/chat/server.mjs  then open localhost:3000 in two
 // tabs. Every line below is domain or visible wiring — the framework owns auth,
 // CRUD, schema, the live /events transport, and serving the browser SDK.
 //
-// Start:  node projects/chat/server.mjs
+// Start:  bun projects/chat/server.mjs
 
 import workbench, {
   entity, text, date, ref, map, owner,

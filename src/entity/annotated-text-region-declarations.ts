@@ -7,7 +7,31 @@
 // emission path and both history planners must use this one builder.
 
 import { canonicalAnnotationDeclaration } from '../annotated-text-delete-history-shared.ts';
-import type { RegionDeclaration } from '../annotated-text-region-reducer.ts';
+import { regionDeclarationFingerprint, regionOrderingForStoredFingerprint, type RegionDeclaration } from '../annotated-text-region-reducer.ts';
+
+/**
+ * Pre-unification fingerprint: access-only protecting families (an `access`
+ * function but no `protects` target) carried NO accessPolicySource — the
+ * source was gated on `protects` being a string. Events emitted before this
+ * unified builder stored that legacy fingerprint; replay must still accept
+ * it or every such stored event becomes unprojectable after upgrade. That
+ * era ordered declarations by locale, so this is the v1 (legacy-locale)
+ * fingerprint over the nullified declarations — distinct from the reducer's
+ * same-named v1 helper, which keeps the policy sources. New emissions
+ * always use the current regionDeclarationFingerprint.
+ */
+export function legacyRegionDeclarationFingerprint(declarations: readonly RegionDeclaration[]): string {
+  return regionDeclarationFingerprint(declarations.map((declaration) => (
+    typeof declaration.protects === 'string' ? declaration : { ...declaration, accessPolicySource: null }
+  )), 'legacy-locale');
+}
+
+/** True for the current fingerprint, the v1 ordering fingerprint, or the pre-unification access-only one. */
+export function declarationFingerprintMatches(stored: string | null | undefined, declarations: readonly RegionDeclaration[]): boolean {
+  if (typeof stored !== 'string') return false;
+  return regionOrderingForStoredFingerprint(declarations, stored) !== null
+    || stored === legacyRegionDeclarationFingerprint(declarations);
+}
 
 function authoredDeclarations(compiledMeta: any, descriptor: any): any[] {
   if (!Array.isArray(descriptor?.annotations)) {

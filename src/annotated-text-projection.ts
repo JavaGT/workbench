@@ -31,7 +31,7 @@ import { invalidateAnnotatedTextSnapshotCache } from './annotated-text-snapshot.
 import { frozenJsonSnapshot } from './frozen-json.ts';
 import type { DbHandle } from './driver.ts';
 import { rawRow } from './entity/query.ts';
-import { regionDeclarationsFor } from './entity/annotated-text-region-declarations.ts';
+import { declarationFingerprintMatches, regionDeclarationsFor } from './entity/annotated-text-region-declarations.ts';
 
 type Row = Record<string, unknown>;
 type Db = DbHandle;
@@ -954,8 +954,7 @@ function projectBlocklessAnnotationRemove({ name, handle, db, data }: { name: st
 }
 
 function regionDeclarations(descriptor: AnnotatedTextFieldDescriptor): RegionDeclaration[] {
-  // Replay resolves the same compiled declaration identity as emission; the
-  // authored descriptor alone omits protecting access-policy sources.
+  // Replay resolves the same compiled declaration identity as emission.
   return regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor);
 }
 
@@ -989,9 +988,10 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
   }
   const declarations = regionDeclarations(descriptor);
   // Replay ordering is fixed by the stored fingerprint (v2 codepoint for new writes,
-  // v1 locale for older stored events); matching neither fails closed here.
+  // v1 locale for older stored events incl. pre-unification access-only ones); no match fails closed.
   const storedFingerprint = canonical.declarationFingerprint;
-  const ordering = regionOrderingForStoredFingerprint(declarations, storedFingerprint);
+  const ordering = regionOrderingForStoredFingerprint(declarations, storedFingerprint)
+    ?? (declarationFingerprintMatches(storedFingerprint, declarations) ? 'legacy-locale' : null);
   if (ordering === null || storedFingerprint === null) throw new Error('region witness disagrees with operated event');
   const stored = loadAnnotationImages(db, { prefix, documentId: canonical.id, declarations });
   const images: RegionAnnotationImage[] = stored.map((image) => (
@@ -1011,7 +1011,9 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
     || JSON.stringify(closure.map((image) => image.id)) !== JSON.stringify(canonical.affectedIds)) {
     throw new Error(REGION_POSTIMAGE_DISAGREES);
   }
-  if (JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {
+  // Legacy acceptance: pre-unification access-only fingerprints stay projectable.
+  if (!declarationFingerprintMatches(canonical.declarationFingerprint, declarations)
+    || JSON.stringify(closure) !== JSON.stringify(canonical.witnessBefore)) {
     throw new Error('region witness disagrees with operated event');
   }
   let afterFamily;

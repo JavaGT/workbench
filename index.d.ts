@@ -496,20 +496,25 @@ declare const queryPredicateBrand: unique symbol;
 export interface QueryPredicate {
   readonly [queryPredicateBrand]: true;
 }
+export interface ComposablePredicate extends QueryPredicate {
+  and(other: QueryPredicate): ComposablePredicate;
+  /** Negate a compilable node (scope-sql makeNode NOT). */
+  not(): ComposablePredicate;
+}
 
 export interface FieldHandle<Value = unknown, Key extends PropertyKey = string, Mode extends FieldMode = 'required'> {
   readonly fieldName: Key;
   /** Type-level only (never set at runtime): carries the projected value/absence mode for declaration-derived shapes. */
   readonly __value?: Value;
   readonly __mode?: Mode;
-  is(value: Value): QueryPredicate;
-  in(values: readonly Value[]): QueryPredicate;
-  isNull(): QueryPredicate;
-  gte(value: Value): QueryPredicate;
-  lte(value: Value): QueryPredicate;
-  matches(query: string): QueryPredicate;
-  has?(value: unknown): QueryPredicate;
-  nearest?(query: unknown, k: number): QueryPredicate;
+  is(value: Value): ComposablePredicate;
+  in(values: readonly Value[]): ComposablePredicate;
+  isNull(): ComposablePredicate;
+  gte(value: Value): ComposablePredicate;
+  lte(value: Value): ComposablePredicate;
+  matches(query: string): ComposablePredicate;
+  has?(value: unknown): ComposablePredicate;
+  nearest?(query: unknown, k: number): ComposablePredicate;
 }
 
 export type EntityFields<Row extends object> = Readonly<{
@@ -1462,9 +1467,9 @@ export const owner: OwnerFieldFactory;
 
 export type GrantDecision =
   | { readonly granted: true; readonly capabilities: readonly Capability[] }
-  | { readonly granted: false; readonly reason: unknown };
-export function grant(...capabilities: Capability[]): GrantDecision;
-export function deny(reason?: unknown): GrantDecision;
+  | { readonly granted: false; readonly reason: string | null };
+export function grant(...capabilities: Capability[]): Extract<GrantDecision, { granted: true }>;
+export function deny(reason?: string | null): Extract<GrantDecision, { granted: false }>;
 
 /** Async per-row checks inside a `.can` body (row-grant): each declared check bound to the row + principal; await every call. */
 export type GrantChecks = Readonly<Record<string, (...args: unknown[]) => Promise<boolean>>>;
@@ -1496,23 +1501,24 @@ export type ScopePredicate = (context: ScopeContext) => QueryPredicate;
 export function scope(predicate: ScopePredicate): ScopeClause;
 export const everyone: () => QueryPredicate;
 export const never: () => QueryPredicate;
-export function anyOf(...nodes: QueryPredicate[]): QueryPredicate;
+export function anyOf(...nodes: QueryPredicate[]): ComposablePredicate;
 export interface InheritDirective {
   readonly inherit: AnyWorkbenchEntity;
   readonly via: string;
+  readonly childWhere?: ScopePredicate;
+  readonly childCan?: FieldAccessBody;
+}
+export interface InheritHandle extends InheritDirective {
+  where(predicate: ScopePredicate): InheritHandle;
+  can(check: FieldAccessBody): InheritHandle;
 }
 export function inherit(
   parent: AnyWorkbenchEntity,
   options: { via: string },
-): InheritDirective;
-/** What an entity `grant` may declare: scope clauses, a bare predicate, an inherit directive, or a bare grant()/deny() decision — or a zero-arg thunk returning any of those (row-grant calls the thunk with no context). */
-export type EntityGrant =
-  | ScopeClause
-  | ScopePredicate
-  | InheritDirective
-  | GrantDecision
-  | readonly ScopeClause[]
-  | (() => ScopeClause | ScopePredicate | InheritDirective | GrantDecision | readonly ScopeClause[]);
+): InheritHandle;
+
+type GrantDeclaration = InheritDirective | GrantDecision | readonly ScopeClause[];
+export type EntityGrant = GrantDeclaration | (() => GrantDeclaration);
 
 export interface ActionHandle<Payload = Record<string, unknown>> {
   readonly brand: 'action';

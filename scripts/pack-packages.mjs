@@ -49,11 +49,17 @@ function minifyMjs(code) {
   }).code;
 }
 
-function minifyTree(dir, { skipAnnotated = false } = {}) {
+function minifyTree(dir, { skipAnnotated = false } = {}, relDir = '') {
   for (const name of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, name.name);
-    if (name.isDirectory()) { minifyTree(p, { skipAnnotated }); continue; }
+    const rel = relDir ? `${relDir}/${name.name}` : name.name;
+    if (name.isDirectory()) { minifyTree(p, { skipAnnotated }, rel); continue; }
     if (!name.name.endsWith('.mjs')) continue;
+    // Never minify the root build/field.mjs: its oneOf validator arrow
+    // source text is hashed into v16 declaration fingerprints via
+    // Function.prototype.toString (declarationFieldShape), so minifying
+    // it breaks replay of pre-upgrade and dev-vs-packed events.
+    if (rel === 'field.mjs') continue;
     // Vendor leaves are already bundled+minified by emit; re-minifying a
     // bundle gains nothing and only risks changing bundled output.
     if (/-vendor-/.test(name.name)) continue;

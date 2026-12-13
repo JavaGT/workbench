@@ -58,12 +58,20 @@ console.log(p95.toFixed(3));
 `;
 
 function measureP95CpuMs() {
-  const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', MEASUREMENT_SCRIPT], {
-    cwd: new URL('..', import.meta.url),
-    encoding: 'utf8',
-    env: { ...process.env, NODE_OPTIONS: '' },
-  });
-  return Number.parseFloat(stdout.trim());
+  // Median of three child runs: single runs spike under suite/machine
+  // contention (observed 62-115ms for the same code vs 46ms idle), and a
+  // one-shot gate on a contended machine measures the machine, not the code.
+  const runs = [];
+  for (let i = 0; i < 3; i += 1) {
+    const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', MEASUREMENT_SCRIPT], {
+      cwd: new URL('..', import.meta.url),
+      encoding: 'utf8',
+      env: { ...process.env, NODE_OPTIONS: '' },
+    });
+    runs.push(Number.parseFloat(stdout.trim()));
+  }
+  runs.sort((a, b) => a - b);
+  return runs[1];
 }
 
 // Machine-aware budget. The original local gate is strict (40 ms, Node

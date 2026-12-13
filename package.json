@@ -43,12 +43,12 @@
 		"lanes": "bun scripts/lane.mjs",
 		"check:heavy": "bun scripts/heavy-command.mjs",
 		"emit:ts": "bun scripts/emit-ts.mjs",
-		"build": "pnpm emit:ts",
+		"build": "bun scripts/emit-ts.mjs",
 		"prepack": "bun scripts/emit-ts.mjs",
 		"prepare": "bun scripts/pack-packages.mjs --core-only",
 		"setup:hooks": "sh scripts/setup-hooks.sh",
 		"lint": "bunx --bun eslint --max-warnings 0 .",
-		"test": "pnpm emit:ts && bun scripts/run-tests.mjs",
+		"test": "bun scripts/emit-ts.mjs && bun scripts/run-tests.mjs",
 		"test:bun": "bun test test/w8-bun-ws-streaming.test.mjs test/w7-bun-cutover-parity.test.mjs test/admission-bun-packaging.test.mjs test/sqlite-cross-runtime.test.mjs test/sqlite-crash-boundaries.test.mjs test/backup-crash.test.mjs test/sqlite-adapter-lifecycle.test.mjs test/sqlite-adapter-memory.test.mjs test/sqlite-adapter-ownership.test.mjs",
 		"test:tear": "tear test test/tear/note-commit.tear.ts --runs 200",
 		"test:tear:host": "tear test --host 'bun test/tear/note-host-process.mjs' --runs 200",
@@ -76,7 +76,7 @@
 		"test:deletion:annotated-text-composition": "bun scripts/deletion-test-annotated-text-composition.mjs",
 		"benchmark:annotated-text-composite-resync": "bun benchmark/annotated-text-composite-resync.mjs",
 		"benchmark:annotated-text-composite-resync:acceptance": "bun benchmark/annotated-text-composite-resync-runner.mjs",
-		"verify:concise": "pnpm lint && pnpm typecheck && pnpm typecheck:browser && pnpm check:annotated-text-single-authority && pnpm check:architecture-map && pnpm check:dep-graph && pnpm check:file-sizes && pnpm check:dts-parity && pnpm test"
+		"verify:concise": "bun run lint && bun run typecheck && bun run typecheck:browser && bun run check:annotated-text-single-authority && bun run check:architecture-map && bun run check:dep-graph && bun run check:file-sizes && bun run check:dts-parity && bun run test"
 	},
 	"devDependencies": {
 		"@anomaly/tear": "^0.3.0",

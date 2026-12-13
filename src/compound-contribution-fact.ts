@@ -15,6 +15,8 @@
 //     linkage { rootActionId, targetActionId, direction, outcome }.
 
 import type { DbHandle } from './driver.ts';
+import { deepFreeze } from './deep-freeze.ts';
+import { isObjectRecord } from './object-record.ts';
 
 export const COMPOUND_ORIGIN_KIND = 'workbench.compound-origin';
 export const COMPOUND_COMPENSATION_KIND = 'workbench.compound-compensation';
@@ -61,23 +63,9 @@ export interface CompoundApplicationTransitionInput<ApplicationFact = unknown> {
   readonly replacement: ApplicationFact | null;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function exactKeys(value: object, keys: readonly string[]): boolean {
   const own = Object.keys(value);
   return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-}
-
-function deepFreeze<T>(value: T): T {
-  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  if (Array.isArray(value)) {
-    for (const item of value) deepFreeze(item);
-    return Object.freeze(value) as T;
-  }
-  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
-  return Object.freeze(value) as T;
 }
 
 /** Canonical JSON representation (object keys sorted; arrays keep order). */
@@ -113,7 +101,7 @@ function jsonSerializable(value: unknown, where: string): void {
     for (const entry of value) jsonSerializable(entry, where);
     return;
   }
-  if (isPlainObject(value)) {
+  if (isObjectRecord(value)) {
     for (const child of Object.values(value)) jsonSerializable(child, where);
     return;
   }
@@ -214,7 +202,7 @@ function assertEnvelopeSize(envelope: unknown, where: string): void {
 }
 
 export function parseCompoundApplicationTransition(raw: unknown, where: string): CompoundApplicationTransition {
-  if (!isPlainObject(raw) || !exactKeys(raw, ['before', 'after'])) {
+  if (!isObjectRecord(raw) || !exactKeys(raw, ['before', 'after'])) {
     throw new TypeError(`compound registered action ${where} must be { before, after }`);
   }
   const before = raw.before === undefined ? null : raw.before;
@@ -231,7 +219,7 @@ export function parseCompoundApplicationTransition(raw: unknown, where: string):
  * fail closed.
  */
 export function parseCompoundApplicationTransitionInput(raw: unknown): CompoundApplicationTransitionInput {
-  if (!isPlainObject(raw) || !exactKeys(raw, ['version', 'expected', 'replacement'])) {
+  if (!isObjectRecord(raw) || !exactKeys(raw, ['version', 'expected', 'replacement'])) {
     throw new TypeError('compound history translation input must be { version: 1, expected, replacement }');
   }
   if (raw.version !== 1) throw new TypeError('compound history translation input version must be 1');
@@ -295,7 +283,7 @@ export function validateApplicationTransition({
  * `workbench.compound-origin` / `workbench.compound-compensation`, or null.
  */
 export function compoundKindOf(value: unknown): typeof COMPOUND_ORIGIN_KIND | typeof COMPOUND_COMPENSATION_KIND | null {
-  if (!isPlainObject(value)) return null;
+  if (!isObjectRecord(value)) return null;
   const version = value.version;
   const kind = value.kind;
   if (version !== COMPOUND_ENVELOPE_VERSION) return null;
@@ -312,7 +300,7 @@ export function compoundKindOf(value: unknown): typeof COMPOUND_ORIGIN_KIND | ty
  * fact, and an `applied` contribution without provenance.
  */
 export function parseCompoundContributionFact(raw: unknown): CompoundContributionEnvelope {
-  if (!isPlainObject(raw)) throw invalidEnvelope('envelope must be an object');
+  if (!isObjectRecord(raw)) throw invalidEnvelope('envelope must be an object');
   const version = raw.version;
   const kind = raw.kind;
   if (version !== COMPOUND_ENVELOPE_VERSION) throw invalidEnvelope(`version must be ${COMPOUND_ENVELOPE_VERSION}`);
@@ -320,7 +308,7 @@ export function parseCompoundContributionFact(raw: unknown): CompoundContributio
     throw invalidEnvelope(`kind must be ${COMPOUND_ORIGIN_KIND} or ${COMPOUND_COMPENSATION_KIND}`);
   }
   const applicationRaw = raw.application;
-  if (!isPlainObject(applicationRaw) || !exactKeys(applicationRaw, ['before', 'after'])) {
+  if (!isObjectRecord(applicationRaw) || !exactKeys(applicationRaw, ['before', 'after'])) {
     throw invalidEnvelope('application must be { before, after }');
   }
   const application = parseCompoundApplicationTransition(applicationRaw, 'application');
@@ -347,7 +335,7 @@ export function parseCompoundContributionFact(raw: unknown): CompoundContributio
     throw invalidEnvelope('compound-compensation envelope must carry exactly { version, kind, application, contributions, linkage }');
   }
   const linkageRaw = raw.linkage;
-  if (!isPlainObject(linkageRaw) || !exactKeys(linkageRaw, ['rootActionId', 'targetActionId', 'direction', 'outcome'])) {
+  if (!isObjectRecord(linkageRaw) || !exactKeys(linkageRaw, ['rootActionId', 'targetActionId', 'direction', 'outcome'])) {
     throw invalidEnvelope('linkage must carry exactly { rootActionId, targetActionId, direction, outcome }');
   }
   const linkage: CompoundContributionLinkage = deepFreeze({

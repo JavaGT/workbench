@@ -30,6 +30,7 @@ import {
   regionLimitError,
   utf8ByteLength,
 } from './annotated-text-region-limits.ts';
+import { isObjectRecord } from './object-record.ts';
 
 export const OPERATED_FACT_KEYS = [
   'actorId',
@@ -186,10 +187,6 @@ export function packOperatedFacts(data: Record<string, unknown> | { [key: string
   }) as OperatedFacts;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function exactKeys(value: object, keys: readonly string[]): boolean {
   const own = Object.keys(value);
   return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
@@ -208,7 +205,7 @@ function isTextRevision(value: unknown): value is TextRevision {
 }
 
 function parseFacts(facts: unknown, entity: string, field: string, version: unknown): OperatedFacts {
-  if (!isPlainObject(facts)) invalidEnvelope(entity, field, version);
+  if (!isObjectRecord(facts)) invalidEnvelope(entity, field, version);
   const f = facts as Record<string, unknown>;
   // Accept both the legacy 10-key set (v14 events stored before
   // annotationUpdates was added) and the current 11-key set. The new key
@@ -280,7 +277,7 @@ function preflightV16Payload(raw: Record<string, unknown>, operation: Record<str
 }
 
 function parseRegionText(value: unknown, entity: string, field: string): RegionTextOperations {
-  if (!isPlainObject(value) || typeof value.kind !== 'string') invalidEnvelope(entity, field, 16);
+  if (!isObjectRecord(value) || typeof value.kind !== 'string') invalidEnvelope(entity, field, 16);
   if (value.kind === 'none' && exactKeys(value, ['kind'])) return Object.freeze({ kind: 'none' });
   if (value.kind === 'delete' && exactKeys(value, ['kind', 'operation']) && Array.isArray(value.operation)) {
     return Object.freeze({ kind: 'delete', operation: value.operation });
@@ -301,7 +298,7 @@ const CREATE_KEYS = ['annotation', 'kind', 'ranges'] as const;
 const CREATE_ANNOTATION_KEYS = ['family', 'fields', 'id', 'protectedTargetIds'] as const;
 
 function parseV16Range(value: unknown, entity: string, field: string): Readonly<{ start: number; end: number }> {
-  if (!isPlainObject(value) || !exactKeys(value, RANGE_KEYS)) invalidEnvelope(entity, field, 16);
+  if (!isObjectRecord(value) || !exactKeys(value, RANGE_KEYS)) invalidEnvelope(entity, field, 16);
   const { start, end } = value as { start: unknown; end: unknown };
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || (end as number) <= (start as number)) {
     invalidEnvelope(entity, field, 16);
@@ -333,14 +330,14 @@ function parseOptionalLastRange(value: unknown, entity: string, field: string): 
 }
 
 function parseV16CreateAnnotation(value: unknown, entity: string, field: string): V16CreateAnnotationPayload {
-  if (!isPlainObject(value) || !exactKeys(value, CREATE_ANNOTATION_KEYS)) invalidEnvelope(entity, field, 16);
+  if (!isObjectRecord(value) || !exactKeys(value, CREATE_ANNOTATION_KEYS)) invalidEnvelope(entity, field, 16);
   const { id, family, fields, protectedTargetIds } = value as {
     id: unknown; family: unknown; fields: unknown; protectedTargetIds: unknown;
   };
   if (typeof id !== 'string' || id.length === 0 || typeof family !== 'string' || family.length === 0) {
     invalidEnvelope(entity, field, 16);
   }
-  if (!isPlainObject(fields)) invalidEnvelope(entity, field, 16);
+  if (!isObjectRecord(fields)) invalidEnvelope(entity, field, 16);
   const fieldNames = Object.keys(fields);
   if (fieldNames.some((name, index) => index > 0 && fieldNames[index - 1] >= name)) invalidEnvelope(entity, field, 16);
   if (!isStrictlySortedNonEmptyStrings(protectedTargetIds)) {
@@ -361,7 +358,7 @@ function parseV16CreateAnnotation(value: unknown, entity: string, field: string)
 // `<entity>.<field>.operated v16 event has invalid envelope` signature, so the
 // reducer can never silently drop a transition while text still commits.
 function parseV16Transition(value: unknown, entity: string, field: string, seenIds: Set<string>): RegionEditTransition {
-  if (!isPlainObject(value) || typeof value.kind !== 'string') invalidEnvelope(entity, field, 16);
+  if (!isObjectRecord(value) || typeof value.kind !== 'string') invalidEnvelope(entity, field, 16);
   const kind = value.kind;
   if (kind === 'range.set') {
     if (!exactKeys(value, RANGE_SET_KEYS)) invalidEnvelope(entity, field, 16);
@@ -466,9 +463,9 @@ const V16_DISPOSITION_KEYS = ['family', 'kind', 'lastRange', 'savedQuote'] as co
 function parseV16Emptied(value: unknown, entity: string, field: string): RegionPostimage['emptied'] {
   if (!Array.isArray(value)) invalidEnvelope(entity, field, 16);
   return Object.freeze(value.map((entry) => {
-    if (!isPlainObject(entry) || !exactKeys(entry, V16_EMPTIED_KEYS)) invalidEnvelope(entity, field, 16);
+    if (!isObjectRecord(entry) || !exactKeys(entry, V16_EMPTIED_KEYS)) invalidEnvelope(entity, field, 16);
     const disposition = entry.disposition;
-    if (!isPlainObject(disposition) || !exactKeys(disposition, V16_DISPOSITION_KEYS)) invalidEnvelope(entity, field, 16);
+    if (!isObjectRecord(disposition) || !exactKeys(disposition, V16_DISPOSITION_KEYS)) invalidEnvelope(entity, field, 16);
     if (disposition.kind !== 'deleted' && disposition.kind !== 'orphaned') invalidEnvelope(entity, field, 16);
     if (typeof disposition.family !== 'string' || disposition.family.length === 0) invalidEnvelope(entity, field, 16);
     if (disposition.savedQuote !== null && typeof disposition.savedQuote !== 'string') invalidEnvelope(entity, field, 16);
@@ -491,7 +488,7 @@ const V16_PREREQUISITE_KEYS = ['entity', 'id'] as const;
 const V16_MEMBERSHIP_KEYS = ['end', 'ordinal', 'start'] as const;
 
 function parseV16Endpoint(value: unknown, entity: string, field: string): unknown {
-  if (!isPlainObject(value)) invalidEnvelope(entity, field, 16);
+  if (!isObjectRecord(value)) invalidEnvelope(entity, field, 16);
   const record = value as { point?: unknown; basisFrontier?: unknown };
   if (!Object.hasOwn(value, 'point') || !Object.hasOwn(value, 'basisFrontier') || Object.keys(value).length !== 2) {
     invalidEnvelope(entity, field, 16);
@@ -500,13 +497,13 @@ function parseV16Endpoint(value: unknown, entity: string, field: string): unknow
 }
 
 function parseV16WitnessImage(rawImage: unknown, entity: string, field: string, seenIds: Set<string>): RegionAnnotationImage {
-  if (!isPlainObject(rawImage) || !exactKeys(rawImage, V16_WITNESS_IMAGE_KEYS)) invalidEnvelope(entity, field, 16);
+  if (!isObjectRecord(rawImage) || !exactKeys(rawImage, V16_WITNESS_IMAGE_KEYS)) invalidEnvelope(entity, field, 16);
   const image = rawImage as Record<string, unknown>;
   const { id, family, fields, protectedTargetIds, memberships, orphan, empty, cardinality, prerequisites } = image;
   if (typeof id !== 'string' || id.length === 0 || seenIds.has(id)) invalidEnvelope(entity, field, 16);
   seenIds.add(id);
   if (typeof family !== 'string' || family.length === 0) invalidEnvelope(entity, field, 16);
-  if (!isPlainObject(fields)) invalidEnvelope(entity, field, 16);
+  if (!isObjectRecord(fields)) invalidEnvelope(entity, field, 16);
   const fieldNames = Object.keys(fields);
   if (fieldNames.some((name, index) => index > 0 && fieldNames[index - 1] >= name)) invalidEnvelope(entity, field, 16);
   if (!isStrictlySortedNonEmptyStrings(protectedTargetIds)) {
@@ -517,7 +514,7 @@ function parseV16WitnessImage(rawImage: unknown, entity: string, field: string, 
   if (cardinality !== 'many' && cardinality !== 'one') invalidEnvelope(entity, field, 16);
   if (!Array.isArray(memberships)) invalidEnvelope(entity, field, 16);
   const parsedMemberships = memberships.map((membership, ordinal) => {
-    if (!isPlainObject(membership) || !exactKeys(membership, V16_MEMBERSHIP_KEYS)) invalidEnvelope(entity, field, 16);
+    if (!isObjectRecord(membership) || !exactKeys(membership, V16_MEMBERSHIP_KEYS)) invalidEnvelope(entity, field, 16);
     const record = membership as Record<string, unknown>;
     if (record.ordinal !== ordinal) invalidEnvelope(entity, field, 16);
     return Object.freeze({
@@ -528,7 +525,7 @@ function parseV16WitnessImage(rawImage: unknown, entity: string, field: string, 
   });
   let parsedOrphan: RegionOrphanImage | null = null;
   if (orphan !== null) {
-    if (!isPlainObject(orphan) || !exactKeys(orphan, V16_ORPHAN_KEYS)) invalidEnvelope(entity, field, 16);
+    if (!isObjectRecord(orphan) || !exactKeys(orphan, V16_ORPHAN_KEYS)) invalidEnvelope(entity, field, 16);
     const record = orphan as Record<string, unknown>;
     if (typeof record.savedQuote !== 'string') invalidEnvelope(entity, field, 16);
     parsedOrphan = Object.freeze({
@@ -538,7 +535,7 @@ function parseV16WitnessImage(rawImage: unknown, entity: string, field: string, 
   }
   if (!Array.isArray(prerequisites)) invalidEnvelope(entity, field, 16);
   const parsedPrerequisites = prerequisites.map((prerequisite) => {
-    if (!isPlainObject(prerequisite) || !exactKeys(prerequisite, V16_PREREQUISITE_KEYS)) invalidEnvelope(entity, field, 16);
+    if (!isObjectRecord(prerequisite) || !exactKeys(prerequisite, V16_PREREQUISITE_KEYS)) invalidEnvelope(entity, field, 16);
     const record = prerequisite as Record<string, unknown>;
     if (typeof record.entity !== 'string' || record.entity.length === 0
       || typeof record.id !== 'string' || record.id.length === 0) {
@@ -587,15 +584,15 @@ function normalizeOperatedEventInternal(
   skipV16CanonicalCheck: boolean,
 ): CanonicalOperatedEvent {
   const { entity, field } = context;
-  const version = isPlainObject(raw) ? raw.version : undefined;
+  const version = isObjectRecord(raw) ? raw.version : undefined;
   if (version !== 14 && version !== 16) {
     throw new Error(`${entity}.${field}.operated event version ${version} is not supported: only operated versions 14 and 16 are replayable; retired versions 13 and 15 and pre-13 lattice rows are rejected (issue #315)`);
   }
-  if (!isPlainObject(raw) || !exactKeys(raw, OPERATED_ENVELOPE_KEYS)) {
+  if (!isObjectRecord(raw) || !exactKeys(raw, OPERATED_ENVELOPE_KEYS)) {
     invalidEnvelope(entity, field, version);
   }
   if (typeof raw.id !== 'string' || raw.id.length === 0 || !isTextRevision(raw.before) || !isTextRevision(raw.after)
-    || !isPlainObject(raw.operation)) {
+    || !isObjectRecord(raw.operation)) {
     invalidEnvelope(entity, field, version);
   }
   if (version === 16) {
@@ -728,7 +725,7 @@ export function parseStoredV16OperatedEvent(eventDataText: string, context: { en
   if (reserialized !== raw) {
     throw new Error(`${entity}.${field}.operated v16 stored envelope is not canonical: order`);
   }
-  const version = isPlainObject(parsed) ? parsed.version : undefined;
+  const version = isObjectRecord(parsed) ? parsed.version : undefined;
   if (version !== 16) {
     throw new Error(`${entity}.${field}.operated event version ${version} is not supported: only operated versions 14 and 16 are replayable; retired versions 13 and 15 are rejected (issue #315)`);
   }

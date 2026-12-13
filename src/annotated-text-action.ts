@@ -1,7 +1,7 @@
 import { assertUtf16Offset, assertWellFormedText } from './annotated-text.ts';
 import { resolveDeclarationMeasurementExtension } from './annotated-text-field.ts';
 import { frozenJsonSnapshot } from './frozen-json.ts';
-import { annotatedTextAction as buildAnnotatedTextAction } from './annotated-text-action-builder.ts';
+import { annotatedTextAction as buildAnnotatedTextAction, deepFreeze } from './annotated-text-action-builder.ts';
 export { annotatedTextPosition } from './annotated-text-action-builder.ts';
 
 interface AnnotatedTextEntity {
@@ -67,18 +67,6 @@ function validateEntityAndField(entity: AnnotatedTextEntity, field: AnnotatedTex
     throw new Error(`annotatedTextAction: '${entity.name}.${fieldName}' is not an annotatedText field`);
   }
   return fieldName;
-}
-
-function deepFreeze<T>(value: T): T {
-  if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) {
-    for (const item of value) deepFreeze(item);
-    return Object.freeze(value) as T;
-  }
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== null && proto !== Object.prototype) return value;
-  for (const v of Object.values(value as Record<string, unknown>)) deepFreeze(v);
-  return Object.freeze(value) as T;
 }
 
 export function annotatedTextAction(entity: AnnotatedTextEntity, field: AnnotatedTextFieldHandle, command: Record<string, any>): { type: string; payload: unknown } {

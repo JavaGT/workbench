@@ -121,7 +121,7 @@ interface FoldDisposition {
 }
 
 // The v14 operated-event facts bag is one exact key set (mirrors
-// annotated-text-operated-facts.mjs and the row projection). Anything else —
+// annotated-text-operated-event.mjs and the row projection). Anything else —
 // including a block-era facts bag — fails closed and falls through.
 const OPERATED_FACTS_KEYS = ['actorId', 'annotation', 'annotationUpdates', 'emptiedAnnotations', 'family', 'lifecycle', 'measurements', 'ranges', 'removedAnnotationIds', 'result', 'selectedRange'];
 

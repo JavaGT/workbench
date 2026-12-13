@@ -37,6 +37,7 @@ import type { ContinuousTextFamily } from './annotated-text-continuous.ts';
 import { rgaTraversal } from './annotated-text-family.ts';
 import type { StructuralEndpoint } from './annotated-text-family.ts';
 import { membershipDigest } from './annotated-text-delete-history-shared.ts';
+import { isObjectRecord } from './object-record.ts';
 export { membershipDigest } from './annotated-text-delete-history-shared.ts';
 
 export const DELETE_FACT_VERSION = 3;
@@ -428,10 +429,6 @@ function exactKeys(value: object, keys: readonly string[]): boolean {
   return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function isSafeNonNegativeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
@@ -455,7 +452,7 @@ function parseRelativeRanges(value: unknown, scalarCountLimit: number, where: st
   const ranges: RelativeRange[] = [];
   let previousOrdinal = -1;
   for (const entry of value) {
-    if (!isPlainObject(entry) || !exactKeys(entry, ['ordinal', 'startScalar', 'endScalar'])) fail(`${where} entries must carry exactly { ordinal, startScalar, endScalar }`);
+    if (!isObjectRecord(entry) || !exactKeys(entry, ['ordinal', 'startScalar', 'endScalar'])) fail(`${where} entries must carry exactly { ordinal, startScalar, endScalar }`);
     const { ordinal, startScalar, endScalar } = entry as Record<string, unknown>;
     if (!isSafeNonNegativeInt(ordinal) || seenOrdinals.has(ordinal)) fail(`${where} ordinals must be unique non-negative integers`);
     if (ordinal <= previousOrdinal) fail(`${where} must be ordered by ascending unique ordinal`);
@@ -473,7 +470,7 @@ function parsePrerequisites(value: unknown, where: string): AnnotationPrerequisi
   const prerequisites: AnnotationPrerequisite[] = [];
   let previous: string | null = null;
   for (const entry of value) {
-    if (!isPlainObject(entry) || !exactKeys(entry, ['entity', 'id'])) fail(`${where} entries must carry exactly { entity, id }`);
+    if (!isObjectRecord(entry) || !exactKeys(entry, ['entity', 'id'])) fail(`${where} entries must carry exactly { entity, id }`);
     const { entity, id } = entry as Record<string, unknown>;
     if (typeof entity !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entity)) fail(`${where} entity must be an identifier`);
     if (typeof id !== 'string' || id.length === 0) fail(`${where} id must be a non-empty string`);
@@ -486,7 +483,7 @@ function parsePrerequisites(value: unknown, where: string): AnnotationPrerequisi
 }
 
 function parseAnnotationImage(value: unknown, scalarCountLimit: number, where: string, seenIds: Set<string>): AnnotationImage {
-  if (!isPlainObject(value) || !exactKeys(value, ['id', 'family', 'fields', 'protectedTargetIds', 'ranges', 'expectedPostDelete', 'disposition', 'prerequisites'])) {
+  if (!isObjectRecord(value) || !exactKeys(value, ['id', 'family', 'fields', 'protectedTargetIds', 'ranges', 'expectedPostDelete', 'disposition', 'prerequisites'])) {
     fail(`${where} must carry exactly { id, family, fields, protectedTargetIds, ranges, expectedPostDelete, disposition, prerequisites }`);
   }
   const record = value as Record<string, unknown>;
@@ -495,7 +492,7 @@ function parseAnnotationImage(value: unknown, scalarCountLimit: number, where: s
   if (seenIds.has(id)) fail(`${where} carries a duplicate annotation id '${id}'`);
   seenIds.add(id);
   if (typeof family !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(family)) fail(`${where}.family must be an identifier`);
-  if (!isPlainObject(fields)) fail(`${where}.fields must be an object`);
+  if (!isObjectRecord(fields)) fail(`${where}.fields must be an object`);
   const fieldNames = Object.keys(fields);
   if (fieldNames.some((name, index) => index > 0 && fieldNames[index - 1] >= name)) fail(`${where}.fields keys must be canonically ordered`);
   for (const fieldValue of Object.values(fields)) jsonSerializable(fieldValue, `${where}.fields`);
@@ -533,7 +530,7 @@ function jsonSerializable(value: unknown, where: string): void {
     for (const entry of value) jsonSerializable(entry, where);
     return;
   }
-  if (isPlainObject(value)) {
+  if (isObjectRecord(value)) {
     for (const entry of Object.values(value)) jsonSerializable(entry, where);
     return;
   }
@@ -548,7 +545,7 @@ function jsonSerializable(value: unknown, where: string): void {
  * declaration is available (`annotated-text-storage.ts`).
  */
 export function parseDeleteFact(raw: unknown, limits?: DeleteFactLimits): DeleteFact {
-  if (!isPlainObject(raw) || !exactKeys(raw, ['version', 'kind', 'documentId', 'declarationFingerprint', 'contribution'])) {
+  if (!isObjectRecord(raw) || !exactKeys(raw, ['version', 'kind', 'documentId', 'declarationFingerprint', 'contribution'])) {
     fail('fact must carry exactly { version, kind, documentId, declarationFingerprint, contribution }');
   }
   const record = raw as Record<string, unknown>;
@@ -557,7 +554,7 @@ export function parseDeleteFact(raw: unknown, limits?: DeleteFactLimits): Delete
   if (typeof record.documentId !== 'string' || record.documentId.length === 0) fail('documentId must be a non-empty string');
   if (typeof record.declarationFingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(record.declarationFingerprint)) fail('declarationFingerprint must be a SHA-256 digest');
   const contributionRaw = record.contribution;
-  if (!isPlainObject(contributionRaw) || !exactKeys(contributionRaw, ['kind', 'deletedSpans', 'gapAnchor', 'text', 'scalarCount', 'annotations'])) {
+  if (!isObjectRecord(contributionRaw) || !exactKeys(contributionRaw, ['kind', 'deletedSpans', 'gapAnchor', 'text', 'scalarCount', 'annotations'])) {
     fail('contribution must carry exactly { kind, deletedSpans, gapAnchor, text, scalarCount, annotations }');
   }
   const contribution = contributionRaw as Record<string, unknown>;

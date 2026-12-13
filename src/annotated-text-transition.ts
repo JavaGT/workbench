@@ -20,6 +20,7 @@ import type {
   StoredAnnotationImage,
   StoredMembershipEntry,
 } from './annotated-text-delete-history.ts';
+import { isObjectRecord } from './object-record.ts';
 
 export type AnnotationTransition = Readonly<{
   before: readonly StoredAnnotationImage[];
@@ -40,10 +41,6 @@ function exactKeys(value: object, keys: readonly string[]): boolean {
   return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function isSafeNonNegativeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
@@ -54,7 +51,7 @@ function jsonSerializable(value: unknown, where: string): void {
     for (const [index, entry] of value.entries()) jsonSerializable(entry, `${where}[${index}]`);
     return;
   }
-  if (isPlainObject(value)) {
+  if (isObjectRecord(value)) {
     for (const [key, entry] of Object.entries(value)) jsonSerializable(entry, `${where}.${key}`);
     return;
   }
@@ -66,7 +63,7 @@ function parsePrerequisites(value: unknown, where: string): AnnotationPrerequisi
   const prerequisites: AnnotationPrerequisite[] = [];
   let previous: string | null = null;
   for (const entry of value) {
-    if (!isPlainObject(entry) || !exactKeys(entry, ['entity', 'id'])) fail(`${where} entries must carry exactly { entity, id }`);
+    if (!isObjectRecord(entry) || !exactKeys(entry, ['entity', 'id'])) fail(`${where} entries must carry exactly { entity, id }`);
     const { entity, id } = entry as Record<string, unknown>;
     if (typeof entity !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entity)) fail(`${where} entity must be an identifier`);
     if (typeof id !== 'string' || id.length === 0) fail(`${where} id must be a non-empty string`);
@@ -112,7 +109,7 @@ function canonicalStoredAnnotationImage(image: StoredAnnotationImage): StoredAnn
 }
 
 function parseStoredAnnotationImage(value: unknown, where: string, seenIds: Set<string>): StoredAnnotationImage {
-  if (!isPlainObject(value)) {
+  if (!isObjectRecord(value)) {
     fail(`${where} must carry a complete annotation image`);
   }
   const imageKeys = ['cardinality', 'empty', 'family', 'fields', 'id', 'memberships', 'orphan', 'prerequisites', 'protectedTargetIds'];
@@ -126,7 +123,7 @@ function parseStoredAnnotationImage(value: unknown, where: string, seenIds: Set<
   if (typeof record.family !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(record.family)) fail(`${where}.family must be an identifier`);
   if (record.empty !== 'delete' && record.empty !== 'orphan') fail(`${where}.empty must be delete or orphan`);
   if (record.cardinality !== 'many' && record.cardinality !== 'one') fail(`${where}.cardinality must be many or one`);
-  if (!isPlainObject(record.fields)) fail(`${where}.fields must be an object`);
+  if (!isObjectRecord(record.fields)) fail(`${where}.fields must be an object`);
   for (const field of Object.values(record.fields)) jsonSerializable(field, `${where}.fields`);
   if (!Array.isArray(record.protectedTargetIds)) fail(`${where}.protectedTargetIds must be an array`);
   const targets = record.protectedTargetIds as unknown[];
@@ -141,7 +138,7 @@ function parseStoredAnnotationImage(value: unknown, where: string, seenIds: Set<
   if (!Array.isArray(record.memberships)) fail(`${where}.memberships must be an array`);
   const memberships: StoredMembershipEntry[] = [];
   for (const [index, rawMembership] of (record.memberships as unknown[]).entries()) {
-    if (!isPlainObject(rawMembership) || !exactKeys(rawMembership, ['end', 'ordinal', 'start']) || (rawMembership as Record<string, unknown>).ordinal !== index) {
+    if (!isObjectRecord(rawMembership) || !exactKeys(rawMembership, ['end', 'ordinal', 'start']) || (rawMembership as Record<string, unknown>).ordinal !== index) {
       fail(`${where}.memberships must have dense ordinals`);
     }
     try {
@@ -155,7 +152,7 @@ function parseStoredAnnotationImage(value: unknown, where: string, seenIds: Set<
     }
   }
   if (record.orphan !== null) {
-    if (!isPlainObject(record.orphan) || !exactKeys(record.orphan, ['lastRange', 'savedQuote']) || typeof (record.orphan as Record<string, unknown>).savedQuote !== 'string') {
+    if (!isObjectRecord(record.orphan) || !exactKeys(record.orphan, ['lastRange', 'savedQuote']) || typeof (record.orphan as Record<string, unknown>).savedQuote !== 'string') {
       fail(`${where}.orphan is invalid`);
     }
     const lastRange = (record.orphan as Record<string, unknown>).lastRange;
@@ -169,7 +166,7 @@ function parseStoredAnnotationImage(value: unknown, where: string, seenIds: Set<
     if (!Array.isArray(record.rangeOffsets)) fail(`${where}.rangeOffsets must be an array`);
     rangeOffsets = (record.rangeOffsets as unknown[]).map((raw, index) => {
       if (
-        !isPlainObject(raw) ||
+        !isObjectRecord(raw) ||
         !exactKeys(raw, ['end', 'ordinal', 'start']) ||
         (raw as Record<string, unknown>).ordinal !== index ||
         !isSafeNonNegativeInt((raw as Record<string, unknown>).start) ||
@@ -212,7 +209,7 @@ function parseStoredAnnotationImage(value: unknown, where: string, seenIds: Set<
  * Throws on anything malformed — gates fail closed on throw.
  */
 export function parseAnnotationTransition(value: unknown): AnnotationTransition {
-  if (!isPlainObject(value) || !exactKeys(value, ['after', 'before']) || !Array.isArray(value.before) || !Array.isArray(value.after)) {
+  if (!isObjectRecord(value) || !exactKeys(value, ['after', 'before']) || !Array.isArray(value.before) || !Array.isArray(value.after)) {
     fail('annotationTransition must carry exactly { before, after } arrays');
   }
   const parseSide = (side: unknown[], where: string): StoredAnnotationImage[] => {

@@ -21,6 +21,7 @@ import {
   regionLimitError,
   regionStaleError,
 } from './annotated-text-region-limits.ts';
+import { deepFreeze } from './deep-freeze.ts';
 
 export const REGION_POSTIMAGE_DISAGREES = 'region postimage disagrees with operated event';
 
@@ -80,16 +81,6 @@ export type RegionPostimage = Readonly<{
   witnessBeforeDigest?: string;
   witnessAfterDigest?: string;
 }>;
-
-function deepFreeze<T>(value: T): T {
-  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  if (Array.isArray(value)) {
-    for (const item of value) deepFreeze(item);
-    return Object.freeze(value) as T;
-  }
-  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
-  return Object.freeze(value) as T;
-}
 
 function canonicalJson(value: unknown): string {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);

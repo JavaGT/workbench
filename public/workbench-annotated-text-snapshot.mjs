@@ -253,11 +253,6 @@ export function resolveRangeOffsets(range, family) {
   };
 }
 
-export function resolveRangesOffsets(ranges, family) {
-  if (!Array.isArray(ranges)) return ranges;
-  return ranges.map((range) => resolveRangeOffsets(range, family));
-}
-
 /** Resolve ranges or return null so render can fail closed to snapshot recovery. */
 export function tryResolveRangesOffsets(ranges, family) {
   if (!Array.isArray(ranges)) return ranges;

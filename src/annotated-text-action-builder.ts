@@ -50,7 +50,7 @@ function opaqueToken(value: unknown): value is string {
   return typeof value === 'string' && OPAQUE_TOKEN.test(value);
 }
 
-function deepFreeze<T>(value: T): T {
+export function deepFreeze<T>(value: T): T {
   if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
     for (const item of value) deepFreeze(item);

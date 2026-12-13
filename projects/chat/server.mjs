@@ -7,8 +7,9 @@
 //
 // Start:  node projects/chat/server.mjs
 
+import { pathToFileURL } from 'node:url';
 import workbench, {
-  entity, text, date, ref, map, owner,
+  entity, text, date, ref, map, owner, router,
   grant, read, write, subscribe,
   scope, anyOf, inherit,
 } from 'workbench';
@@ -31,16 +32,23 @@ const Chat = entity('Chat', {
     r.resource();
     // Invite a member over HTTP — `members` is a map field, which cannot be set
     // via a create/update payload (membership is mutated through the row
-    // handle). `req.chat` is auto-loaded from the `:chatId` path segment. Only
-    // the owner may invite (the row grant's write capability decides; a non-
-    // owner's PATCH to the membership side-table is denied by the field's
-    // strong-inherited row grant).
-    r.post('/:chatId/members', async (req, res) => {
-      await req.chat.members.set(req.body.userId, {});
-      res.status(201).json({ added: req.body.userId });
-    });
+    // handle). Mounted sub-resource: the ':chatId' mount segment auto-loads
+    // req.chat hydrated WITH dispatch (authorizeRow read gate first), which
+    // is what members.set requires. Grant semantics decide who may invite:
+    // members hold write, so owner/member invite and strangers 404 at the
+    // auto-load gate — no hand-rolled owner check (one auth engine).
+    r.mount('/:chatId/members', memberRoutes());
   },
 });
+
+function memberRoutes() {
+  const r = router({ mergeParams: true });
+  r.post('/', async (req, res) => {
+    await req.chat.members.set(req.body.userId, {});
+    res.status(201).json({ added: req.body.userId });
+  });
+  return r;
+}
 
 // Message — a line in a chat. Its grant INHERITS the parent Chat's (typed-FK
 // traversal via the `chat` field): a user who can read the chat can read its
@@ -54,9 +62,18 @@ const Message = entity('Message', {
   grant:  inherit(Chat, { via: 'chat' }),
 });
 
-workbench({ db: 'chat.db' })
-  .auth()                                            // /auth login+logout, sets sid cookie
-  .mount('/chats', Chat)
-  .mount('/chats/:chatId/messages', Message)
-  .static('/', new URL('./public', import.meta.url).pathname)  // index.html; /workbench.mjs is served by default
-  .listen();
+export function createChatApp({ db = 'chat.db' } = {}) {
+  return workbench({ db })
+    .auth()                                            // /auth login+logout, sets sid cookie
+    .mount('/chats', Chat)
+    .mount('/chats/:chatId/messages', Message)
+    .static('/', new URL('./public', import.meta.url).pathname); // index.html; /workbench.mjs is served by default
+}
+
+export { Chat, Message };
+
+// Listen only when run directly (node projects/chat/server.mjs) — importing
+// this module (tests) must not bind a port or open chat.db.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  createChatApp().listen();
+}

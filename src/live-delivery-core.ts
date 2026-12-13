@@ -386,8 +386,11 @@ export function createLiveDeliveryCore({ db, entities, mayVerb, authorization, p
     return Number(db.prepare('SELECT COUNT(*) AS count FROM _Log WHERE scope = :scope AND seq > :after').get({ scope, after })?.count ?? 0) > limit;
   }
 
-  // Bounds stored history materialization. Projected envelope expansion (full current row per lifecycle envelope) is byte-accounted during projection in catchUp against this same byte budget (#332 P1-2): past it, projection stops and the batch demotes to a resync envelope. The transport 1 MiB frame check remains the per-frame backstop on top.
-  function exceedsCatchupBudget(scope: string, after: number): boolean { const b = historyBudget(db as never, scope, after); return b.count > maxCatchupEvents || b.storedBytes > maxCatchupBytes; }
+  // Bound stored bytes before decoding. catchUp separately checks projected envelope sizes.
+  function exceedsCatchupBudget(scope: string, after: number): boolean {
+    const owed = historyBudget(db as never, scope, after, maxCatchupEvents + 1);
+    return owed.count > maxCatchupEvents || owed.storedBytes > maxCatchupBytes;
+  }
 
   // ---- Wake-burst shared reauthorization row ---------------------------------
   //

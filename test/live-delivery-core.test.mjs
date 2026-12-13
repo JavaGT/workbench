@@ -2232,3 +2232,80 @@ test('(37) an unserializable projected envelope demotes to resync and logs (#332
   core.close();
   db.close();
 });
+
+test('(38) capped historyBudget aggregates only the first maxRows owed rows; the exact arm is unchanged', () => {
+  const db = makeDb();
+  insertRow(db, 'n1', 'hello');
+  const payloads = [
+    { title: 'a' },
+    { title: '😀'.repeat(3) },
+    { title: 'ccc' },
+    { title: 'dddd' },
+    { title: '😀'.repeat(10) },
+  ];
+  payloads.forEach((data, i) => appendEvent(db, 'Note:n1', i + 1, 'Note.updated', data));
+  const bytes = (data) => Buffer.byteLength(JSON.stringify(data), 'utf8');
+  const prefixBytes = (n) => payloads.slice(0, n).reduce((sum, data) => sum + bytes(data), 0);
+
+  // Exact arm: existing callers keep full-backlog totals (test (25)/(34) shape).
+  assert.deepEqual(historyBudget(db, 'Note:n1', 0), { count: 5, storedBytes: prefixBytes(5) });
+  assert.deepEqual(historyBudget(db, 'Note:n1', 3), { count: 2, storedBytes: bytes(payloads[3]) + bytes(payloads[4]) });
+  // Capped arm: the aggregate input is the first maxRows owed rows in seq order, not the whole backlog.
+  assert.deepEqual(historyBudget(db, 'Note:n1', 0, 3), { count: 3, storedBytes: prefixBytes(3) });
+  assert.deepEqual(historyBudget(db, 'Note:n1', 2, 2), { count: 2, storedBytes: bytes(payloads[2]) + bytes(payloads[3]) }, 'the cap counts from the cursor');
+  assert.ok(bytes(payloads[4]) > JSON.stringify(payloads[4]).length, 'last payload: UTF-8 bytes exceed characters');
+  assert.deepEqual(historyBudget(db, 'Note:n1', 4, 1), { count: 1, storedBytes: bytes(payloads[4]) }, 'capped arm still counts UTF-8 bytes');
+  assert.throws(() => historyBudget(db, 'Note:n1', 0, 0), /historyBudget maxRows/);
+
+  // Core decision equivalence at maxCatchupEvents+1: past the count limit the capped count alone decides.
+  const countCore = createLiveDeliveryCore({
+    db, entities: new Map([['Note', makeEntityRecord('Note')]]), mayVerb: alwaysAllow, projectRecipient: simpleProjector,
+    maxCatchupEvents: 2, maxCatchupBytes: Number.MAX_SAFE_INTEGER - 1,
+  });
+  assert.equal(countCore.exceedsCatchupBudget('Note:n1', 0), true, 'capped count 3 > 2 decides even though capped bytes are partial');
+  assert.equal(countCore.exceedsCatchupBudget('Note:n1', 3), false, '2 owed rows fit the count limit, so both arms were aggregated whole');
+  countCore.close();
+
+  // At the count limit the byte arm is still exact.
+  const byteCore = createLiveDeliveryCore({
+    db, entities: new Map([['Note', makeEntityRecord('Note')]]), mayVerb: alwaysAllow, projectRecipient: simpleProjector,
+    maxCatchupEvents: 5, maxCatchupBytes: prefixBytes(5) - 1,
+  });
+  assert.equal(byteCore.exceedsCatchupBudget('Note:n1', 0), true, 'count equals (not over) the limit, exact stored bytes are over');
+  byteCore.close();
+  db.close();
+});
+
+test('(39) a commit landing during re-authorization still trips the capped post-check and resyncs', async () => {
+  const db = makeDb();
+  insertRow(db, 'n1', 'hello');
+  appendEvent(db, 'Note:n1', 1, 'Note.updated', { title: 't1' });
+
+  let admits = 0;
+  const racingMayVerb = async () => {
+    admits += 1;
+    // Admission is call 1; catchUp re-authorization is call 2, after the pre-check and page read. Commit during it.
+    if (admits === 2) {
+      appendEvent(db, 'Note:n1', 2, 'Note.updated', { title: 't2' });
+      appendEvent(db, 'Note:n1', 3, 'Note.updated', { title: 't3' });
+    }
+    return true;
+  };
+  let projected = 0;
+  const batches = [];
+  const core = createLiveDeliveryCore({
+    db, entities: new Map([['Note', makeEntityRecord('Note')]]), mayVerb: racingMayVerb,
+    projectRecipient: (ctx) => { projected += 1; return simpleProjector(ctx); },
+    maxCatchupEvents: 2, maxCatchupBytes: 1000000,
+  });
+  const subscription = await core.subscribe({
+    principal: { type: 'user', id: 'u1' }, scope: 'Note:n1', after: 0, paused: true, signal: null,
+    deliver: async (batch) => { batches.push(batch); },
+  });
+  assert.equal(await subscription.activate(), 0, 'cursor unmoved when the raced commit crosses the count budget');
+  assert.deepEqual(batches, [[{ type: 'resync', entity: 'Note', id: 'n1', seq: 0, reason: 'recipient-snapshot-required' }]]);
+  assert.equal(projected, 0, 'the post-authorization check demotes before any projection');
+  assert.equal(admits, 2, 'admission plus the one raced re-authorization');
+  core.close();
+  db.close();
+});

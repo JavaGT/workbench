@@ -42,6 +42,9 @@ function declaredValueExports(declarationSource) {
       names.add(alias ? alias[1] : entry);
     }
   }
+  for (const m of declarationSource.matchAll(/export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g)) {
+    names.add(m[1]);
+  }
   return [...names].sort();
 }
 

@@ -56,6 +56,17 @@ test("heavyStatus shows holder, FIFO positions, waits, and ETAs; stale tickets a
   }
 });
 
+test("tickets registered in the same millisecond keep registration order", () => {
+	const root = mkdtempSync(path.join(tmpdir(), "workbench-heavy-order-"));
+	try {
+		const registered = [];
+		for (let index = 0; index < 5; index += 1) registered.push(registerHeavyTicket(root, { label: `job ${index}` }));
+		assert.deepEqual(liveHeavyTickets(root).map((ticket) => ticket.dir), registered);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("acquireLock grants the oldest ticket first and releases cleanly through the CLI contract", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "workbench-heavy-acquire-"));
   try {

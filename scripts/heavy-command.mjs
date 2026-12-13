@@ -137,7 +137,9 @@ function readTicketInt(dir, name) {
 export function registerHeavyTicket(lockRoot, { label = '' } = {}) {
 	const dir = queueDirOf(lockRoot);
 	mkdirSync(dir, { recursive: true });
-	const requestedAt = Date.now();
+	let requestedAt = Date.now();
+	const latest = liveHeavyTickets(lockRoot).reduce((max, ticket) => Math.max(max, ticket.requestedAt), 0);
+	if (requestedAt <= latest) requestedAt = latest + 1;
 	for (let attempt = 0; attempt < 20; attempt += 1) {
 		const name = `${String(requestedAt).padStart(13, '0')}-${process.pid}-${randomBytes(3).toString('hex')}`;
 		const ticketDir = join(dir, name);

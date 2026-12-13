@@ -10,9 +10,11 @@ import { canonicalAnnotationDeclaration } from '../annotated-text-delete-history
 import { regionDeclarationFingerprint, regionOrderingForStoredFingerprint, type RegionDeclaration } from '../annotated-text-region-reducer.ts';
 
 /**
- * Pre-unification fingerprint: access-only protecting families (an `access`
- * function but no `protects` target) carried NO accessPolicySource — the
- * source was gated on `protects` being a string. Events emitted before this
+ * Pre-unification fingerprint (Form C): every non-protects-string
+ * declaration had its accessPolicySource nullified — in that era the
+ * source was gated on `protects` being a string, so access-only protecting
+ * families (an `access` function but no `protects` target) carried NO
+ * accessPolicySource. Events emitted before this
  * unified builder stored that legacy fingerprint; replay must still accept
  * it or every such stored event becomes unprojectable after upgrade. That
  * era ordered declarations by locale, so this is the v1 (legacy-locale)

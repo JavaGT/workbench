@@ -19,7 +19,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import workbench, {
   annotatedText, annotation, protectingAnnotation, durableHistory, entity, everyone, executeDDL, executeFrameworkDDL,
-  getAnnotatedTextCompiledMetadata, grant, read, ref, scope, write,
+  getAnnotatedTextCompiledMetadata, grant, parseEventType, read, ref, scope, write,
 } from '../build/internal.mjs';
 import { defineSqliteSchema } from '../build/server.mjs';
 import {
@@ -36,6 +36,7 @@ import { attachAnnotationRange, loadAnnotationImages } from '../build/annotated-
 import {
   computeAffectedClosure,
   digestAffectedClosure,
+  legacyRegionDeclarationFingerprint as reducerLegacyRegionDeclarationFingerprint,
   regionDeclarationFingerprint,
 } from '../build/annotated-text-region-reducer.mjs';
 import { declarationFingerprintMatches, legacyRegionDeclarationFingerprint, regionDeclarationsFor } from '../build/entity/annotated-text-region-declarations.mjs';
@@ -54,9 +55,12 @@ const compSchema = defineSqliteSchema({
   ],
 });
 
-function declaredEntity({ protecting = false } = {}) {
+function declaredEntity({ protecting = false, placeholder } = {}) {
   const annotations = [annotation('note', { fields: {} })];
-  if (protecting) annotations.push(protectingAnnotation('secret', { access: () => grant(read) }));
+  if (protecting) annotations.push(protectingAnnotation('secret', {
+    access: () => grant(read),
+    ...(placeholder === undefined ? {} : { placeholder }),
+  }));
   return entity('CompDoc', {
     project: ref('Project'),
     owner: ref('User', { role: 'owner' }),
@@ -69,7 +73,7 @@ function declaredEntity({ protecting = false } = {}) {
   });
 }
 
-function installSchema(db) {
+function installSchema(db, entityOptions) {
   const Project = entity('Project', {
     owner: ref('User', { role: 'owner' }),
     grant: [scope(() => everyone()).can(() => grant(read, write))],
@@ -79,7 +83,7 @@ function installSchema(db) {
   db.exec("INSERT INTO User (id) VALUES ('u1'), ('u2')");
   executeDDL(Project, db);
   db.exec("INSERT INTO Project (id, owner) VALUES ('p1', 'u1')");
-  executeDDL(declaredEntity(), db);
+  executeDDL(declaredEntity(entityOptions), db);
 }
 
 function membershipOf(family, start, end) {
@@ -294,9 +298,9 @@ function buildApp(db, options) {
   });
 }
 
-function setupDoc({ withNote, withNote2, wideNote } = { withNote: true, withNote2: false, wideNote: false }) {
+function setupDoc({ withNote, withNote2, wideNote, protecting = false } = { withNote: true, withNote2: false, wideNote: false }) {
   const db = new DatabaseSync(':memory:');
-  installSchema(db);
+  installSchema(db, { protecting });
   const family = importTextToFamily('doc-1', ACTOR, 'hello world');
   const annotations = [];
   if (withNote) annotations.push({ id: 'note-1', family: 'note', fields: {}, memberships: [membershipOf(family, 0, wideNote ? 11 : 5)] });
@@ -321,6 +325,41 @@ async function move(app, operation, principal, session, actionId) {
   });
   assert.equal(result.ok, true, `${operation} failed: ${result.failure?.message}`);
   return result;
+}
+
+// Replay a stored v16 event through this harness's own CompDoc projector,
+// the same projection seam dispatch writes through (mirrors the B-form
+// apply helper in annotated-text-operated-v16.test.mjs).
+function applyOperatedEvent(db, event, entityOptions = {}) {
+  const projection = workbench({ db, entities: [declaredEntity({ protecting: true, ...entityOptions })] })
+    .entities.get('CompDoc').projection;
+  projection.apply({
+    handle: parseEventType('CompDoc.body.operated'),
+    type: 'CompDoc.body.operated',
+    data: event,
+  }, db);
+}
+
+// Re-issue a current event exactly as a pre-unification (Form C) writer
+// stored it: entity-legacy fingerprint (policy nullified on every
+// non-protects-string declaration), locale-ordered prerequisites, and
+// digests over that order.
+function asLegacyFormCEvent(event, declarations) {
+  const old = structuredClone(event);
+  old.operation.declarationFingerprint = legacyRegionDeclarationFingerprint(declarations);
+  const byLegacyPrerequisite = (left, right) => (
+    left.entity === right.entity ? left.id.localeCompare(right.id) : left.entity.localeCompare(right.entity)
+  );
+  for (const side of ['witnessBefore', 'witnessAfter']) {
+    for (const image of old.operation[side]) {
+      if (Array.isArray(image.prerequisites)) {
+        image.prerequisites = [...image.prerequisites].sort(byLegacyPrerequisite);
+      }
+    }
+  }
+  old.operation.beforeDigest = digestAffectedClosure(old.operation.witnessBefore, undefined, 'legacy-locale');
+  old.operation.afterDigest = digestAffectedClosure(old.operation.witnessAfter, undefined, 'legacy-locale');
+  return old;
 }
 
 test('undo keeps a later collaborator insertion and restores same-ID memberships; redo reapplies', async () => {
@@ -502,6 +541,141 @@ test('legacy pre-unification fingerprint is accepted for access-only protecting 
   assert.equal(declarationFingerprintMatches(legacy, declarations), true, 'stored pre-upgrade events must remain projectable');
   assert.equal(declarationFingerprintMatches('0'.repeat(64), declarations), false);
   db.close();
+});
+
+test('stored Form C (entity legacy) v16 event replays end-to-end through the projector', async () => {
+  const db = setupDoc({ withNote: false });
+  const app = buildApp(db, { protecting: true });
+  await app.start();
+  await dispatch(app, ALICE, 'tab-a', 'guard-edit', 'collab-insert');
+
+  const emitted = JSON.parse(db.prepare("SELECT eventData FROM _Log WHERE actionId = 'guard-edit' AND eventType = 'CompDoc.body.operated'").get().eventData);
+  const descriptor = app.entities.get('CompDoc').fields.body;
+  const declarations = regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor);
+  const formCEvent = asLegacyFormCEvent(emitted, declarations);
+  // The Form C fixture diverges from a current writer on its fingerprint;
+  // a current-only replay would reject it (cf. the B-form replay test in
+  // annotated-text-operated-v16.test.mjs).
+  assert.notEqual(formCEvent.operation.declarationFingerprint, emitted.operation.declarationFingerprint);
+  assert.equal(formCEvent.operation.declarationFingerprint, legacyRegionDeclarationFingerprint(declarations));
+  db.close();
+
+  const replayDb = setupDoc({ withNote: false, protecting: true });
+  applyOperatedEvent(replayDb, formCEvent);
+  assert.equal(
+    replayDb.prepare('SELECT structure_version FROM CompDoc_body_state WHERE document_id = ?').get('doc-1').structure_version,
+    2, 'the Form C event landed its write on replay',
+  );
+  assert.equal(liveText(replayDb), 'hello worlXd', 'the replayed insert applied to the seeded preimage');
+  replayDb.close();
+});
+
+test('legacy fingerprint boundary: semantic changes reject B and C; Form C policy tradeoff is pinned', async () => {
+  const db = setupDoc({ withNote: false });
+  const app = buildApp(db, { protecting: true });
+  await app.start();
+  const descriptor = app.entities.get('CompDoc').fields.body;
+  const declarations = regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor);
+  db.close();
+
+  const storedB = reducerLegacyRegionDeclarationFingerprint(declarations);
+  const storedC = legacyRegionDeclarationFingerprint(declarations);
+  assert.notEqual(storedB, storedC, 'access-only secret policy separates Form B from Form C');
+  assert.equal(declarationFingerprintMatches(storedB, structuredClone(declarations)), true);
+  assert.equal(declarationFingerprintMatches(storedC, structuredClone(declarations)), true);
+
+  const byName = (set, name) => set.find((entry) => entry.annotationName === name);
+  const mutations = [
+    ['placeholder', (set) => { byName(set, 'secret').placeholder = '[Other]'; }],
+    ['field shape', (set) => { byName(set, 'note').fields = { title: { kind: 'text' } }; }],
+    ['empty', (set) => { byName(set, 'note').empty = 'orphan'; }],
+    ['cardinality', (set) => { byName(set, 'note').cardinality = 'one'; }],
+    ['protects target', (set) => { byName(set, 'secret').protects = 'note'; }],
+    ['annotationName', (set) => { byName(set, 'note').annotationName = 'memo'; }],
+  ];
+  for (const [name, mutate] of mutations) {
+    const mutated = structuredClone(declarations);
+    mutate(mutated);
+    assert.equal(declarationFingerprintMatches(storedB, mutated), false, `${name} change must reject Form B`);
+    assert.equal(declarationFingerprintMatches(storedC, mutated), false, `${name} change must reject Form C`);
+  }
+
+  // Deliberate Form C tradeoff: policy not bound for old events. Changing
+  // accessPolicySource on the access-only (non-protects-string) secret
+  // family still matches Form C, while Forms A and B keep the source and
+  // therefore reject.
+  const policyChanged = structuredClone(declarations);
+  byName(policyChanged, 'secret').accessPolicySource = '() => grant(write)';
+  assert.equal(
+    declarationFingerprintMatches(storedC, policyChanged), true,
+    'deliberate Form C tradeoff: policy not bound for old events',
+  );
+  assert.equal(declarationFingerprintMatches(storedB, policyChanged), false, 'Form B keeps policy sources');
+  assert.equal(
+    declarationFingerprintMatches(regionDeclarationFingerprint(declarations), policyChanged), false,
+    'Form A keeps policy sources',
+  );
+
+  // On a protects-string family every form binds the policy source: Form C
+  // only nullifies declarations whose protects is not a string.
+  const protectsDeclarations = [{
+    annotationName: 'vault', fields: {}, empty: 'delete', cardinality: 'many',
+    protects: 'note', placeholder: '[Restricted]', accessPolicySource: '() => grant(read)',
+  }];
+  const protectsPolicyChanged = structuredClone(protectsDeclarations);
+  protectsPolicyChanged[0].accessPolicySource = '() => grant(write)';
+  const protectsForms = [
+    ['A', regionDeclarationFingerprint(protectsDeclarations)],
+    ['B', reducerLegacyRegionDeclarationFingerprint(protectsDeclarations)],
+    ['C', legacyRegionDeclarationFingerprint(protectsDeclarations)],
+  ];
+  for (const [form, stored] of protectsForms) {
+    assert.equal(declarationFingerprintMatches(stored, protectsDeclarations), true, `form ${form} accepts its own declaration set`);
+    assert.equal(declarationFingerprintMatches(stored, protectsPolicyChanged), false, `protects-string policy change must reject form ${form}`);
+  }
+});
+
+test('legacy fingerprint replay rejects a semantically changed declaration with zero writes', async () => {
+  const db = setupDoc({ withNote: false });
+  const app = buildApp(db, { protecting: true });
+  await app.start();
+  await dispatch(app, ALICE, 'tab-a', 'guard-edit', 'collab-insert');
+  const emitted = JSON.parse(db.prepare("SELECT eventData FROM _Log WHERE actionId = 'guard-edit' AND eventType = 'CompDoc.body.operated'").get().eventData);
+  const descriptor = app.entities.get('CompDoc').fields.body;
+  const declarations = regionDeclarationsFor(getAnnotatedTextCompiledMetadata(descriptor), descriptor);
+  const formCEvent = asLegacyFormCEvent(emitted, declarations);
+  db.close();
+
+  // Replay the Form C event against an entity whose only semantic change
+  // is the secret placeholder: the stored legacy fingerprint no longer
+  // matches any form, so projection must fail closed before any write.
+  const replayDb = setupDoc({ withNote: false, protecting: true });
+  assert.equal(replayDb.prepare('SELECT structure_version FROM CompDoc_body_state WHERE document_id = ?').get('doc-1').structure_version, 1);
+  assert.throws(
+    () => applyOperatedEvent(replayDb, formCEvent, { placeholder: '[Other]' }),
+    /disagrees with operated event/,
+  );
+  assert.equal(
+    replayDb.prepare('SELECT structure_version FROM CompDoc_body_state WHERE document_id = ?').get('doc-1').structure_version,
+    1, 'the rejected replay performed no write',
+  );
+  assert.equal(liveText(replayDb), 'hello world', 'the rejected replay left the preimage untouched');
+  replayDb.close();
+});
+
+test('Form C legacy fingerprint hex pin for an access-only declaration set', () => {
+  // Hex pinned from the entity Form C legacy algorithm on origin/main
+  // 6ea9d09a9894a59d23aae57eda6022e863d4ec91 (2026-12-13). The access-only
+  // 'alpha' family carries a policy source that Form C nullifies; the
+  // reducer's Form B helper keeps it, so the two digests must differ.
+  const declarations = [
+    { annotationName: 'Zulu', fields: {}, empty: 'delete', cardinality: 'many' },
+    { annotationName: 'alpha', fields: { firstRef: { kind: 'ref' }, secondRef: { kind: 'ref' } }, empty: 'delete', cardinality: 'many', placeholder: '[Restricted]', accessPolicySource: '() => grant(read)' },
+  ];
+  const pinned = '8a24e9eb90762d7128b7924dfa380b9cb00a7f94896381f4c538f0e819251830';
+  assert.equal(legacyRegionDeclarationFingerprint(declarations), pinned, 'entity Form C pin');
+  assert.notEqual(reducerLegacyRegionDeclarationFingerprint(declarations), pinned, 'Form B keeps the access-only policy source');
+  assert.equal(declarationFingerprintMatches(pinned, declarations), true);
 });
 
 test('a lost witness anchor becomes a durable noop instead of an internal throw', async () => {

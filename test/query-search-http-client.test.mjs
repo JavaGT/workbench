@@ -1164,3 +1164,27 @@ test('POST /search: hybrid discloses truncated: true when bounded candidate pool
   assert.equal(pastPool.body.ok, true);
   assert.equal(pastPool.body.truncated, true, 'offset past bounded hybrid pool discloses truncation');
 });
+
+test('POST /search: internal engine errors are generic 400s, never raw SQLite text', { skip: SQLITE_AUTHORIZER }, async (t) => {
+  const { app, origin } = await bootSearchServer(t);
+  // Sabotage the FTS backing store so the plugin's next search fails with a
+  // raw SQLite error naming the internal table.
+  const backing = app.db.prepare(
+    "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE '%fts%' ORDER BY name",
+  ).all().map((row) => row.name);
+  assert.ok(backing.length > 0, `expected an FTS backing table, saw: ${backing.join(', ')}`);
+  // Drop only the virtual table itself (its shadow tables go with it).
+  const virtual = backing.filter((name) => !/_(data|idx|docsize|config|content)$/.test(name));
+  assert.ok(virtual.length > 0, `expected a virtual table among: ${backing.join(', ')}`);
+  for (const name of virtual) app.db.exec(`DROP TABLE "${name}"`);
+
+  const res = await fetch(`${origin}/search`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-test-user': 'alice' },
+    body: JSON.stringify({ mode: 'fts', index: 'note-fts', query: 'coastal' }),
+  });
+  const text = await res.text();
+  assert.equal(res.status, 400, text);
+  assert.ok(!/no such table|SQLITE|fts5/i.test(text), `raw engine error leaked to client: ${text}`);
+  assert.match(text, /invalid search request/);
+});

@@ -64,6 +64,14 @@ export function sessionRoutes({ secure = process.env.NODE_ENV === 'production' }
 }
 
 export function userRoutes() {
+  // INTENTIONAL directory visibility: any authenticated principal may list
+  // users (id + username ONLY — never credential material) and fetch one by
+  // id. Exemplar apps need a directory for invite/share pickers, and the
+  // framework User entity is deliberately never()-grant (not request-
+  // readable), so this route is the sanctioned read surface for it —
+  // route-gated by requireUser, projection-limited to id/username.
+  // Do NOT copy this pattern for entities whose rows carry private fields:
+  // project to the picker-safe fields exactly as here, or gate further.
   const u = router();
   u.get('/', async (req, res) => {
     const users = await User.findAll().select(User.id, User.username);   // typed-handle projection

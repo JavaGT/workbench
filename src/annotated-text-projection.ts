@@ -624,6 +624,14 @@ function syncChangedAnnotationMemberships(
   }
 }
 
+function annotationFamilies(db: Db, prefix: string, documentId: unknown) {
+  const familyByAnnotationId = new Map<string, string>();
+  for (const familyRow of db.prepare(`SELECT id, family FROM ${prefix}_annotation WHERE document_id = ?`).all(documentId)) {
+    familyByAnnotationId.set(String(familyRow.id), String(familyRow.family));
+  }
+  return familyByAnnotationId;
+}
+
 function projectBlocklessAnnotationApplyRange({ name, handle, db, descriptor, data }: { name: string; handle: NativeEventHandle; db: Db; descriptor: AnnotatedTextFieldDescriptor; data: OperatedEnvelope }) {
   const prefix = `${name}_${handle.field}`;
   const operation = data.operation;
@@ -688,17 +696,13 @@ function projectBlocklessAnnotationApplyRange({ name, handle, db, descriptor, da
     if (validation !== true || (typeof field.validate === 'function' && field.validate(annOp.fields![fieldName]) !== true)) throw new Error(`${name}.${handle.field}.operated v14 annotation field '${fieldName}' failed validation`);
     return serializeField(field, annOp.fields![fieldName]);
   });
+  const familyByAnnotationId = annotationFamilies(db, prefix, data.id);
+  if (!existingAnnotation) familyByAnnotationId.set(annOp.id, annOp.family);
   for (const entry of f.ranges) {
-    if (entry.annotationId !== annOp.id &&
-        !db.prepare(`SELECT id FROM ${prefix}_annotation WHERE id = ? AND document_id = ?`).get(entry.annotationId, data.id)) {
+    if (typeof entry.annotationId !== 'string' || !familyByAnnotationId.has(entry.annotationId)) {
       throw new Error(`${name}.${handle.field}.operated v14 annotation range names an unknown annotation`);
     }
   }
-  const familyByAnnotationId = new Map<string, string>();
-  for (const familyRow of db.prepare(`SELECT id, family FROM ${prefix}_annotation WHERE document_id = ?`).all(data.id)) {
-    familyByAnnotationId.set(String(familyRow.id), String(familyRow.family));
-  }
-  if (!existingAnnotation) familyByAnnotationId.set(annOp.id, annOp.family);
   if (!Number.isSafeInteger(selection.startOffset) || !Number.isSafeInteger(selection.endOffset)) {
     throw new Error(`${name}.${handle.field}.operated v14 annotation selection is invalid`);
   }
@@ -837,8 +841,9 @@ function projectBlocklessAnnotationUpdate({ name, handle, db, descriptor, data }
     if (validation !== true || (typeof field.validate === 'function' && field.validate(annOp.fields![fieldName]) !== true)) throw new Error(`${name}.${handle.field}.operated v14 annotation field '${fieldName}' failed validation`);
     return serializeField(field, annOp.fields![fieldName]);
   });
+  const familyByAnnotationId = annotationFamilies(db, prefix, data.id);
   for (const entry of f.ranges) {
-    if (!db.prepare(`SELECT id FROM ${prefix}_annotation WHERE id = ? AND document_id = ?`).get(entry.annotationId, data.id)) {
+    if (typeof entry.annotationId !== 'string' || !familyByAnnotationId.has(entry.annotationId)) {
       throw new Error(`${name}.${handle.field}.operated v14 annotation range names an unknown annotation`);
     }
   }
@@ -874,16 +879,10 @@ function projectBlocklessAnnotationUpdate({ name, handle, db, descriptor, data }
       throw new Error(`${name}.${handle.field}.operated v14 selected range disagrees with the semantic operation`);
     }
     const declaredCardinality = 'cardinality' in declared ? declared.cardinality : undefined;
-    const familyByAnnotationId = declaredCardinality === 'one'
-      ? new Map(
-        (db.prepare(`SELECT id, family FROM ${prefix}_annotation WHERE document_id = ?`).all(data.id) as Array<{ id: string; family: string }>)
-          .map((familyRow) => [String(familyRow.id), String(familyRow.family)]),
-      )
-      : null;
     const expectedRanges = [];
     for (const entry of currentRanges) {
       if (entry.annotationId === annOp.id) continue;
-      if (declaredCardinality === 'one' && familyByAnnotationId?.get(entry.annotationId) === annOp.family) {
+      if (declaredCardinality === 'one' && familyByAnnotationId.get(entry.annotationId) === annOp.family) {
         const start = projectEndpointToOffset(current, entry.start);
         const end = projectEndpointToOffset(current, entry.end);
         if (end > selectedStart && start < selectedEnd) {

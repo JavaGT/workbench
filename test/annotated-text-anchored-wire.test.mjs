@@ -19,7 +19,8 @@ import { projectAnnotatedTextSnapshot } from '../build/annotated-text-snapshot.m
 import { attachAnnotationRange } from '../build/annotated-text-storage.mjs';
 import { tryBuildAnnotatedTextFoldEnvelopes } from '../build/annotated-text-fold-envelope.mjs';
 import { materializeAnnotatedTextSnapshot } from '../public/workbench-annotated-text-snapshot.mjs';
-import { createAnnotatedTextHttpSession, createLiveDeliverySession } from '../public/workbench-client.mjs';
+import { createLiveDeliverySession } from '../public/workbench-client.mjs';
+import { createAnnotatedTextHttpSession } from '../public/workbench-annotated-browser.mjs';
 import { createTextState, applyTextOp, textCheckpoint } from '../build/annotated-text.mjs';
 import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 

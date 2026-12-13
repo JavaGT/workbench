@@ -485,8 +485,8 @@ export interface FieldDescriptor<Value = unknown, Mode extends FieldMode = 'requ
   readonly kind: string;
   readonly type?: string;
   readonly target?: string | WorkbenchEntity;
-  readonly access?: (context: unknown) => unknown;
-  can(check: (context: unknown) => unknown): FieldDescriptor<Value, Mode>;
+  readonly access?: FieldAccessBody;
+  can(check: FieldAccessBody): FieldDescriptor<Value, Mode>;
   readonly __value?: Value;
   readonly __mode?: Mode;
   readonly [property: string]: unknown;
@@ -496,18 +496,25 @@ declare const queryPredicateBrand: unique symbol;
 export interface QueryPredicate {
   readonly [queryPredicateBrand]: true;
 }
+export interface ComposablePredicate extends QueryPredicate {
+  and(other: QueryPredicate): ComposablePredicate;
+  /** Negate a compilable node (scope-sql makeNode NOT). */
+  not(): ComposablePredicate;
+}
 
 export interface FieldHandle<Value = unknown, Key extends PropertyKey = string, Mode extends FieldMode = 'required'> {
   readonly fieldName: Key;
   /** Type-level only (never set at runtime): carries the projected value/absence mode for declaration-derived shapes. */
   readonly __value?: Value;
   readonly __mode?: Mode;
-  is(value: Value): QueryPredicate;
-  in(values: readonly Value[]): QueryPredicate;
-  isNull(): QueryPredicate;
-  gte(value: Value): QueryPredicate;
-  lte(value: Value): QueryPredicate;
-  matches(query: string): QueryPredicate;
+  is(value: Value): ComposablePredicate;
+  in(values: readonly Value[]): ComposablePredicate;
+  isNull(): ComposablePredicate;
+  gte(value: Value): ComposablePredicate;
+  lte(value: Value): ComposablePredicate;
+  matches(query: string): ComposablePredicate;
+  has?(value: unknown): ComposablePredicate;
+  nearest?(query: unknown, k: number): ComposablePredicate;
 }
 
 export type EntityFields<Row extends object> = Readonly<{
@@ -1460,28 +1467,58 @@ export const owner: OwnerFieldFactory;
 
 export type GrantDecision =
   | { readonly granted: true; readonly capabilities: readonly Capability[] }
-  | { readonly granted: false; readonly reason: unknown };
-export function grant(...capabilities: Capability[]): GrantDecision;
-export function deny(reason?: unknown): GrantDecision;
+  | { readonly granted: false; readonly reason: string | null };
+export function grant(...capabilities: Capability[]): Extract<GrantDecision, { granted: true }>;
+export function deny(reason?: string | null): Extract<GrantDecision, { granted: false }>;
 
+/** Async per-row checks inside a `.can` body (row-grant): each declared check bound to the row + principal; await every call. */
+export type GrantChecks = Readonly<Record<string, (...args: unknown[]) => Promise<boolean>>>;
+/** Context a `.can` body receives: the bound checks plus the row being judged. */
+export interface GrantCanContext {
+  readonly is: GrantChecks;
+  readonly entity: Readonly<Record<string, unknown>>;
+}
+/** A `.can` body (scope clause or field): async allowed; must return a grant()/deny() decision. */
+export type GrantCanBody = (context: GrantCanContext) => GrantDecision | Promise<GrantDecision>;
+/** Field `.can` body: same context as a scope `.can`, plus the row grant's decision as `defaults` to narrow. */
+export type FieldAccessBody = (
+  context: GrantCanContext,
+  defaults?: { readonly granted: boolean; readonly capabilities: readonly Capability[] },
+) => GrantDecision | Promise<GrantDecision>;
+/** Synchronous checks inside a scope predicate: each returns a query predicate node — compiled to SQL, never awaited. */
+export type ScopeChecks = Readonly<Record<string, (...args: unknown[]) => ComposablePredicate>>;
+/** Context a scope predicate receives: check builders plus field handles (scope-sql harvest). */
+export interface ScopeContext {
+  readonly is: ScopeChecks;
+  readonly fields: Readonly<Record<string, FieldHandle<unknown>>>;
+}
 export interface ScopeClause {
-  readonly predicate?: (context: unknown) => boolean;
-  can(check: (context: unknown) => GrantDecision): ScopeClause;
+  readonly predicate?: ScopePredicate;
+  can(check: GrantCanBody): ScopeClause;
   readonly [property: string]: unknown;
 }
-export type ScopePredicate = (context: unknown) => unknown;
+export type ScopePredicate = (context: ScopeContext) => QueryPredicate;
 export function scope(predicate: ScopePredicate): ScopeClause;
-export const everyone: ScopePredicate;
-export const never: ScopePredicate;
-export function anyOf(...clauses: ScopePredicate[]): ScopePredicate;
+export const everyone: () => QueryPredicate;
+export const never: () => QueryPredicate;
+export function anyOf(...nodes: QueryPredicate[]): ComposablePredicate;
 export interface InheritDirective {
   readonly inherit: AnyWorkbenchEntity;
   readonly via: string;
+  readonly childWhere?: ScopePredicate;
+  readonly childCan?: FieldAccessBody;
+}
+export interface InheritHandle extends InheritDirective {
+  where(predicate: ScopePredicate): InheritHandle;
+  can(check: FieldAccessBody): InheritHandle;
 }
 export function inherit(
   parent: AnyWorkbenchEntity,
   options: { via: string },
-): InheritDirective;
+): InheritHandle;
+
+type GrantDeclaration = InheritDirective | GrantDecision | readonly ScopeClause[];
+export type EntityGrant = GrantDeclaration | (() => GrantDeclaration);
 
 export interface ActionHandle<Payload = Record<string, unknown>> {
   readonly brand: 'action';
@@ -1693,7 +1730,7 @@ export function tierOf(resource: unknown): DataTier;
 
 export type EntityDeclaration<Row extends object> = Readonly<Record<string, unknown>> & {
   routes?: (routes: EntityRouteBuilder, entity: BoundWorkbenchEntity<Row>) => unknown | Promise<unknown>;
-  grant?: ScopeClause | ScopePredicate | InheritDirective | GrantDecision | ((context: unknown) => GrantDecision);
+  grant?: EntityGrant;
   history?: Readonly<{ create?: HistoryVerbMode; update?: HistoryVerbMode }>;
   live?: boolean;
   tier?: EntityTier;

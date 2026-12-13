@@ -9,7 +9,7 @@ import {
 import {
   materializeAnnotatedTextSnapshot, projectPendingAnnotatedTextDocument, resolveRangeOffsets,
 } from '../public/workbench-annotated-text-snapshot.mjs';
-import { createAnnotatedTextHttpSession } from '../public/workbench-client.mjs';
+import { createAnnotatedTextHttpSession } from '../public/workbench-annotated-browser.mjs';
 
 const Document = entity('FoldDoc', {
   project: ref('Project'), owner: ref('User'),

@@ -9,7 +9,8 @@ import workbench, {
 } from '../build/index.mjs';
 import { executeDDL, executeFrameworkDDL, registerAnnotatedTextStructuralExtension } from '../build/internal.mjs';
 import { defineSqliteSchema } from '../build/sqlite-schema.mjs';
-import { createAnnotatedTextHttpSession, createLiveDeliveryHttpSession } from '../public/workbench-client.mjs';
+import { createLiveDeliveryHttpSession } from '../public/workbench-client.mjs';
+import { createAnnotatedTextHttpSession } from '../public/workbench-annotated-browser.mjs';
 
 const user = { type: 'user', id: 'u1', attributes: {} };
 registerAnnotatedTextContract('httpDeliveryMeasurement', Object.freeze({ kind: 'measurement' }));

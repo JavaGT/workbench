@@ -1,7 +1,7 @@
 // Client SDK contract drift guard (issue #293).
 //
 // Two independent checks:
-//   (a) public/workbench-client.mjs runtime exports and client.d.ts declarations
+//   (a) both browser entry points’ runtime exports and client.d.ts declarations
 //       agree in BOTH directions: every runtime export is declared, and every
 //       declared VALUE export (class/function/const — not type-only) exists at
 //       runtime. Type-only declarations (interface/type) are allowed to have no
@@ -20,7 +20,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 
-import * as client from '../public/workbench-client.mjs';
+import * as core from '../public/workbench-client.mjs';
+import * as annotated from '../public/workbench-annotated-browser.mjs';
 import {
   decideReplay as browserDecideReplay,
   normalizeSeqSpan as browserNormalizeSeqSpan,
@@ -28,6 +29,7 @@ import {
 import { decideReplay, normalizeSeqSpan } from '../build/replay-decision.mjs';
 import { findImportSpecifiers } from '../scripts/check-dep-graph.mjs';
 
+const client = { ...core, ...annotated };
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dtsPath = join(root, 'client.d.ts');
 

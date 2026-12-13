@@ -1,107 +1,65 @@
 // workbench-client-live-sync.mjs — browser SDK slice. The public surface is re-exported by
 // ./workbench-client.mjs; this module is loaded by the browser over HTTP.
 import { ClientClosedError, normalizeSubscribeArgs, subscribeEnvelope } from './workbench-client-core.mjs';
-import { createActor, createMachine } from './workbench-client-vendor-xstate.mjs';
+// Deterministic lifecycle reducer for the live socket. It replaces the
+// bundled state machine this module used to load: same states, same events,
+// same generation and reconnect guards, no vendor runtime. An event a
+// state does not handle leaves the snapshot untouched.
+const LIVE_STATES_BEFORE_CLOSE = ['idle', 'connecting', 'online', 'backoff'];
 
-const liveSyncLifecycleMachine = createMachine({
-  id: 'liveSyncLifecycle',
-  initial: 'idle',
-  context: {
-    generation: 0,
-    reconnectAttempt: 0,
-  },
-  states: {
-    idle: {
-      on: {
-        CONNECT: ({ context }) => ({
-          target: 'connecting',
-          context: { ...context, generation: context.generation + 1 },
-        }),
-        SCHEDULE_RECONNECT: ({ context }) => ({
-          context: { ...context, reconnectAttempt: context.reconnectAttempt + 1 },
-        }),
-        CLEAR_RECONNECT: ({ context }) => ({
-          context: { ...context, reconnectAttempt: 0 },
-        }),
-        BEGIN_CLOSE: ({ context }) => ({
-          target: 'closing',
-          context: { ...context, generation: context.generation + 1, reconnectAttempt: 0 },
-        }),
-      },
+function reduceLiveSyncLifecycle(snapshot, event) {
+  if (!event || typeof event.type !== 'string') return snapshot;
+  const { value, context } = snapshot;
+  const generationMatches = event.generation === context.generation;
+  switch (event.type) {
+    case 'CONNECT':
+      return value === 'idle' || value === 'backoff'
+        ? { value: 'connecting', context: { ...context, generation: context.generation + 1 } }
+        : snapshot;
+    case 'OPENED':
+      return value === 'connecting' && generationMatches
+        ? { value: 'online', context: { ...context, reconnectAttempt: 0 } }
+        : snapshot;
+    case 'CONNECT_FAILED':
+      return value === 'connecting' && generationMatches
+        ? { value: 'idle', context }
+        : snapshot;
+    case 'SOCKET_RETIRED':
+      return (value === 'connecting' || value === 'online') && generationMatches
+        ? { value: 'backoff', context: { ...context, generation: context.generation + 1 } }
+        : snapshot;
+    case 'SCHEDULE_RECONNECT':
+      return value === 'idle' || value === 'backoff'
+        ? { value, context: { ...context, reconnectAttempt: context.reconnectAttempt + 1 } }
+        : snapshot;
+    case 'CLEAR_RECONNECT':
+      return value === 'closed'
+        ? snapshot
+        : { value, context: { ...context, reconnectAttempt: 0 } };
+    case 'BEGIN_CLOSE':
+      return LIVE_STATES_BEFORE_CLOSE.includes(value)
+        ? { value: 'closing', context: { generation: context.generation + 1, reconnectAttempt: 0 } }
+        : snapshot;
+    case 'FINISH_CLOSE':
+      return value === 'closing' ? { value: 'closed', context } : snapshot;
+    default:
+      return snapshot;
+  }
+}
+
+// Minimal holder for the current snapshot. It keeps the send/getSnapshot/
+// stop shape the retired actor exposed, so callers do not change.
+function createLiveSyncLifecycle() {
+  let snapshot = { value: 'idle', context: { generation: 0, reconnectAttempt: 0 } };
+  let stopped = false;
+  return {
+    getSnapshot: () => snapshot,
+    send: (event) => {
+      if (!stopped) snapshot = reduceLiveSyncLifecycle(snapshot, event);
     },
-    connecting: {
-      on: {
-        OPENED: ({ context, event }) => (
-          event.generation === context.generation
-            ? { target: 'online', context: { ...context, reconnectAttempt: 0 } }
-            : undefined
-        ),
-        CONNECT_FAILED: ({ context, event }) => (
-          event.generation === context.generation
-            ? { target: 'idle' }
-            : undefined
-        ),
-        SOCKET_RETIRED: ({ context, event }) => (
-          event.generation === context.generation
-            ? { target: 'backoff', context: { ...context, generation: context.generation + 1 } }
-            : undefined
-        ),
-        CLEAR_RECONNECT: ({ context }) => ({
-          context: { ...context, reconnectAttempt: 0 },
-        }),
-        BEGIN_CLOSE: ({ context }) => ({
-          target: 'closing',
-          context: { ...context, generation: context.generation + 1, reconnectAttempt: 0 },
-        }),
-      },
-    },
-    online: {
-      on: {
-        SOCKET_RETIRED: ({ context, event }) => (
-          event.generation === context.generation
-            ? { target: 'backoff', context: { ...context, generation: context.generation + 1 } }
-            : undefined
-        ),
-        CLEAR_RECONNECT: ({ context }) => ({
-          context: { ...context, reconnectAttempt: 0 },
-        }),
-        BEGIN_CLOSE: ({ context }) => ({
-          target: 'closing',
-          context: { ...context, generation: context.generation + 1, reconnectAttempt: 0 },
-        }),
-      },
-    },
-    backoff: {
-      on: {
-        CONNECT: ({ context }) => ({
-          target: 'connecting',
-          context: { ...context, generation: context.generation + 1 },
-        }),
-        SCHEDULE_RECONNECT: ({ context }) => ({
-          context: { ...context, reconnectAttempt: context.reconnectAttempt + 1 },
-        }),
-        CLEAR_RECONNECT: ({ context }) => ({
-          context: { ...context, reconnectAttempt: 0 },
-        }),
-        BEGIN_CLOSE: ({ context }) => ({
-          target: 'closing',
-          context: { ...context, generation: context.generation + 1, reconnectAttempt: 0 },
-        }),
-      },
-    },
-    closing: {
-      on: {
-        CLEAR_RECONNECT: ({ context }) => ({
-          context: { ...context, reconnectAttempt: 0 },
-        }),
-        FINISH_CLOSE: () => ({
-          target: 'closed',
-        }),
-      },
-    },
-    closed: {},
-  },
-});
+    stop: () => { stopped = true; },
+  };
+}
 
 // Scope-handle grammar predicate (src/scope-handle.ts): the entity/id
 // subscribe form is valid only with a non-empty entity containing no
@@ -141,7 +99,7 @@ export class LiveSyncSession {constructor(baseUrl, options = {}) {
     this._pendingUnsubs = new Map();
 
     this._socket = null;
-    this._lifecycle = createActor(liveSyncLifecycleMachine).start();
+    this._lifecycle = createLiveSyncLifecycle();
     this._connecting = null;
     this._reconnectTimer = null;
     this._maxBackoff = options.maxBackoff ?? 5000;

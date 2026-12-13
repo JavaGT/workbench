@@ -23,7 +23,7 @@ import {
   restoreTextFamily, textOperationForOffsetEdit,
 } from '../public/workbench-annotated-text-continuous.mjs';
 import { resolveRangeOffsets } from '../public/workbench-annotated-text-snapshot.mjs';
-import { bindAnnotatedTextEditor, createAnnotatedTextHttpSession, materializeAnnotatedTextSnapshot } from '../public/workbench-client.mjs';
+import { bindAnnotatedTextEditor, createAnnotatedTextHttpSession, materializeAnnotatedTextSnapshot } from '../public/workbench-annotated-browser.mjs';
 import { text as textField } from '../build/field.mjs';
 import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 

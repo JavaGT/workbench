@@ -2,7 +2,8 @@ import type { QueryFamilyRequest as ClientQueryFamilyRequest, QueryPage as Clien
 import workbench, {
   action, event, entity, text, date, ref, number, projected, computed, ephemeral, inherit, log, state,
   schedule, tick,
-  admin, authorizedRows, principal, read, write, grant, membership, parseCookies, SESSION_COOKIE,
+  admin, authorizedRows, principal, read, write, subscribe, grant, deny, membership, parseCookies, SESSION_COOKIE,
+  scope, anyOf, owner, everyone, never,
   apiKeyPrincipalOf, createInvitationApi as createRootInvitationApi, emailSeam,
   FAILURE_CATEGORIES, failure, failureOutcome, isWorkbenchFailure, sanitizeUnexpectedFailure,
   createAuditor, createDenialAuditor, isOpaqueId, sanitizeOpaqueId, noopAuditSink,
@@ -414,6 +415,99 @@ const Project = entity('Project', {
   grant: grant(read, write),
   routes: (routes) => routes.resource(),
 });
+// Strict owner grant: sync scope predicate over { is, fields }, async .can over { is, entity },
+// a field .can body, and a zero-arg grant thunk (row-grant calls it with no context).
+const StrictOwnerDoc = entity('StrictOwnerDoc', {
+  title: text().can(async ({ is }) => (await is.owner()) ? grant(read, write) : deny('not the owner')),
+  status: text(),
+  owner: ref('User', { role: 'owner' }),
+  grant: () => [
+    scope(({ is, fields }) => anyOf(fields.status.is('open'), is.owner()))
+      .can(async ({ is, entity }) => (await is.owner())
+        ? grant(read, write, subscribe)
+        : entity.status === 'open' ? grant(read) : deny('not the owner')),
+  ],
+});
+void [StrictOwnerDoc];
+// @ts-expect-error scope predicates are synchronous (compiled to SQL, never awaited)
+const asyncScopePredicate = scope(async ({ is }) => is.owner());
+// @ts-expect-error a .can body must return a grant()/deny() decision, not a boolean
+const booleanCanBody = scope(({ is }) => is.owner()).can(async () => true);
+// @ts-expect-error the entity grant thunk is called with no context — do not invent one
+const contextualGrantThunk = entity('ContextualGrantThunk', { grant: ({ is }) => [scope(({ is }) => is.owner())] });
+void [asyncScopePredicate, booleanCanBody, contextualGrantThunk];
+// Documented owner forms (docs/functionality.md §2/§3, docs/quickstart.md): the
+// owner() field, a sync .can, the bare owner.only thunk, owner.only() clauses,
+// and an async block .can that awaits is.owner() before granting.
+const DocumentedOwnerNote = entity('DocumentedOwnerNote', {
+  title: text(),
+  owner: owner(),
+  grant: () => [
+    scope(({ is }) => is.owner()).can(() => grant(read, write, subscribe)),
+  ],
+});
+const QuickstartOwnerNote = entity('QuickstartOwnerNote', {
+  title: text(),
+  owner: owner(),
+  grant: owner.only,
+});
+const AsyncOwnerNote = entity('AsyncOwnerNote', {
+  title: text(),
+  owner: owner(),
+  grant: owner.only(),
+});
+const BlockAsyncOwnerNote = entity('BlockAsyncOwnerNote', {
+  title: text(),
+  owner: owner(),
+  grant: () => [
+    scope(({ is }) => is.owner()).can(async ({ is }) => {
+      if (await is.owner()) return grant(read, write, subscribe, admin);
+      return deny('not authorized');
+    }),
+  ],
+});
+// Scope-only grant (no .can body) and the everyone()/never() extremes; scope
+// nodes compose with .and()/.not() (scope-sql makeNode).
+const ScopeOnlyNote = entity('ScopeOnlyNote', {
+  title: text(),
+  owner: owner(),
+  grant: () => [scope(({ is, fields }) => is.owner().and(fields.title.is('pinned')).not())],
+});
+const EveryoneNote = entity('EveryoneNote', { title: text(), grant: () => [scope(() => everyone()).can(() => grant(read))] });
+const NeverNote = entity('NeverNote', { title: text(), grant: () => [scope(() => never()).can(() => deny('closed'))] });
+// Field .can receives the row grant's decision as `defaults` (row-grant
+// fieldCapabilities) and may only narrow it.
+const FieldDefaultsNote = entity('FieldDefaultsNote', {
+  owner: owner(),
+  secret: text().can(async ({ is }, defaults) => {
+    if (!defaults?.granted) return deny('row grant denied');
+    return (await is.owner()) ? grant(read) : deny('not the owner');
+  }),
+  grant: owner.only,
+});
+// inherit().where().can() refinement: child scope predicate AND child capability
+// body intersected with the parent decision (passed as `defaults`).
+const refinedInheritance = inherit(Project, { via: 'projectId' })
+  .where(({ fields }) => fields.name.is('Research'))
+  .can(async ({ is }, defaults) => defaults?.granted && (await is.owner()) ? grant(read, write) : deny('narrowed'));
+const RefinedChild = entity('RefinedChild', { name: text(), owner: owner(), projectId: ref(Project), grant: refinedInheritance });
+// @ts-expect-error a .can body must await each check: an unawaited is.*() is a Promise<boolean>, not a decision
+const unawaitedCanBody = scope(({ is }) => is.owner()).can(async ({ is }) => is.owner());
+// @ts-expect-error a field .can body must return a grant()/deny() decision, not a boolean
+const booleanFieldCanBody = text().can(() => true);
+// @ts-expect-error a field .can body must await each check before deciding
+const unawaitedFieldCanBody = text().can(async ({ is }) => is.owner());
+// @ts-expect-error an inherit .can refinement must return a grant()/deny() decision, not a boolean
+const booleanInheritCanBody = inherit(Project, { via: 'projectId' }).can(async () => true);
+// @ts-expect-error capabilities are token handles, never magic strings
+const stringCapabilityGrant = grant('read');
+// @ts-expect-error a deny reason is a string or null, never a number
+const numericDenyReason = deny(42);
+// @ts-expect-error a scope predicate returns a compilable node, not a boolean
+const booleanScopePredicate = scope(({ is }) => true);
+// @ts-expect-error constant predicates have no composition methods
+everyone().not();
+void [DocumentedOwnerNote, QuickstartOwnerNote, AsyncOwnerNote, BlockAsyncOwnerNote, ScopeOnlyNote, EveryoneNote, NeverNote, FieldDefaultsNote, refinedInheritance, RefinedChild, unawaitedCanBody, booleanFieldCanBody, unawaitedFieldCanBody, booleanInheritCanBody, stringCapabilityGrant, numericDenyReason, booleanScopePredicate];
 entity('ProjectIndex', {
   name: text(),
   ownerId: ref('User'),

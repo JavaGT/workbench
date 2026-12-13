@@ -13,7 +13,7 @@ import {
 import {
   materializeAnnotatedTextSnapshot, projectPendingAnnotatedTextDocument, resolveRangeOffsets,
 } from '../public/workbench-annotated-text-snapshot.mjs';
-import { createAnnotatedTextHttpSession } from '../public/workbench-client.mjs';
+import { createAnnotatedTextHttpSession } from '../public/workbench-annotated-browser.mjs';
 import { bindAnnotatedTextEditor } from '../public/workbench-annotated-text-editor.mjs';
 import { JSDOM } from 'jsdom';
 

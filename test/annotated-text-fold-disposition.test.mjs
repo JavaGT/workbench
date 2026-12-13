@@ -11,7 +11,7 @@ import { tryBuildAnnotatedTextFoldEnvelopes } from '../build/annotated-text-fold
 import { createOwnedLiveDelivery } from '../build/live-delivery-public.mjs';
 import { projectAnnotatedTextSnapshot } from '../build/annotated-text-snapshot.mjs';
 import { ensureStream, ensureLease, hashClientNonce } from '../build/annotated-text-authoring-stream.mjs';
-import { createAnnotatedTextHttpSession, materializeAnnotatedTextSnapshot } from '../public/workbench-client.mjs';
+import { createAnnotatedTextHttpSession, materializeAnnotatedTextSnapshot } from '../public/workbench-annotated-browser.mjs';
 import { projectEndpointToOffset, restoreTextFamily } from '../public/workbench-annotated-text-continuous.mjs';
 import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 

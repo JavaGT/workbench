@@ -239,10 +239,6 @@ const browserVendorTargets = [
     target: 'workbench-client-vendor-msgpackr.mjs',
     entrySource: "export { Unpackr } from 'msgpackr/unpack';\n",
   },
-  {
-    target: 'workbench-client-vendor-xstate.mjs',
-    entrySource: "export { createActor, createMachine } from 'xstate';\n",
-  },
 ];
 
 function bundleBrowserVendor(entrySource) {

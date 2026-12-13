@@ -69,14 +69,10 @@ const recipientRetry = deepFreeze({ kind: 'retry' });
 //   - SQLite PRAGMA data_version (cross-connection invalidation)
 //   - descriptor object identity
 //
-// When 13+ recipients read the same document revision, they share ONE SQLite
-// read + endpoint projection pass and (when all active protectors allow) ONE
-// frozen v3 interned wire payload per capabilityHints signature, while each
-// recipient still runs its own protector/write authorization and mints its own
-// authoring envelope.
-// ---------------------------------------------------------------------------
-
+// Each document revision owns a bounded set of frozen recipient views.
+// Permissions and authoring envelopes are computed separately for each request.
 const SHARED_SNAPSHOT_CACHE_LIMIT = 32;
+const RECIPIENT_TRANSFORM_CACHE_LIMIT = 4;
 
 interface CachedDocumentSnapshot {
   readonly structureVersion: number;
@@ -87,7 +83,7 @@ interface CachedDocumentSnapshot {
   readonly text: string;
   readonly sourceFor: (anchored: boolean) => AnnotatedTextRecipientSource;
   readonly activeProtectors: AnnotatedTextRecipientAnnotation[];
-  readonly fullyVisibleRecipients: Map<string, any>;
+  readonly recipientTransforms: LRUCache<string, any>;
 }
 
 interface DbSnapshotCacheState {
@@ -826,7 +822,7 @@ async function projectAnnotatedText({ db, entity, row, principal, fieldName, des
       text,
       sourceFor,
       activeProtectors,
-      fullyVisibleRecipients: new Map(),
+      recipientTransforms: new LRUCache<string, any>({ max: RECIPIENT_TRANSFORM_CACHE_LIMIT }),
     };
     putCachedSnapshot(db, prefix, row.id, cached, epochBefore);
   } else {
@@ -860,10 +856,10 @@ async function projectAnnotatedText({ db, entity, row, principal, fieldName, des
     capabilityHints,
   };
 
-  const hintsKey = canWrite ? 'w' : 'r';
-  let recipient = caret === null && allProtectorsAllowed
-    ? cached.fullyVisibleRecipients.get(hintsKey)
-    : undefined;
+  // Include all freshly evaluated protector decisions and hints. Carets
+  // also depend on presence and position, so they bypass reuse entirely.
+  const transformKey = caret === null ? JSON.stringify(decisions) : null;
+  let recipient = transformKey === null ? undefined : cached.recipientTransforms.get(transformKey);
   if (recipient) {
     profile?.('recipient transform cache hit', 0);
   } else {
@@ -881,9 +877,7 @@ async function projectAnnotatedText({ db, entity, row, principal, fieldName, des
         capabilityHints: [],
       }, descriptor, decisions, caret, presence);
     profile?.('recipient transform and freezing', performance.now() - started);
-    if (caret === null && allProtectorsAllowed) {
-      cached.fullyVisibleRecipients.set(hintsKey, recipient);
-    }
+    if (transformKey !== null) cached.recipientTransforms.set(transformKey, recipient);
   }
   if (caret !== null || !mintBasis) return recipient;
 

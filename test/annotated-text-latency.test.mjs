@@ -12,7 +12,7 @@ import { durableHistory } from '../build/internal.mjs';
 import { annotatedTextCreateAction } from '../build/annotated-text-action.mjs';
 import { restoreTextFamily, materializeText } from '../build/annotated-text-continuous.mjs';
 import { tryBuildAnnotatedTextFoldEnvelopes } from '../build/annotated-text-fold-envelope.mjs';
-import { createAnnotatedTextHttpSession } from '../public/workbench-client.mjs';
+import { createAnnotatedTextHttpSession } from '../public/workbench-annotated-browser.mjs';
 import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 
 registerAnnotatedTextContract('httpDeliveryMeasurement', Object.freeze({ kind: 'measurement' }));

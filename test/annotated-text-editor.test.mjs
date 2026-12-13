@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
-import { bindAnnotatedTextEditor } from '../public/workbench-client.mjs';
+import { bindAnnotatedTextEditor } from '../public/workbench-annotated-browser.mjs';
 
 function visible(text) {
   return { version: 1, text, ranges: [], annotations: [] };

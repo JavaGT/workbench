@@ -14,11 +14,23 @@ Package entrypoints (`package.json` `exports`):
 | Entrypoint | Runtime file |
 | --- | --- |
 | `.` (`workbench`) | `build/index.mjs` |
-| `@workbench/client` | `workbench-client.mjs` (staged from `public/`) |
+| `@workbench/client` | `workbench-client.mjs` (staged from `public/`) — lean, see below |
 | `./server` (`workbench/server`) | `build/server.mjs` |
 | `@workbench/annotated-text` | `build/annotated-text-public.mjs` |
 | `@workbench/annotated-text/annotated-text-coords` | `public/workbench-annotated-text-coords.mjs` |
 | `@workbench/annotated-text/annotated-text-authoring` | `build/annotated-text-authoring-public.mjs` |
+
+### Installing the packages
+
+Run `bun scripts/pack-packages.mjs` in the Workbench checkout. Copy the
+core and client archives from `dist-packages/` into your app's `vendor/`
+directory. From the app directory, install the matching versions together.
+
+```sh
+bun add ./vendor/workbench-0.1.3.tgz ./vendor/workbench-client-0.1.3.tgz
+```
+
+For annotated documents, follow the [three-package install](package-split.md#consumer-install-tarball-pins).
 
 Status: **implemented** (green `bun test` suite). Prefer this guide and running
 samples over historical roadmap wording in older SPEC sections.
@@ -244,6 +256,12 @@ entrypoint table at the top):
 Author edits through the `annotatedText*Action` builders; they return the same
 declared-action shape (`{ type, payload }`) as registered actions in §1, so
 authorization, sequencing, and delivery follow the one Commit loop.
+
+The four browser-side annotated bindings — `createAnnotatedTextHttpSession`,
+`bindAnnotatedTextEditor`, `materializeAnnotatedTextSnapshot`, and
+`projectEndpointToOffset` — are part of this family, not of the lean client.
+Import them from `@workbench/annotated-text`, or (in a browser served by a
+listening app) from `/workbench-annotated.mjs`. See §7.
 
 ### Side-table mutation
 
@@ -590,7 +608,8 @@ When you `listen`, the framework serves (among other things):
 | `POST /blobs` | Blob upload (if blobs engaged) |
 | Job worker routes | If jobs engaged |
 | `/auth/*` | If `.auth()` |
-| `/workbench.mjs` | Browser client SDK |
+| `/workbench.mjs` | Browser client SDK (lean surface only, §7) |
+| `/workbench-annotated.mjs` | The four annotated browser bindings only (§7); its leaf routes resolve only when the server app has `@workbench/annotated-text` installed |
 
 CSRF: foreign Origin/Referer rejected on mutations; same-origin / non-browser
 (no Origin) allowed.
@@ -598,6 +617,9 @@ CSRF: foreign Origin/Referer rejected on mutations; same-origin / non-browser
 ---
 
 ## 7. Browser client — `@workbench/client`
+
+The client package is **lean**: it carries no annotated-text bindings, so a
+core+client install works (types and runtime) with no annotated package.
 
 ```js
 import {
@@ -608,8 +630,39 @@ import {
   createAuthClient,
   decodeResult,
 } from '@workbench/client';
-// or script src="/workbench.mjs" from a listening server
 ```
+
+A listening app serves the same lean surface at `/workbench.mjs`:
+
+```js
+import { LiveChannel, createLiveStore } from '/workbench.mjs';
+```
+
+### The annotated browser entry: `/workbench-annotated.mjs`
+
+Exactly four bindings live outside the lean client:
+
+| Binding | Purpose |
+| --- | --- |
+| `createAnnotatedTextHttpSession` | Document-bound typed authoring session |
+| `bindAnnotatedTextEditor` | Bind a document session to a DOM editor element |
+| `materializeAnnotatedTextSnapshot` | Materialize a recipient snapshot into a document |
+| `projectEndpointToOffset` | Project a historical-basis endpoint to an offset |
+
+Import them from `/workbench-annotated.mjs` when a listening app serves
+them:
+
+```js
+import { createAnnotatedTextHttpSession } from '/workbench-annotated.mjs';
+```
+
+or from the annotated package root in a bundled or Bun app:
+
+```js
+import { createAnnotatedTextHttpSession } from '@workbench/annotated-text';
+```
+
+### Core client exports
 
 | Export | Purpose |
 | --- | --- |

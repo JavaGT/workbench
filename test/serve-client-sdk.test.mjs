@@ -71,42 +71,36 @@ test('db-backed app serves the annotated-text snapshot module', async (t) => {
   assert.match(await res.text(), /materializeAnnotatedTextSnapshot/);
 });
 
-test('db-backed app serves every relative module imported by the browser SDK', async (t) => {
-  const origin = await bootDb(t);
-  const body = await (await fetch(`${origin}/workbench.mjs`)).text();
-  for (const dependency of body.matchAll(/from '([^']+)'/g)) {
-    assert.equal((await fetch(new URL(dependency[1], `${origin}/workbench.mjs`))).status, 200, dependency[1]);
-  }
-});
-
-test('db-backed app serves /workbench.mjs and every transitive ./workbench-*.mjs import as JS', async (t) => {
-  const origin = await bootDb(t);
-  const entry = `${origin}/workbench.mjs`;
-  const entryRes = await fetch(entry);
-  assert.equal(entryRes.status, 200);
-  assert.equal(entryRes.headers.get('content-type'), 'text/javascript; charset=utf-8');
-
-  // Walk the relative-import graph from the barrel. Side-effect imports
-  // (`import './x.mjs'`) and re-exports (`export … from './x.mjs'`) both count.
-  const seen = new Set();
-  const queue = [entry];
-  while (queue.length > 0) {
-    const url = queue.shift();
-    if (seen.has(url)) continue;
-    seen.add(url);
+async function servedModules(origin, path) {
+  const modules = new Map();
+  const queue = [origin + path];
+  for (const url of queue) {
+    if (modules.has(url)) continue;
     const res = await fetch(url);
     assert.equal(res.status, 200, url);
     assert.equal(res.headers.get('content-type'), 'text/javascript; charset=utf-8', url);
     const body = await res.text();
-    for (const match of body.matchAll(/['"](\.\/workbench-[A-Za-z0-9-]+\.mjs)['"]/g)) {
+    modules.set(url, body);
+    for (const match of body.matchAll(/(?:from|import)\s*['"]((?:\.\/|\/)workbench-[\w-]+\.mjs)['"]/g)) {
       queue.push(new URL(match[1], url).href);
     }
   }
-  // The barrel plus at least one real split module must have been exercised.
-  assert.ok(seen.size > 1, 'expected split modules to be referenced by /workbench.mjs');
-  // Pin the leaf whose absence broke every real-browser editor boot: the
-  // editor imports it, so the walk must reach it and the SDK route must serve it.
-  assert.ok([...seen].some((url) => url.endsWith('/workbench-annotated-text-editor-dom.mjs')), 'expected the editor-dom leaf to be in the served import graph');
+  return modules;
+}
+
+test('the browser loads editor and annotation modules only from the annotated entry', async (t) => {
+  const origin = await bootDb(t);
+  const core = await servedModules(origin, '/workbench.mjs');
+  const annotated = await servedModules(origin, '/workbench-annotated.mjs');
+  assert.ok(core.has(origin + '/workbench-client-live-sync.mjs'));
+  assert.ok(annotated.has(origin + '/workbench-annotated-text-editor-dom.mjs'));
+  for (const name of ['bindAnnotatedTextEditor', 'createAnnotatedTextHttpSession', 'materializeAnnotatedTextSnapshot', 'projectEndpointToOffset']) {
+    assert.ok(annotated.get(origin + '/workbench-annotated.mjs').includes(name), name);
+    assert.ok(!core.get(origin + '/workbench.mjs').includes(name), name);
+  }
+  for (const url of core.keys()) {
+    assert.doesNotMatch(url, /workbench-(?:client-annotated-|annotated-text-|client-vendor-xstate)/);
+  }
 });
 
 test('the split SDK route never serves an unlisted or traversal path', async (t) => {
@@ -135,6 +129,7 @@ test('db-less app: GET /workbench.mjs falls through (no live kernel → not serv
   assert.equal(res.status, 404);
   assert.equal((await fetch(`${origin}/workbench-annotated-text.mjs`)).status, 404);
   assert.equal((await fetch(`${origin}/workbench-annotated-text-snapshot.mjs`)).status, 404);
+  assert.equal((await fetch(`${origin}/workbench-annotated.mjs`)).status, 404);
 });
 
 test('db-backed app serves pre-bundled browser vendor modules with zero bare npm specifiers', async (t) => {
@@ -142,7 +137,6 @@ test('db-backed app serves pre-bundled browser vendor modules with zero bare npm
   for (const name of [
     'workbench-client-vendor-idb.mjs',
     'workbench-client-vendor-msgpackr.mjs',
-    'workbench-client-vendor-xstate.mjs',
   ]) {
     const res = await fetch(`${origin}/${name}`);
     assert.equal(res.status, 200, name);
@@ -151,4 +145,5 @@ test('db-backed app serves pre-bundled browser vendor modules with zero bare npm
     assert.doesNotMatch(body, /\bfrom\s*['"](?:idb|xstate|msgpackr)/, `${name} must not contain bare npm imports`);
     assert.doesNotMatch(body, /['"]node:/, `${name} must not reference Node built-ins`);
   }
+  assert.equal((await fetch(`${origin}/workbench-client-vendor-xstate.mjs`)).status, 404);
 });

@@ -1,15 +1,16 @@
 // Type definitions for workbench-client — the browser-side live sync SDK.
 //
-// Source of truth: public/workbench-client.mjs
+// Source of truth: public/workbench-client.mjs (lean browser SDK) plus
+// public/workbench-annotated-browser.mjs (the annotated section below).
 // Projection for TypeScript app authors. JS users see no change.
+//
+// Packaging split: scripts/pack-packages.mjs truncates this file at the
+// materializeAnnotatedTextSnapshot section for the lean @workbench/client
+// tarball, so every import used only by that section — including the
+// annotated-text-coords types — lives down there, not at the top. The
+// lean staged declarations must resolve with only `workbench` installed.
 
 import type {
-  AnnotatedTextAnnotationActionValues,
-  AnnotatedTextAnnotationEntityActionHandle,
-  AnnotatedTextAnnotationEntityRemoveActionHandle,
-  AnnotatedTextFieldHandle,
-  AnyWorkbenchEntity,
-  WorkbenchEntity,
   QueryContract,
   QueryCursor,
   QueryFamilyRequest,
@@ -17,7 +18,6 @@ import type {
   QueryPageDecision,
   QueryInvalidationSignal,
 } from './index.js';
-import type { AnnotatedTextRange, AnnotatedTextRedactionMarker } from './annotated-text-coords.js';
 
 // Browser query consumers share the server's query grammar and result types.
 export type {
@@ -1216,6 +1216,20 @@ export function createQueryClient(options?: QueryClientOptions): QueryClient;
 // ---------------------------------------------------------------------------
 // materializeAnnotatedTextSnapshot — browser snapshot materialization
 // ---------------------------------------------------------------------------
+
+// Annotated-only imports live here (below the lean truncation point in
+// scripts/pack-packages.mjs) so the packaged lean client never resolves
+// the annotated-text package. In-repo these resolve to the core index and
+// the coords grammar; annotated package users get the same declarations
+// from @workbench/annotated-text (annotated-text.d.ts).
+import type {
+  AnnotatedTextAnnotationActionValues,
+  AnnotatedTextAnnotationEntityActionHandle,
+  AnnotatedTextAnnotationEntityRemoveActionHandle,
+  AnnotatedTextFieldHandle,
+  AnyWorkbenchEntity,
+} from './index.js';
+import type { AnnotatedTextRange, AnnotatedTextRedactionMarker } from './annotated-text-coords.js';
 
 /** An annotation on the continuous document (issue #33). Its character extent
  * lives in `AnnotatedTextDocument.ranges`; `owner` is disclosed only to the

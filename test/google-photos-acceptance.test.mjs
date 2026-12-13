@@ -406,3 +406,61 @@ test('HTTP read returns 404 for orphan photo not owned by the principal', async 
   const res = await fetch(`${origin}/photos/p3`);
   assert.equal(res.status, 404);
 });
+
+// ---- ACCEPTANCE: project /timeline route is principal-scoped ----
+// Regression: projects/google-photos/photo.mjs served /timeline via the
+// unscoped Photo.findAll (trusted internal primitive, null principal),
+// returning every user's photos in range — GPS EXIF included — to any
+// authenticated caller, bypassing Photo's owner/albumMember/linkHolder
+// grant. The route now reads through findAllFor(req.principal, ...).
+
+test('project Photo /timeline returns only the caller-visible photos (no cross-owner GPS leak)', async (t) => {
+  const { Album } = await import('../projects/google-photos/album.mjs');
+  const { Photo } = await import('../projects/google-photos/photo.mjs');
+  const db = new DatabaseSync(':memory:');
+  let who = alice;
+  const app = workbench({ db, entities: [Album, Photo] });
+  app.mount('/albums', Album);
+  app.mount('/photos', Photo);
+  app.listen(0, { principalOf: () => who });
+  await app.ready;
+  t.after(() => {
+    app.httpServer.close();
+    db.close();
+  });
+  const origin = `http://127.0.0.1:${app.httpServer.address().port}`;
+  const create = (caption, gpsLatitude) => fetch(`${origin}/photos`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      caption,
+      description: 'test photo',
+      capturedAt: '2026-01-15T00:00:00.000Z',
+      gpsLatitude,
+    }),
+  });
+  assert.equal((await create('alice sunset', 51.5)).status, 201);
+  who = bob;
+  assert.equal((await create('bob portrait', 40.7)).status, 201);
+
+  const timeline = async () => {
+    const res = await fetch(`${origin}/photos/timeline?from=2026-01-01T00:00:00.000Z&to=2026-02-01T00:00:00.000Z`);
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+
+  who = alice;
+  const alices = await timeline();
+  assert.deepEqual(alices.map((p) => p.caption), ['alice sunset'], 'owner sees her own photo in range');
+  assert.equal(alices[0].gpsLatitude, 51.5, 'owner sees her own GPS');
+
+  who = bob;
+  const bobs = await timeline();
+  assert.deepEqual(bobs.map((p) => p.caption), ['bob portrait'], 'bob sees only his own photo');
+
+  who = stranger;
+  assert.deepEqual(await timeline(), [], 'stranger sees no photos (no cross-owner enumeration)');
+
+  const bad = await fetch(`${origin}/photos/timeline`);
+  assert.equal(bad.status, 400, 'from/to are required');
+});

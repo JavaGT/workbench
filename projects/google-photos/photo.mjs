@@ -286,12 +286,24 @@ export const Photo = entity('Photo', {
     // ===================================================================
 
     // Date-range query — range predicates shipped (Scope-support Slice 4).
+    // Principal-scoped: findAllFor is the app-handler read surface — it runs
+    // the compiled grant scope AND the runtime .can per row, where the
+    // unscoped findAll (trusted internal primitive) would return every
+    // user's photos in range, GPS EXIF included. Dates persist as ISO
+    // text here, so the range predicates bind ISO strings (a Date object
+    // binds as epoch ms and never matches text storage).
     r.get('/timeline', async (req, res) => {
       const { from, to } = req.query;
-      const photos = await Photo.findAll(
-        Photo.capturedAt.gte(new Date(from)).and(
-        Photo.capturedAt.lte(new Date(to))),
-      ).sort(Photo.capturedAt, 'desc');
+      if (!from || !to) {
+        res.status(400).json({ error: 'from and to query params are required' });
+        return;
+      }
+      const photos = await Photo.findAllFor(
+        req.principal,
+        Photo.capturedAt.gte(new Date(from).toISOString()).and(
+        Photo.capturedAt.lte(new Date(to).toISOString())),
+      );
+      photos.sort((a, b) => String(b.capturedAt).localeCompare(String(a.capturedAt)));
       res.json(photos);
     });
 

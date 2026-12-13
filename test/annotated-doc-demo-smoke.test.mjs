@@ -499,6 +499,45 @@ test('annotated-doc demo deletes a document via DELETE /docs/:id', async (t) => 
   assert.equal(again.status, 400);
 });
 
+test('annotated-doc demo: reader cannot create documents (POST /docs is owner-only)', async (t) => {
+  const { app, principalOf } = createAnnotatedDocApp({ db: ':memory:' });
+  app.listen(0, { principalOf });
+  await app.ready;
+  t.after(async () => {
+    app.httpServer.closeAllConnections?.();
+    await app.shutdown();
+  });
+  const origin = `http://127.0.0.1:${app.httpServer.address().port}`;
+
+  app.db.prepare(`INSERT OR IGNORE INTO User (id, username) VALUES ('demo', 'demo')`).run();
+  app.db.prepare(`INSERT OR IGNORE INTO User (id, username) VALUES ('reader', 'reader')`).run();
+  app.db.prepare(`INSERT OR IGNORE INTO Project (id, owner) VALUES ('p1', 'demo')`).run();
+
+  // Regression: POST dispatched as the hardcoded demoPrincipal, so the
+  // reader view could create owner-owned documents while DELETE/codebook
+  // mutations correctly checked the caller.
+  const readerCreate = await fetch(`${origin}/docs?viewAs=reader`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clientId: 'reader-smoke' }),
+  });
+  assert.equal(readerCreate.status, 403);
+
+  const ownerCreate = await fetch(`${origin}/docs`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clientId: 'owner-smoke' }),
+  });
+  assert.equal(ownerCreate.status, 201);
+  const { id } = await ownerCreate.json();
+
+  // The reader may list/open the (everyone-readable) demo documents — the
+  // list goes through the recipient-authorized read, so it shows exactly
+  // what the reader can open, no more.
+  const readerList = await (await fetch(`${origin}/docs?viewAs=reader`)).json();
+  assert.deepEqual(readerList.docs.map((doc) => doc.id), [id]);
+});
+
 test('annotated-doc demo deletes a document that carries a confidential span', async (t) => {
   const { app, principalOf } = createAnnotatedDocApp({ db: ':memory:' });
   app.listen(0, { principalOf });

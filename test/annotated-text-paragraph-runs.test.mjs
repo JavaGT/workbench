@@ -16,7 +16,7 @@ import {
   planTextOffsetEdit,
   planTextRangeApply,
 } from '../build/annotated-text-plan.mjs';
-import { createAnnotatedTextHttpSession } from '../public/workbench-client.mjs';
+import { createAnnotatedTextHttpSession } from '../public/workbench-annotated-browser.mjs';
 
 const ACTOR = 'a'.repeat(32);
 const EDIT_ACTOR = 'b'.repeat(32);

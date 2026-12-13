@@ -75,10 +75,9 @@ tarball files (Bun shown; pnpm `overrides` equivalent):
 ```
 
 Then `bun add ./vendor/workbench-annotated-text-0.1.3.tgz`.
-The client package declares no dependencies: its barrel omits the
-annotated bindings in the tarball, and the core SDK route appends
-them at serve time when running from installed packages (flat
-served-URL namespace, no bare specifiers reach the browser).
+For apps without annotated text, [install just the core and client](functionality.md#installing-the-packages).
+The server serves the client at `/workbench.mjs`. Move editor, snapshot,
+coordinate and annotated session imports to `/workbench-annotated.mjs`.
 The deep `./build/*.mjs` core export is a deliberate compat
 surface for the annotated package's internal imports; treat it
 as public API.

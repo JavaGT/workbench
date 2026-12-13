@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
-import { createAnnotatedTextHttpSession } from '../public/workbench-client.mjs';
+import { createAnnotatedTextHttpSession } from '../public/workbench-annotated-browser.mjs';
 import { projectEndpointToOffset } from '../public/workbench-annotated-text-continuous.mjs';
 import { createAnnotatedDocApp } from '../projects/annotated-doc/server.mjs';
 

@@ -87,8 +87,8 @@ Map of modules to loops: `docs/architecture-map.md`.
 - `build/` is uncommitted output (gitignored): `package.json` `prepack` and
   `prepare` regenerate it from `src/` when a tarball is packed or the package
   is installed from git, so consumers always ship fresh emissions and reviews
-  never diff generated code. Emit needs devDependencies (`esbuild`, `idb`,
-  `xstate`), so git installs must not omit dev deps; registry tarball installs
+  never diff generated code. Emit needs devDependencies (`esbuild`, `idb`),
+  so git installs must not omit dev deps; registry tarball installs
   never run `prepare`. npm git installs run `prepare` with no config; pnpm git
   installs need an `allowBuilds` entry for workbench or prepare is refused.
   Run `pnpm build` once after a fresh clone before running a single test file

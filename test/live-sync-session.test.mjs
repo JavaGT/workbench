@@ -394,3 +394,135 @@ test('closed lifecycle stays permanently disconnected and ignores stale socket o
   assert.equal(sockets.length, 1);
   assert.deepEqual(statuses, ['connecting', 'disconnected']);
 });
+
+test('lifecycle reducer keeps generation guards, reconnect counts, and compat setters', () => {
+  const { channel } = harness();
+  const send = (event) => channel._lifecycle.send(event);
+
+  assert.equal(channel._state, 'idle');
+  assert.equal(channel._generation, 0);
+  assert.equal(channel._reconnectAttempt, 0);
+  assert.equal(channel._closed, false);
+
+  send({ type: 'CONNECT' });
+  assert.equal(channel._state, 'connecting');
+  assert.equal(channel._generation, 1);
+
+  // Stale-generation socket events never move the current generation.
+  send({ type: 'OPENED', generation: 0 });
+  assert.equal(channel._state, 'connecting');
+  send({ type: 'CONNECT_FAILED', generation: 99 });
+  assert.equal(channel._state, 'connecting');
+
+  channel._reconnectAttempt = 3;
+  assert.equal(channel._reconnectAttempt, 3);
+  send({ type: 'OPENED', generation: 1 });
+  assert.equal(channel._state, 'online');
+  assert.equal(channel._reconnectAttempt, 0);
+
+  send({ type: 'SOCKET_RETIRED', generation: 0 });
+  assert.equal(channel._state, 'online');
+  assert.equal(channel._generation, 1);
+  send({ type: 'SOCKET_RETIRED', generation: 1 });
+  assert.equal(channel._state, 'backoff');
+  assert.equal(channel._generation, 2);
+
+  send({ type: 'SCHEDULE_RECONNECT' });
+  send({ type: 'SCHEDULE_RECONNECT' });
+  assert.equal(channel._reconnectAttempt, 2);
+
+  send({ type: 'CONNECT' });
+  assert.equal(channel._state, 'connecting');
+  assert.equal(channel._generation, 3);
+  send({ type: 'CONNECT_FAILED', generation: 3 });
+  assert.equal(channel._state, 'idle');
+  // A failed connect returns to idle without clearing the attempt count.
+  assert.equal(channel._reconnectAttempt, 2);
+  send({ type: 'SCHEDULE_RECONNECT' });
+  assert.equal(channel._reconnectAttempt, 3);
+
+  // Compat setters still work before close, and forceable states stay limited.
+  channel._state = 'online';
+  assert.equal(channel._state, 'online');
+  channel._state = 'closed';
+  assert.equal(channel._state, 'online');
+  channel._state = 'not-a-state';
+  assert.equal(channel._state, 'online');
+  channel._generation = 7;
+  assert.equal(channel._generation, 7);
+  send({ type: 'CLEAR_RECONNECT' });
+  assert.equal(channel._reconnectAttempt, 0);
+  assert.equal(channel._state, 'online');
+
+  send({ type: 'BEGIN_CLOSE' });
+  assert.equal(channel._state, 'closing');
+  assert.equal(channel._generation, 8);
+  assert.equal(channel._reconnectAttempt, 0);
+  assert.equal(channel._closed, true);
+});
+
+test('lifecycle reducer is deterministic, keeps prior snapshots intact, and close is terminal', () => {
+  const first = harness().channel;
+  const second = harness().channel;
+  const initialSnapshot = first._lifecycle.getSnapshot();
+  const events = [
+    { type: 'CONNECT' },
+    { type: 'OPENED', generation: 1 },
+    { type: 'SOCKET_RETIRED', generation: 1 },
+    { type: 'SCHEDULE_RECONNECT' },
+    { type: 'CONNECT' },
+    { type: 'OPENED', generation: 3 },
+  ];
+  for (const event of events) {
+    first._lifecycle.send(event);
+    second._lifecycle.send(event);
+  }
+  assert.deepEqual(first._lifecycle.getSnapshot(), second._lifecycle.getSnapshot());
+  assert.deepEqual(first._lifecycle.getSnapshot(), {
+    value: 'online',
+    context: { generation: 3, reconnectAttempt: 0 },
+  });
+  // Earlier snapshots are values, not views the reducer mutates in place.
+  assert.deepEqual(initialSnapshot, {
+    value: 'idle',
+    context: { generation: 0, reconnectAttempt: 0 },
+  });
+
+  // Unhandled and unknown events leave the snapshot itself untouched.
+  const onlineSnapshot = first._lifecycle.getSnapshot();
+  first._lifecycle.send({ type: 'OPENED', generation: 3 });
+  first._lifecycle.send({ type: 'NO_SUCH_EVENT' });
+  assert.equal(first._lifecycle.getSnapshot(), onlineSnapshot);
+
+  first._lifecycle.send({ type: 'BEGIN_CLOSE' });
+  assert.equal(first._state, 'closing');
+  assert.equal(first._generation, 4);
+  first._state = 'online';
+  first._generation = 999;
+  first._reconnectAttempt = 5;
+  first._lifecycle.send({ type: 'CONNECT' });
+  first._lifecycle.send({ type: 'SCHEDULE_RECONNECT' });
+  assert.equal(first._state, 'closing');
+  assert.equal(first._generation, 4);
+  assert.equal(first._reconnectAttempt, 0);
+
+  first._lifecycle.send({ type: 'FINISH_CLOSE' });
+  assert.equal(first._state, 'closed');
+  assert.equal(first._closed, true);
+  const closedSnapshot = first._lifecycle.getSnapshot();
+  first._lifecycle.send({ type: 'CONNECT' });
+  first._lifecycle.send({ type: 'CLEAR_RECONNECT' });
+  first._state = 'idle';
+  assert.equal(first._lifecycle.getSnapshot(), closedSnapshot);
+
+  // A stopped lifecycle (the close() path) ignores later sends and setters.
+  const stopped = harness().channel;
+  stopped.close();
+  assert.equal(stopped._state, 'closed');
+  const stoppedSnapshot = stopped._lifecycle.getSnapshot();
+  stopped._lifecycle.send({ type: 'BEGIN_CLOSE' });
+  stopped._state = 'online';
+  stopped._generation = 42;
+  assert.equal(stopped._lifecycle.getSnapshot(), stoppedSnapshot);
+  assert.equal(stopped.status, 'disconnected');
+});

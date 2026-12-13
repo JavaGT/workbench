@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import {
-  annotatedText, annotation, annotationAction, entity, measurement, ref,
-  registerAnnotatedTextContract,
+import workbench, {
+  annotatedText, annotation, annotationAction, entity, everyone, grant, measurement,
+  protectingAnnotation, read, ref, registerAnnotatedTextContract, scope, write,
 } from '../build/index.mjs';
-import { registerAnnotatedTextStructuralExtension } from '../build/internal.mjs';
+import {
+  executeDDL, executeFrameworkDDL, projectAnnotatedTextCaretSnapshot,
+  projectAnnotatedTextSnapshot, registerAnnotatedTextStructuralExtension,
+} from '../build/internal.mjs';
+import {
+  importTextToFamily, resolveOffsetToEndpoint, textFamilyCheckpoint,
+} from '../build/annotated-text-continuous.mjs';
+import { attachAnnotationRange } from '../build/annotated-text-storage.mjs';
 import { materializeAnnotatedTextSnapshot, projectPendingAnnotatedTextDocument } from '../public/workbench-annotated-text-snapshot.mjs';
-import { materializeAnnotatedTextSnapshot as clientSnapshot } from '../public/workbench-client.mjs';
+import { materializeAnnotatedTextSnapshot as clientSnapshot } from '../public/workbench-annotated-browser.mjs';
 
 const suffix = 'snapshotT3';
 registerAnnotatedTextContract(`${suffix}Measurement`, Object.freeze({ kind: 'measurement' }));
@@ -230,7 +238,7 @@ test('strips authoring from public document', () => {
   assert.equal(document.text, 'Hello world');
 });
 
-test('materializeAnnotatedTextSnapshot is re-exported from public/workbench-client.mjs', () => {
+test('materializeAnnotatedTextSnapshot is re-exported from public/workbench-annotated-browser.mjs', () => {
   assert.equal(clientSnapshot, materializeAnnotatedTextSnapshot);
   const document = clientSnapshot(recipient());
   assert.equal(document.version, 1);
@@ -276,4 +284,143 @@ test('projectPendingAnnotatedTextDocument splices absolute offsets', () => {
     payload: { version: 9, edit: { kind: 'text.replace', from: { offset: 6 }, to: { offset: 5 }, text: 'x' } },
   }), insert);
   assert.ok(Object.isFrozen(afterInsert));
+});
+
+// ---------------------------------------------------------------------------
+// Bounded reuse of redacted recipient transforms (server snapshot path).
+//
+// One inline protector guards one sensitive span. The project owner is
+// allowed; everyone else is denied. A write grant adds capability hints.
+// Authorization (protector access + write check) must be recomputed on EVERY
+// call; only the frozen transform may be reused, and only when the complete
+// protector outcomes AND the hints match exactly.
+// ---------------------------------------------------------------------------
+
+async function setupSnapshotReuse() {
+  const access = { calls: 0 };
+  const db = new DatabaseSync(':memory:');
+  executeFrameworkDDL(db);
+  db.exec("CREATE TABLE User (id TEXT PRIMARY KEY); INSERT INTO User VALUES ('owner'), ('stranger-1'), ('stranger-2'), ('editor')");
+  const Project = entity('Project', { owner: ref('User') });
+  const Doc = entity('SnapshotReuseDoc', {
+    project: ref('Project'),
+    owner: ref('User', { role: 'owner' }),
+    reviewer: ref('User', { role: 'reviewer' }),
+    body: annotatedText({
+      project: 'project', owner: 'owner',
+      annotations: [
+        annotation('sensitive'),
+        protectingAnnotation('confidential', {
+          protects: 'sensitive', placeholder: '[Confidential]',
+          access: async ({ is }) => { access.calls += 1; return (await is.owner()) ? grant(read) : grant(); },
+        }),
+      ],
+      capabilities: { read: Object.freeze({}), edit: Object.freeze({}) },
+    }),
+    grant: [scope(() => everyone()).can(async ({ is }) => {
+      if ((await is.owner()) || (await is.reviewer())) return grant(read, write);
+      return grant(read);
+    })],
+  });
+  executeDDL(Project, db); executeDDL(Doc, db);
+  db.prepare("INSERT INTO Project (id, owner) VALUES ('p1', 'owner')").run();
+  db.prepare("INSERT INTO SnapshotReuseDoc (id, project, owner, reviewer) VALUES ('d1', 'p1', 'owner', 'editor')").run();
+  const family = importTextToFamily('d1', 'a'.repeat(32), 'open secret tail');
+  db.prepare('INSERT INTO SnapshotReuseDoc_body_state (document_id, structure_version, family_checkpoint) VALUES (?, 1, ?)')
+    .run('d1', JSON.stringify(textFamilyCheckpoint(family)));
+  for (const item of [
+    { id: 's1', family: 'sensitive', start: 5, end: 11 },
+    { id: 'c1', family: 'confidential', start: 5, end: 11, protectedTargetIds: ['s1'] },
+  ]) {
+    db.prepare('INSERT INTO SnapshotReuseDoc_body_annotation (id, document_id, project_id, owner_id, family) VALUES (?, ?, ?, ?, ?)')
+      .run(item.id, 'd1', 'p1', 'owner', item.family);
+    const start = resolveOffsetToEndpoint(family, item.start, family.checkpoint.frontier, 'right');
+    const end = resolveOffsetToEndpoint(family, item.end, family.checkpoint.frontier, 'right');
+    attachAnnotationRange(db, 'SnapshotReuseDoc_body', 'd1', item.id, start, end, 0);
+    for (const targetId of item.protectedTargetIds ?? []) {
+      db.prepare('INSERT INTO SnapshotReuseDoc_body_annotation_protected_target (annotation_id, target_annotation_id) VALUES (?, ?)')
+        .run(item.id, targetId);
+    }
+  }
+  const app = workbench({ db, entities: [Project, Doc] });
+  await app.start();
+  const bound = app.entities.get('SnapshotReuseDoc');
+  const row = db.prepare('SELECT * FROM SnapshotReuseDoc WHERE id = ?').get('d1');
+  access.calls = 0;
+  return { app, db, bound, row, access, close: async () => { await app.shutdown(); db.close(); } };
+}
+
+test('redacted recipient transforms reuse only for equivalent complete outcomes and hints, always re-authorizing', async (t) => {
+  const c = await setupSnapshotReuse(); t.after(c.close);
+  const principalFor = (id) => ({ type: 'user', id, attributes: {} });
+  const snapshotFor = (id) => projectAnnotatedTextSnapshot({
+    db: c.db, entity: c.bound, row: c.row, principal: principalFor(id),
+    fieldName: 'body', descriptor: c.bound.fields.body, mintBasis: false,
+  });
+
+  // Owner first: allowed outcome is cached, and must never leak to denied readers.
+  const ownerView = await snapshotFor('owner');
+  assert.equal(ownerView.text, 'open secret tail');
+  assert.equal(Object.hasOwn(ownerView, 'redactions'), false);
+  assert.deepEqual(ownerView.capabilityHints, ['read', 'edit']);
+  assert.equal(c.access.calls, 1);
+
+  // Denied reader: inline redaction, no hint set, and no secret anywhere.
+  const denied1 = await snapshotFor('stranger-1');
+  assert.equal(denied1.text, 'open  tail');
+  assert.deepEqual(denied1.redactions, [{ start: 5, end: 5, placeholder: '[Confidential]' }]);
+  assert.deepEqual(denied1.capabilityHints, []);
+  assert.equal(JSON.stringify(denied1).includes('secret'), false);
+  assert.notEqual(denied1, ownerView);
+  assert.equal(c.access.calls, 2);
+
+  // The shared payload is immutable: neither the envelope nor nested parts
+  // can be mutated into a poisoned cache entry for the next principal.
+  assert.ok(Object.isFrozen(denied1));
+  assert.ok(Object.isFrozen(denied1.ranges));
+  assert.ok(Object.isFrozen(denied1.redactions));
+  assert.ok(Object.isFrozen(denied1.redactions[0]));
+  assert.throws(() => { denied1.text = 'open secret tail'; }, TypeError);
+  assert.throws(() => { denied1.redactions.push({ start: 0, end: 0, placeholder: 'x' }); }, TypeError);
+
+  // A DIFFERENT denied principal with the same (empty) hints reuses the exact
+  // frozen payload object — but protector authorization still ran for them.
+  const denied2 = await snapshotFor('stranger-2');
+  assert.equal(denied2, denied1);
+  assert.equal(c.access.calls, 3);
+
+  // Same denied outcome but write hints present: a different complete
+  // signature, so no reuse of the hint-less payload.
+  const deniedWithHints = await snapshotFor('editor');
+  assert.notEqual(deniedWithHints, denied1);
+  assert.equal(deniedWithHints.text, 'open  tail');
+  assert.deepEqual(deniedWithHints.capabilityHints, ['read', 'edit']);
+  assert.equal(JSON.stringify(deniedWithHints).includes('secret'), false);
+  assert.equal(c.access.calls, 4);
+
+  // Repeating the hinted denied reader reuses THEIR payload, still re-authorizing.
+  const deniedWithHintsAgain = await snapshotFor('editor');
+  assert.equal(deniedWithHintsAgain, deniedWithHints);
+  assert.equal(c.access.calls, 5);
+
+  // The allowed payload is untouched by the denied entries in between.
+  const ownerAgain = await snapshotFor('owner');
+  assert.equal(ownerAgain, ownerView);
+  assert.equal(ownerAgain.text, 'open secret tail');
+  assert.equal(c.access.calls, 6);
+
+  // Caret projections are per-request: never served from (or stored into)
+  // the recipient transform cache, and authorization still runs each time.
+  const caretFor = (id) => projectAnnotatedTextCaretSnapshot({
+    db: c.db, entity: c.bound, row: c.row, principal: principalFor(id),
+    fieldName: 'body', descriptor: c.bound.fields.body,
+    caret: { offset: 8 }, presence: 'session-reuse', mintBasis: false,
+  });
+  const caret1 = await caretFor('stranger-1');
+  const caret2 = await caretFor('stranger-1');
+  assert.deepEqual(caret1, { kind: 'edge', presence: 'session-reuse', edge: 'start' });
+  assert.deepEqual(caret2, caret1);
+  assert.notEqual(caret1, caret2);
+  assert.equal(JSON.stringify([caret1, caret2]).includes('secret'), false);
+  assert.equal(c.access.calls, 8);
 });

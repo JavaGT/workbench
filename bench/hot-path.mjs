@@ -38,7 +38,7 @@ import {
 import { projectAnnotatedTextSnapshot } from '../build/annotated-text-snapshot.mjs';
 import { ensureStream, ensureLease, hashClientNonce } from '../build/annotated-text-authoring-stream.mjs';
 import { readAnnotatedTextFamilyCheckpoint, restoreTextFamilySerialized } from '../build/annotated-text-authoring-public.mjs';
-import { materializeAnnotatedTextSnapshot } from '../public/workbench-client.mjs';
+import { materializeAnnotatedTextSnapshot } from '../public/workbench-annotated-browser.mjs';
 
 const SCHEMA_VERSION = 2;
 const BENCHMARK_NAME = 'workbench-performance';

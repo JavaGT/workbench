@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { annotatedText, annotation, entity, measurement, ref, registerAnnotatedTextContract } from '../build/index.mjs';
 import { registerAnnotatedTextStructuralExtension } from '../build/internal.mjs';
-import { createAnnotatedTextHttpSession, materializeAnnotatedTextSnapshot } from '../public/workbench-client.mjs';
+import { createAnnotatedTextHttpSession, materializeAnnotatedTextSnapshot } from '../public/workbench-annotated-browser.mjs';
 
 registerAnnotatedTextContract('liveSessionMeasurement', Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension('liveSessionMeasurement', Object.freeze({

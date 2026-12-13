@@ -39,17 +39,6 @@ const ANNOTATED_BUILDER_NAMES = new Set([
   'annotatedTextClientHandle',
 ]);
 
-function stripAnnotatedExports(content) {
-  // Client barrel re-exports annotated bindings in-repo; packaged client
-  // strips those export lines (the SDK route re-appends them at serve
-  // time when running from installed packages). Value imports of the
-  // grammar stub stay: it ships in this package.
-  return content.split('\n')
-    .filter((line) => line.includes("'./workbench-annotated-text.mjs'")
-      || !/^\s*export\b[^\n]*['"][^'"\n]*annotated-/.test(line))
-    .join('\n');
-}
-
 function rewriteBuildImports(content, relFromBuildRoot) {
   // Field-builder partition: core field.mjs re-exports the annotated
   // builders in-repo, but packaged core field.mjs does not carry them;
@@ -176,11 +165,10 @@ copyFileSync(join(root, 'package.client.json'), join(clientStage, 'package.json'
 {
   const clientDts = readFileSync(join(root, 'client.d.ts'), 'utf8');
   const blockStart = clientDts.indexOf('// materializeAnnotatedTextSnapshot — browser snapshot materialization');
-  const stripped = blockStart === -1 ? clientDts : clientDts.slice(0, clientDts.lastIndexOf('// ---', blockStart));
-  const staged = stripped
+  if (blockStart === -1) throw new Error('Missing annotated section in client.d.ts');
+  const staged = clientDts.slice(0, blockStart)
     .replaceAll("'./index.js'", "'workbench'")
-    .replaceAll("'./index.d.ts'", "'workbench'")
-    .replaceAll("'./annotated-text-coords.js'", "'@workbench/annotated-text/annotated-text-coords'");
+    .replaceAll("'./index.d.ts'", "'workbench'");
   writeFileSync(join(clientStage, 'client.d.ts'), staged);
 }
 for (const name of readdirSync(join(root, 'public'))) {
@@ -188,17 +176,14 @@ for (const name of readdirSync(join(root, 'public'))) {
   const isClientLeaf = name.startsWith('workbench-client') && !name.startsWith('workbench-client-annotated-');
   const isSharedLeaf = name === 'workbench-ui-bindings.mjs' || name === 'workbench-text-edit.mjs' || name.startsWith('workbench-local-') || name === 'workbench-annotated-text.mjs';
   if (!isClientLeaf && !isSharedLeaf) continue;
-  // Rewrite annotated-leaf specifiers to the annotated package (value
-  // imports included — stripping them left live calls undefined). The
-  // grammar stub stays relative: it ships in this package.
-  const rewritten = stripAnnotatedExports(readFileSync(join(root, 'public', name), 'utf8'));
-  const remaining = rewritten.split('\n').filter((line) => /^\s*(?:import|export)\b[^\n]*['"]\.[^'"]*annotated-/.test(line) && !line.includes("'./workbench-annotated-text.mjs'"));
+  const contents = readFileSync(join(root, 'public', name), 'utf8');
+  const remaining = contents.split('\n').filter((line) => /^\s*(?:import|export)\b[^\n]*['"]\.[^'"]*annotated-/.test(line) && !line.includes("'./workbench-annotated-text.mjs'"));
   // The grammar stub is overwritten with the grammar rewrite below.
   if (remaining.length && name !== 'workbench-annotated-text.mjs') {
     throw new Error(`staged client leaf ${name} still references annotated modules: ${remaining[0].trim().slice(0, 100)}`);
   }
   mkdirSync(clientStage, { recursive: true });
-  writeFileSync(join(clientStage, name), rewritten);
+  writeFileSync(join(clientStage, name), contents);
 }
 
 // Grammar copies for client-side text ops (text-edit, live-store): the

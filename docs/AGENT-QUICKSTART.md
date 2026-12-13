@@ -60,7 +60,7 @@ While iterating: `pnpm build` once after a fresh clone (or after pulling src
 changes), then `bun test test/<file>.test.mjs`. `pnpm test` always emits
 first. The `check:*` scripts read `build/` and never emit, so build first on
 `--ignore-scripts` installs. Git installs need devDependencies for `prepare`
-(`esbuild`, `idb`, `xstate`); pnpm git installs also need an `allowBuilds`
+(`esbuild`, `idb`); pnpm git installs also need an `allowBuilds`
 entry for workbench (npm needs none). Green gates and the exact commit SHA
 are the evidence — not a claim that it works.
 

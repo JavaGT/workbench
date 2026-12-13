@@ -9,7 +9,7 @@ import workbench, {
 import { annotatedTextCreateAction } from '../build/annotated-text-action.mjs';
 import { projectAnnotatedTextSnapshot } from '../build/annotated-text-snapshot.mjs';
 import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
-import { createAnnotatedTextHttpSession, materializeAnnotatedTextSnapshot } from '../public/workbench-client.mjs';
+import { createAnnotatedTextHttpSession, materializeAnnotatedTextSnapshot } from '../public/workbench-annotated-browser.mjs';
 import { restoreTextFamily } from '../public/workbench-annotated-text-continuous.mjs';
 
 const protectingAccess = async ({ is }) => (await is.owner()) ? grant(read) : grant();

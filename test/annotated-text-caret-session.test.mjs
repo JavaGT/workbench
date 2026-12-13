@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAnnotatedTextHttpSession } from '../public/workbench-client.mjs';
+import { createAnnotatedTextHttpSession } from '../public/workbench-annotated-browser.mjs';
 
 // Client/session caret seam (issue #9): `createAnnotatedTextHttpSession` with
 // a `carets` option owns ONE LiveChannel for recipient-projected presence. The

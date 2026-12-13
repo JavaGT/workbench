@@ -47,7 +47,7 @@ import {
 import { tryBuildAnnotatedTextFoldEnvelopes } from '../build/annotated-text-fold-envelope.mjs';
 import { projectAnnotatedTextSnapshot } from '../build/annotated-text-snapshot.mjs';
 import { ensureLease, ensureStream, hashClientNonce } from '../build/annotated-text-authoring-stream.mjs';
-import { createAnnotatedTextHttpSession } from '../public/workbench-client.mjs';
+import { createAnnotatedTextHttpSession } from '../public/workbench-annotated-browser.mjs';
 import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 
 const SCOPE = 'Project:p1';

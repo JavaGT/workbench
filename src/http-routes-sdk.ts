@@ -46,9 +46,9 @@ function readSdkFile(path: string): string | null {
     .replaceAll('@workbench/annotated-text/', '/');
 }
 
-const CLIENT_SDK_LOCAL = existsSync(join(root, 'public', 'workbench-client.mjs'));
 const CLIENT_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-client.mjs'), '@workbench/client/workbench-client.mjs');
-const ANNOTATED_TEXT_SDK_PATH = resolveSdkFile(join(root, 'build', 'annotated-text.mjs'), '@workbench/annotated-text/build/annotated-text.mjs');
+const ANNOTATED_CLIENT_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-browser.mjs'), '@workbench/annotated-text/workbench-annotated-browser.mjs');
+const ANNOTATED_TEXT_SDK_PATH = resolveSdkFile(join(root, 'build', 'annotated-text.mjs'), '@workbench/client/workbench-annotated-text-grammar.mjs');
 const TEXT_EDIT_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-text-edit.mjs'), '@workbench/client/workbench-text-edit.mjs');
 const ANNOTATED_TEXT_SNAPSHOT_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-text-snapshot.mjs'), '@workbench/annotated-text/workbench-annotated-text-snapshot.mjs');
 const ANNOTATED_TEXT_SNAPSHOT_INTERNAL_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-text-snapshot-internal.mjs'), '@workbench/annotated-text/workbench-annotated-text-snapshot-internal.mjs');
@@ -92,7 +92,6 @@ const CLIENT_SDK_SPLIT_FILES = Object.freeze([
   'workbench-client-scope-store.mjs',
   'workbench-client-vendor-idb.mjs',
   'workbench-client-vendor-msgpackr.mjs',
-  'workbench-client-vendor-xstate.mjs',
 ]);
 const CLIENT_SDK_SPLIT_PATHS = new Map(
   CLIENT_SDK_SPLIT_FILES.map((file) => {
@@ -202,21 +201,13 @@ export function handleClientSdkRoute(
     res.end(body);
     return true;
   }
-  if (url.pathname !== '/workbench.mjs') return false;
+  if (url.pathname !== '/workbench.mjs' && url.pathname !== '/workbench-annotated.mjs') return false;
   if (!app || !app.db) return false;
-  const sdkBody = readSdkFile(CLIENT_SDK_PATH);
-  if (sdkBody === null) {
+  const body = readSdkFile(url.pathname === '/workbench.mjs' ? CLIENT_SDK_PATH : ANNOTATED_CLIENT_SDK_PATH);
+  if (body === null) {
     reject(res, 404, 'not found');
     return true;
   }
-  // Packaged barrel omits the annotated bindings (they live in the
-  // annotated package); re-append them against served leaf URLs.
-  const body = CLIENT_SDK_LOCAL ? sdkBody : sdkBody + "\n" + [
-    "export { bindAnnotatedTextEditor } from '/workbench-annotated-text-editor.mjs';",
-    "export { createAnnotatedTextHttpSession } from '/workbench-client-annotated-http.mjs';",
-    "export { materializeAnnotatedTextSnapshot } from '/workbench-annotated-text-snapshot.mjs';",
-    "export { projectEndpointToOffset } from '/workbench-annotated-text-continuous.mjs';",
-  ].join('\n') + '\n';
   res.writeHead(200, {
     'content-type': 'text/javascript; charset=utf-8',
     'content-length': Buffer.byteLength(body),

@@ -55,6 +55,21 @@ test('#249 — application-table guard rejects FTS5 virtual tables for writes', 
   }
 });
 
+test('retired framework table names stay blocked by the application-table guard', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('CREATE TABLE _V16CapabilityClaim (id TEXT PRIMARY KEY)');
+    for (const operation of ['reads', 'writes']) {
+      assert.throws(
+        () => applicationTable(db, '_V16CapabilityClaim', new Set(['_V16CapabilityClaim']), operation, fail),
+        /undeclared table/,
+      );
+    }
+  } finally {
+    db.close();
+  }
+});
+
 // ---- #246: single-column UNIQUE constraints --------------------------------
 
 test('#246 — unique: [field] and field-level unique:true emit UNIQUE indexes and reject duplicates', () => {

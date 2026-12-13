@@ -111,7 +111,24 @@ const result = await new Promise((resolve) => {
 });
 closeSync(output);
 
+function slowestTestFiles(logText) {
+  const perFile = new Map();
+  let current = null;
+  for (const line of logText.split('\n')) {
+    const header = line.match(/^((?:test|scripts)\/\S+\.test\.mjs):$/);
+    if (header) { current = header[1]; continue; }
+    const t = line.match(/^\((?:pass|fail|skip)\) .*\[(\d+(?:\.\d+)?)ms\]/);
+    if (t && current) perFile.set(current, (perFile.get(current) ?? 0) + Number(t[1]));
+  }
+  return [...perFile.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+}
+
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
+const logText = readFileSync(logPath, 'utf8');
+const slowest = slowestTestFiles(logText);
+if (slowest.length) {
+  console.log(`slowest files: ${slowest.map(([file, ms]) => `${file} (${(ms / 1000).toFixed(1)}s)`).join(', ')}`);
+}
 if (result.code === 0 && !result.error && !result.timedOut) {
   console.log(`PASS bun test (${seconds}s)`);
   if (keepLog) {
@@ -125,7 +142,7 @@ if (result.code === 0 && !result.error && !result.timedOut) {
 	if (result.timedOut) console.error(`Command exceeded its ${deadlineMs}ms deadline; sent SIGTERM, then SIGKILL after ${killGraceMs}ms if needed.`);
 	if (result.error) console.error(result.error.message);
 
-  const log = readFileSync(logPath, 'utf8');
+  const log = logText;
   const logLines = log.split('\n');
   const failLines = logLines.filter((line) => /^\(fail\)|AssertionError|error:/.test(line));
   const relevant = [...failLines.slice(0, 40), ...(failLines.length ? ['...'] : []), ...logLines.slice(-MAX_FAILURE_LINES)].join('\n');

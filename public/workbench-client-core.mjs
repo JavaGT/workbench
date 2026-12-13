@@ -163,7 +163,7 @@ export class ClientClosedError extends Error {
 // handled instead of from a hand-maintained guess about type shapes.
 export const HANDLED_CRUD_VERBS = new Set(['created', 'updated', 'removed']);
 export const HANDLED_FIELD_OPS = new Set([
-  'applied', 'inserted', 'moved', 'reordered', 'appended', 'added', 'changed', 'removed',
+  'applied', 'inserted', 'moved', 'reordered', 'appended', 'added', 'roleChanged', 'removed',
   // Ephemeral field-set cells (named ephemeral-cells variant, issue #68):
   // `Entity.field.set` folds projected cells into row state.
   'set',

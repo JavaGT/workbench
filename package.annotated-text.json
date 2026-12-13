@@ -1,0 +1,34 @@
+{
+  "name": "@workbench/annotated-text",
+  "version": "0.1.3",
+  "description": "Annotated-text plugin for Workbench: collaborative annotated documents with history compensation.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./annotated-text.d.ts",
+      "default": "./build/annotated-text-public.mjs"
+    },
+    "./annotated-text-coords": {
+      "types": "./annotated-text-coords.d.ts",
+      "default": "./public/workbench-annotated-text-coords.mjs"
+    },
+    "./annotated-text-authoring": {
+      "types": "./annotated-text-authoring.d.ts",
+      "default": "./build/annotated-text-authoring-public.mjs"
+    },
+    "./build/*.mjs": "./build/*.mjs",
+    "./*.mjs": "./public/*.mjs"
+  },
+  "files": [
+    "build/",
+    "public/",
+    "annotated-text.d.ts",
+    "annotated-text-coords.d.ts",
+    "annotated-text-authoring.d.ts"
+  ],
+  "dependencies": {
+    "workbench": "0.1.3",
+    "@workbench/client": "0.1.3",
+    "lru-cache": "^11.5.3"
+  }
+}

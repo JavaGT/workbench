@@ -1,0 +1,17 @@
+{
+  "name": "@workbench/client",
+  "version": "0.1.3",
+  "description": "Browser SDK for Workbench (LiveChannel/LiveList/store). Zero runtime dependencies.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./client.d.ts",
+      "default": "./workbench-client.mjs"
+    },
+    "./*.mjs": "./*.mjs"
+  },
+  "files": [
+    "*.mjs",
+    "client.d.ts"
+  ]
+}

@@ -1,4 +1,4 @@
-import type { QueryFamilyRequest as ClientQueryFamilyRequest, QueryPage as ClientQueryPage } from 'workbench/client';
+import type { QueryFamilyRequest as ClientQueryFamilyRequest, QueryPage as ClientQueryPage } from '@workbench/client';
 import workbench, {
   action, event, entity, text, date, ref, number, projected, computed, ephemeral, inherit, log, state,
   schedule, tick,
@@ -48,7 +48,7 @@ import {
  } from 'workbench/server';
 import {
   LiveChannel, LiveList, WorkbenchFailureError, createAuthClient, createLiveStore,
-  createLiveDeliverySession, createScopeLiveStore, decodeResult, materializeAnnotatedTextSnapshot,
+  createLiveDeliverySession, createScopeLiveStore, decodeResult,
   createQueryClient,
   type QueryClient, type QueryEntityRequest, type QuerySearchRequest, type QuerySearchResponse,
   type EventsSinceResponse, type LiveDeliveryCursor as ClientLiveDeliveryCursor, type LiveDeliverySession, type LiveStore, type ScopeLiveStore, type SnapshotResponse,
@@ -56,9 +56,9 @@ import {
   type LiveDeliverySettlement, type ScopeDispatchResult,
   type CaretUpdate, type LiveDeliveryEnvelope, type LiveDeliverySnapshotPatchEnvelope,
   type LiveStoreConfig, type LiveDeliveryHttpSessionConfig, type MutationOutcome, type OnCaret,
-} from 'workbench/client';
+} from '@workbench/client';
 import {
-  annotatedText, annotation, annotationAction, measurement, protectingAnnotation,
+  annotatedText, annotation, annotationAction, measurement, protectingAnnotation, materializeAnnotatedTextSnapshot,
   annotatedTextAction, annotatedTextCreateAction,
   registerAnnotatedTextContract,
   registerAnnotatedTextStructuralExtension,
@@ -68,21 +68,21 @@ import {
   type AnnotatedTextRecipientWireV1Document, type AnnotatedTextRecipientWireV3Document,
   type AnnotatedTextRecipientCompactRange, type AnnotatedTextStructuralPoint, type AnnotatedTextFrontier,
   type AnnotatedTextOperationHandle,
-} from 'workbench/annotated-text';
+} from '@workbench/annotated-text';
 import {
   changedRange, classifyDisplayOffset, displayToWirePosition, placeholderDisplayWidth,
   scalarEnd, scalarStart,
   selectionCrossesDisplayRedaction, wireToDisplayPosition,
   type AnnotatedTextChangedRange, type AnnotatedTextCoordinatedPosition,
   type AnnotatedTextRange, type AnnotatedTextRedactionMarker, type AnnotatedTextRedactedPositionError,
-} from 'workbench/annotated-text-coords';
+} from '@workbench/annotated-text/annotated-text-coords';
 import {
   acknowledgeAndPruneSnapshot, buildAuthoringEnvelope, ensureLease, ensureStream,
   hashClientNonce, issueAuthoringBinding, issueAuthoringSnapshot, projectEndpointToOffset,
   restoreTextFamilySerialized, textFamilyBasis,
   type AuthoringDatabase, type AuthoringFrontier, type AuthoringSnapshot,
   type ContinuousTextFamily, type AuthoringStructuralEndpoint, type IssuedAuthoringBinding,
-} from 'workbench/annotated-text-authoring';
+} from '@workbench/annotated-text/annotated-text-authoring';
 import { DatabaseSync } from 'node:sqlite';
 import { Readable } from 'node:stream';
 
@@ -908,9 +908,9 @@ declare const removedWordEvidenceTableName: typeof import('workbench').wordEvide
 // @ts-expect-error word evidence was retired into ordinary annotations
 declare const removedWordEvidencePayload: typeof import('workbench').assertWordEvidencePayload;
 // @ts-expect-error the annotated-text entry also no longer exports word evidence
-declare const removedAnnotatedTextWordEvidence: typeof import('workbench/annotated-text').wordEvidenceFamily;
+declare const removedAnnotatedTextWordEvidence: typeof import('@workbench/annotated-text').wordEvidenceFamily;
 // @ts-expect-error the annotated-text entry no longer exports the payload validator
-declare const removedAnnotatedTextWordEvidenceRead: typeof import('workbench/annotated-text').readWordEvidence;
+declare const removedAnnotatedTextWordEvidenceRead: typeof import('@workbench/annotated-text').readWordEvidence;
 // @ts-expect-error the word-evidence payload type is gone from the public types
 declare const removedWordEvidenceType: import('workbench').AnnotatedTextWordEvidenceFamily;
 void [removedWordEvidenceFamily, removedWordEvidenceRead, removedWordEvidenceFieldHandle, removedWordEvidenceTableName, removedWordEvidencePayload, removedAnnotatedTextWordEvidence, removedAnnotatedTextWordEvidenceRead, removedWordEvidenceType];

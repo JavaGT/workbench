@@ -43,7 +43,7 @@ pnpm bench               # compile/commit/deliver performance report
 **Public API (what apps import):** **[docs/functionality.md](docs/functionality.md)**
 
 Covers entities and fields, grants, app mount/listen, live client
-(`workbench/client`), and optional seams (auth product, jobs, blobs, effects,
+(`@workbench/client`), and optional seams (auth product, jobs, blobs, effects,
 schedule/tick, email).
 
 ## Documents
@@ -72,14 +72,17 @@ schedule/tick, email).
 | Import | Purpose |
 | --- | --- |
 | `workbench` | Server public API (`build/index.mjs`) |
-| `workbench/client` | Browser SDK (`public/workbench-client.mjs`) |
+| `@workbench/client` | Browser SDK (staged from `public/workbench-client.mjs`) |
 | `workbench/server` | Server-only helpers for sessions, jobs, blobs, and migrations |
+| `@workbench/annotated-text` | Annotated-text plugin (entities, coords, authoring) |
 
 ## Consumers
 
-Scope installs this package as an immutable git-SHA tarball; the version must
-agree with the lockfile (see Scope's `scripts/verify-workbench-pin.mjs`). Bump
-version + changelog on every public-surface change.
+Scope installs these packages as immutable git-SHA tarballs (core, client,
+annotated-text — see `docs/package-split.md` and `bun scripts/pack-packages.mjs`);
+versions must agree with the lockfile (see Scope's
+`scripts/verify-workbench-pin.mjs`). Bump version + changelog on every
+public-surface change.
 
 ## Examples
 

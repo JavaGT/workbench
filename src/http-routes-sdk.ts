@@ -1,6 +1,6 @@
 // Framework-owned browser SDK endpoint, served from public/ and build/.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,17 +16,48 @@ import { type FrameworkApp, type FrameworkRequest, reject } from './http-routes-
 // The two emitted annotated-text leaves are served from build/; the browser
 // SDK surface is hand-maintained under public/.
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const CLIENT_SDK_PATH = join(root, 'public', 'workbench-client.mjs');
-const ANNOTATED_TEXT_SDK_PATH = join(root, 'build', 'annotated-text.mjs');
-const TEXT_EDIT_SDK_PATH = join(root, 'public', 'workbench-text-edit.mjs');
-const ANNOTATED_TEXT_SNAPSHOT_SDK_PATH = join(root, 'public', 'workbench-annotated-text-snapshot.mjs');
-const ANNOTATED_TEXT_SNAPSHOT_INTERNAL_SDK_PATH = join(root, 'public', 'workbench-annotated-text-snapshot-internal.mjs');
-const ANNOTATED_TEXT_REDACTION_COORDS_SDK_PATH = join(root, 'public', 'workbench-annotated-text-redaction-coords.mjs');
-const ANNOTATED_TEXT_ACTION_SDK_PATH = join(root, 'build', 'annotated-text-action-builder.mjs');
-const ANNOTATED_TEXT_EDITOR_SDK_PATH = join(root, 'public', 'workbench-annotated-text-editor.mjs');
-const ANNOTATED_TEXT_EDITOR_DOM_SDK_PATH = join(root, 'public', 'workbench-annotated-text-editor-dom.mjs');
-const ANNOTATED_TEXT_CONTINUOUS_SDK_PATH = join(root, 'public', 'workbench-annotated-text-continuous.mjs');
-const UI_BINDINGS_SDK_PATH = join(root, 'public', 'workbench-ui-bindings.mjs');
+
+// Split packages: SDK leaves live in @workbench/client /
+// @workbench/annotated-text tarballs, not in core's public/. Resolve
+// package-locally first (in-repo dev layout), then via the owning
+// package's exports. Unresolvable keeps the local path so the read
+// fails loudly, exactly as a missing file did before the split.
+function resolveSdkFile(localPath: string, specifier: string): string {
+  if (existsSync(localPath)) return localPath;
+  try {
+    const resolved = (import.meta as { resolve?: (specifier: string) => string }).resolve?.(specifier);
+    if (resolved) return fileURLToPath(resolved);
+  } catch { /* fall through to local path */ }
+  return localPath;
+}
+function readSdkFile(path: string): string | null {
+  let body: string;
+  try {
+    body = readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+  // Packaged leaves import each other by bare package specifier; a
+  // browser cannot resolve those. Serve-time translation maps them
+  // back onto this route's flat URL namespace; fallthrough (false)
+  // at the call site keeps missing-package installs a clean 404.
+  return body
+    .replaceAll('@workbench/client/', '/')
+    .replaceAll('@workbench/annotated-text/', '/');
+}
+
+const CLIENT_SDK_LOCAL = existsSync(join(root, 'public', 'workbench-client.mjs'));
+const CLIENT_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-client.mjs'), '@workbench/client/workbench-client.mjs');
+const ANNOTATED_TEXT_SDK_PATH = resolveSdkFile(join(root, 'build', 'annotated-text.mjs'), '@workbench/annotated-text/build/annotated-text.mjs');
+const TEXT_EDIT_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-text-edit.mjs'), '@workbench/client/workbench-text-edit.mjs');
+const ANNOTATED_TEXT_SNAPSHOT_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-text-snapshot.mjs'), '@workbench/annotated-text/workbench-annotated-text-snapshot.mjs');
+const ANNOTATED_TEXT_SNAPSHOT_INTERNAL_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-text-snapshot-internal.mjs'), '@workbench/annotated-text/workbench-annotated-text-snapshot-internal.mjs');
+const ANNOTATED_TEXT_REDACTION_COORDS_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-text-redaction-coords.mjs'), '@workbench/annotated-text/workbench-annotated-text-redaction-coords.mjs');
+const ANNOTATED_TEXT_ACTION_SDK_PATH = resolveSdkFile(join(root, 'build', 'annotated-text-action-builder.mjs'), '@workbench/annotated-text/build/annotated-text-action-builder.mjs');
+const ANNOTATED_TEXT_EDITOR_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-text-editor.mjs'), '@workbench/annotated-text/workbench-annotated-text-editor.mjs');
+const ANNOTATED_TEXT_EDITOR_DOM_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-text-editor-dom.mjs'), '@workbench/annotated-text/workbench-annotated-text-editor-dom.mjs');
+const ANNOTATED_TEXT_CONTINUOUS_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-annotated-text-continuous.mjs'), '@workbench/annotated-text/workbench-annotated-text-continuous.mjs');
+const UI_BINDINGS_SDK_PATH = resolveSdkFile(join(root, 'public', 'workbench-ui-bindings.mjs'), '@workbench/client/workbench-ui-bindings.mjs');
 
 // The split browser SDK modules. The barrel at /workbench.mjs imports these by
 // exact relative path; each is served from public/ under the same strict
@@ -64,7 +95,12 @@ const CLIENT_SDK_SPLIT_FILES = Object.freeze([
   'workbench-client-vendor-xstate.mjs',
 ]);
 const CLIENT_SDK_SPLIT_PATHS = new Map(
-  CLIENT_SDK_SPLIT_FILES.map((file) => [`/${file}`, join(root, 'public', file)]),
+  CLIENT_SDK_SPLIT_FILES.map((file) => {
+    const specifier = file.startsWith('workbench-client-annotated-')
+      ? `@workbench/annotated-text/${file}`
+      : `@workbench/client/${file}`;
+    return [`/${file}`, resolveSdkFile(join(root, 'public', file), specifier)];
+  }),
 );
 
 export function handleClientSdkRoute(
@@ -76,21 +112,24 @@ export function handleClientSdkRoute(
   const url = new URL(req.url ?? '/', 'http://localhost');
   if (url.pathname === '/workbench-annotated-text.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-text-edit.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(TEXT_EDIT_SDK_PATH);
+    const body = readSdkFile(TEXT_EDIT_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-annotated-text-snapshot.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_SNAPSHOT_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_SNAPSHOT_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
@@ -100,49 +139,56 @@ export function handleClientSdkRoute(
     // Browser port of the blockless continuous family (issue #33). Its imports
     // already name the browser SDK paths (./workbench-annotated-text.mjs,
     // ./workbench-annotated-text-family.mjs), so no rewrite is needed.
-    const body = readFileSync(ANNOTATED_TEXT_CONTINUOUS_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_CONTINUOUS_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-annotated-text-snapshot-internal.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_SNAPSHOT_INTERNAL_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_SNAPSHOT_INTERNAL_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-annotated-text-redaction-coords.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_REDACTION_COORDS_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_REDACTION_COORDS_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-annotated-text-action.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_ACTION_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_ACTION_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-annotated-text-editor.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_EDITOR_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_EDITOR_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-annotated-text-editor-dom.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(ANNOTATED_TEXT_EDITOR_DOM_SDK_PATH);
+    const body = readSdkFile(ANNOTATED_TEXT_EDITOR_DOM_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname === '/workbench-ui-bindings.mjs') {
     if (!app || !app.db) return false;
-    const body = readFileSync(UI_BINDINGS_SDK_PATH);
+    const body = readSdkFile(UI_BINDINGS_SDK_PATH);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
@@ -150,20 +196,27 @@ export function handleClientSdkRoute(
   const splitPath = CLIENT_SDK_SPLIT_PATHS.get(url.pathname);
   if (splitPath !== undefined) {
     if (!app || !app.db) return false;
-    const body = readFileSync(splitPath);
+    const body = readSdkFile(splitPath);
+    if (body === null) return false;
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'content-length': Buffer.byteLength(body) });
     res.end(body);
     return true;
   }
   if (url.pathname !== '/workbench.mjs') return false;
   if (!app || !app.db) return false;
-  let body: Buffer;
-  try {
-    body = readFileSync(CLIENT_SDK_PATH);
-  } catch {
+  const sdkBody = readSdkFile(CLIENT_SDK_PATH);
+  if (sdkBody === null) {
     reject(res, 404, 'not found');
     return true;
   }
+  // Packaged barrel omits the annotated bindings (they live in the
+  // annotated package); re-append them against served leaf URLs.
+  const body = CLIENT_SDK_LOCAL ? sdkBody : sdkBody + "\n" + [
+    "export { bindAnnotatedTextEditor } from '/workbench-annotated-text-editor.mjs';",
+    "export { createAnnotatedTextHttpSession } from '/workbench-client-annotated-http.mjs';",
+    "export { materializeAnnotatedTextSnapshot } from '/workbench-annotated-text-snapshot.mjs';",
+    "export { projectEndpointToOffset } from '/workbench-annotated-text-continuous.mjs';",
+  ].join('\n') + '\n';
   res.writeHead(200, {
     'content-type': 'text/javascript; charset=utf-8',
     'content-length': Buffer.byteLength(body),

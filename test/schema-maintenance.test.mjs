@@ -68,3 +68,61 @@ test('maintenance does not claim transactional atomicity and routes FK changes t
     db.close();
   }
 });
+
+test('maintenance: a changed step body under the same id refuses instead of silently skipping', async () => {
+  const db = new DatabaseSync(':memory:');
+  const queue = createWriteQueue();
+  try {
+    let ranV1 = 0;
+    const v1 = createSchemaMaintenanceRunner({
+      db, writeCoordinator: queue,
+      steps: [{ id: 'reshape', description: 'v1 body', run: () => { ranV1 += 1; } }],
+    });
+    await v1.run();
+    assert.equal(ranV1, 1);
+    assert.match(v1.states()[0].checksum ?? '', /^[0-9a-f]{64}$/, 'computed checksum recorded');
+
+    // Same id, different body (new release changed the step): boot must refuse.
+    let ranV2 = 0;
+    const v2 = createSchemaMaintenanceRunner({
+      db, writeCoordinator: queue,
+      steps: [{ id: 'reshape', description: 'v2 body changed', run: () => { ranV2 += 1; } }],
+    });
+    await assert.rejects(v2.run(), /different body checksum/);
+    assert.equal(ranV2, 0, 'changed body never runs silently');
+
+    // Pinned checksum matching the recorded one keeps the skip semantics.
+    const pinned = createSchemaMaintenanceRunner({
+      db, writeCoordinator: queue,
+      steps: [{ id: 'reshape', description: 'v2 body changed', checksum: v1.states()[0].checksum, run: () => { ranV2 += 1; } }],
+    });
+    await pinned.run();
+    assert.equal(ranV2, 0, 'pinned-matching completed step still does not rerun');
+  } finally {
+    await queue.close();
+    db.close();
+  }
+});
+
+test('maintenance: legacy rows without a checksum adopt the current fingerprint once', async () => {
+  const db = new DatabaseSync(':memory:');
+  const queue = createWriteQueue();
+  try {
+    let calls = 0;
+    const runner = createSchemaMaintenanceRunner({
+      db, writeCoordinator: queue,
+      steps: [{ id: 'legacy', description: 'legacy step', run: () => { calls += 1; } }],
+    });
+    await runner.run();
+    assert.equal(calls, 1);
+    // Simulate a pre-checksum ledger row.
+    db.prepare('UPDATE _SchemaMaintenance SET checksum = NULL').run();
+    assert.equal(runner.states()[0].checksum, null);
+    await runner.run();
+    assert.equal(calls, 1, 'completed legacy step does not rerun');
+    assert.match(runner.states()[0].checksum ?? '', /^[0-9a-f]{64}$/, 'checksum backfilled');
+  } finally {
+    await queue.close();
+    db.close();
+  }
+});

@@ -46,6 +46,7 @@ export {
   type SqliteSchemaDescription,
 } from './sqlite-schema.ts';
 export { createSchemaReport, type SchemaReport, type SchemaReportObject, type SchemaLifecyclePhase } from './schema-report.ts';
+export { deterministicActionId, dispatchOrThrow, upsertEntityRow, type EntitySyncApp, type EntitySyncDispatchRequest, type EntitySyncDispatchResult } from './entity-sync.ts';
 export { describeEntityStorage, describeSqliteStorage } from './sqlite-storage-description.ts';
 export { readSeq as readCommittedCursor } from './committed-log.ts';
 export { createLiveDelivery } from './live-delivery-public.ts';

@@ -1217,6 +1217,38 @@ export function createSchemaReport(
   census: ReadonlyMap<string, import('../index.d.ts').CensusEntry>,
 ): SchemaReport;
 
+/** Deterministic, content-derived action id for idempotent host backfill dispatches. */
+export function deterministicActionId(kind: string, ...parts: unknown[]): string;
+export interface EntitySyncDispatchRequest {
+  readonly actionId: string;
+  readonly type: string;
+  readonly scope?: string;
+  readonly principal: unknown;
+  readonly payload: Readonly<Record<string, unknown>>;
+}
+export type EntitySyncDispatchResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly failure: { readonly message: string } };
+export interface EntitySyncApp {
+  entity(name: string): {
+    findByIdFor(id: string, principal: unknown): Promise<Readonly<Record<string, unknown>> | null>;
+  };
+  dispatch(request: EntitySyncDispatchRequest): Promise<EntitySyncDispatchResult>;
+}
+/** Dispatch and throw with the failure message when the commit is refused. */
+export function dispatchOrThrow(app: EntitySyncApp, request: EntitySyncDispatchRequest): Promise<void>;
+/** Find-by-id + diff + deterministic create/update dispatch for one row. */
+export function upsertEntityRow(
+  app: EntitySyncApp,
+  input: {
+    readonly entity: string;
+    readonly id: string;
+    readonly row: Readonly<Record<string, unknown>>;
+    readonly scope?: string;
+    readonly principal: unknown;
+  },
+): Promise<'created' | 'updated' | 'unchanged'>;
+
 export interface SqliteStorageColumnDescription {
   readonly name: string;
   readonly type: string;

@@ -569,21 +569,34 @@ export function assertV9AnnotatedTextOffsetEditPayload(name: string, fieldName: 
     }
     return Object.freeze({ positionToken: value.positionToken, offset: value.offset, affinity: value.affinity });
   };
+  // Compound steps after the first resolve offsets against the evolving
+  // in-memory family, so their positions carry no token (a token, when
+  // present, is shape-checked and then ignored).
+  const pOffset = (value: any, label: string) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value) ||
+        Object.keys(value).some((key) => !['positionToken', 'offset', 'affinity'].includes(key)) ||
+        (Object.hasOwn(value, 'positionToken') && (typeof value.positionToken !== 'string' || value.positionToken.length === 0)) ||
+        !Number.isSafeInteger(value.offset) || value.offset < 0 ||
+        (value.affinity !== 'left' && value.affinity !== 'right')) {
+      throw new ValidationError(`${name}.${fieldName}.operation ${label} requires { offset, affinity }`);
+    }
+    return Object.freeze({ offset: value.offset, affinity: value.affinity });
+  };
+  const validateEdit = (e: any, position: (value: any, label: string) => any): any => {
   let edit;
-  const e = payload.edit;
   if (e.kind === 'text.insert' && Object.keys(e).length === 3 && typeof e.text === 'string' && e.text.length > 0) {
     try { assertWellFormedText(e.text); } catch (error: any) { throw new ValidationError(`${name}.${fieldName}.operation inserted text ${error.message}`); }
-    edit = Object.freeze({ kind: 'text.insert', at: pToken(e.at, 'insert position'), text: e.text });
+    edit = Object.freeze({ kind: 'text.insert', at: position(e.at, 'insert position'), text: e.text });
   } else if (e.kind === 'text.delete' && Object.keys(e).length === 3) {
-    edit = Object.freeze({ kind: 'text.delete', from: pToken(e.from, 'delete start'), to: pToken(e.to, 'delete end') });
+    edit = Object.freeze({ kind: 'text.delete', from: position(e.from, 'delete start'), to: position(e.to, 'delete end') });
   } else if (e.kind === 'text.replace' && Object.keys(e).length === 4 && typeof e.text === 'string' && e.text.length > 0) {
     try { assertWellFormedText(e.text); } catch (error: any) { throw new ValidationError(`${name}.${fieldName}.operation replacement text ${error.message}`); }
-    edit = Object.freeze({ kind: 'text.replace', from: pToken(e.from, 'replace start'), to: pToken(e.to, 'replace end'), text: e.text });
+    edit = Object.freeze({ kind: 'text.replace', from: position(e.from, 'replace start'), to: position(e.to, 'replace end'), text: e.text });
   } else if (e.kind === 'annotation.apply' && Object.keys(e).length === 4 && e.annotation && typeof e.annotation === 'object') {
-    edit = Object.freeze({ kind: 'annotation.apply', annotation: frozenJsonSnapshot(e.annotation), from: pToken(e.from, 'annotation start'), to: pToken(e.to, 'annotation end') });
+    edit = Object.freeze({ kind: 'annotation.apply', annotation: frozenJsonSnapshot(e.annotation), from: position(e.from, 'annotation start'), to: position(e.to, 'annotation end') });
   } else if (e.kind === 'annotation.paste' && Object.keys(e).length === 4 && e.annotation && typeof e.annotation === 'object' && typeof e.text === 'string' && e.text.length > 0) {
     try { assertWellFormedText(e.text); } catch (error: any) { throw new ValidationError(`${name}.${fieldName}.operation pasted text ${error.message}`); }
-    edit = Object.freeze({ kind: 'annotation.paste', annotation: frozenJsonSnapshot(e.annotation), at: pToken(e.at, 'paste position'), text: e.text });
+    edit = Object.freeze({ kind: 'annotation.paste', annotation: frozenJsonSnapshot(e.annotation), at: position(e.at, 'paste position'), text: e.text });
   } else if (e.kind === 'annotation.remove' && Object.keys(e).length === 2 && typeof e.annotationId === 'string' && e.annotationId) {
     edit = Object.freeze({ kind: 'annotation.remove', annotationId: e.annotationId });
   } else if (e.kind === 'annotation.update' && typeof e.annotationId === 'string' && e.annotationId
@@ -595,10 +608,28 @@ export function assertV9AnnotatedTextOffsetEditPayload(name: string, fieldName: 
       kind: 'annotation.update',
       annotationId: e.annotationId,
       ...(Object.hasOwn(e, 'fields') ? { fields: frozenJsonSnapshot(e.fields) } : {}),
-      ...(Object.hasOwn(e, 'from') ? { from: pToken(e.from, 'update start'), to: pToken(e.to, 'update end') } : {}),
+      ...(Object.hasOwn(e, 'from') ? { from: position(e.from, 'update start'), to: position(e.to, 'update end') } : {}),
     });
   } else {
     throw new ValidationError(`${name}.${fieldName}.operation v9 edit is not supported`);
+  }
+    return edit;
+  };
+  let edit;
+  const e = payload.edit;
+  if (e.kind === 'compound') {
+    if (Object.keys(e).length !== 2 || !Array.isArray(e.edits) || e.edits.length === 0 || e.edits.length > 2048) {
+      throw new ValidationError(`${name}.${fieldName}.operation compound edit requires { kind: 'compound', edits: [1..2048 steps] }`);
+    }
+    const steps = e.edits.map((step: any, index: number) => {
+      if (!step || typeof step !== 'object' || Array.isArray(step)) throw new ValidationError(`${name}.${fieldName}.operation compound step ${index} must be an object`);
+      if (step.kind === 'compound') throw new ValidationError(`${name}.${fieldName}.operation compound steps cannot nest`);
+      if (index > 0 && step.kind === 'annotation.paste') throw new ValidationError(`${name}.${fieldName}.operation annotation.paste is not supported inside a compound edit`);
+      return validateEdit(step, index === 0 ? pToken : pOffset);
+    });
+    edit = Object.freeze({ kind: 'compound', edits: Object.freeze(steps) });
+  } else {
+    edit = validateEdit(e, pToken);
   }
   return Object.freeze({ version: 9, id: payload.id, authoring: Object.freeze({ version: 1, stream: payload.authoring.stream, lease: payload.authoring.lease, mutationId: payload.authoring.mutationId }), edit });
 }

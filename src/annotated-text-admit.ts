@@ -12,6 +12,7 @@ import * as eventHandles from './event-handle.ts';
 import { authorizeFieldOp } from './strategy/index.ts';
 import { write } from './grant.ts';
 import {
+  applyTextOperation,
   restoreTextFamilySerialized,
   textFamilyBasis,
   textFamilyMaxLamport,
@@ -69,6 +70,7 @@ interface V9Annotation {
 // supported and rejected edit kind.
 interface V9EditLoose {
   kind: string;
+  edits?: readonly V9EditLoose[];
   at?: PositionToken;
   from?: PositionToken;
   to?: PositionToken;
@@ -793,9 +795,139 @@ function edit_annotationId(command: V9Command): string | undefined {
  * block.merge, block.continue, block-group.assignment) are gone in the
  * blockless model and are rejected.
  */
-export async function admitV9AnnotatedTextEdit(ctx: V9AdmitContext): Promise<unknown[]> {
-  const prelude = await assertV9AuthoringPrelude(ctx);
-  const edit = prelude.command.edit;
+interface CompoundState {
+  family: ContinuousTextFamily;
+  annotations: LoadedAnnotation[];
+  ranges: LoadedRange[];
+  structureVersion: number;
+}
+
+function advanceCompoundState(state: CompoundState, plan: any, compiledMeta: any): CompoundState {
+  const facts = plan.facts ?? plan;
+  const removed = new Set<string>([
+    ...(facts.removedAnnotationIds ?? []),
+    ...((facts.emptiedAnnotations ?? []) as Array<{ annotationId: string }>).map((entry) => entry.annotationId),
+  ]);
+  let annotations = state.annotations.filter((annotation) => !removed.has(annotation.id));
+  for (const fact of (facts.annotationUpdates ?? []) as Array<{ annotationId: string; fields: Record<string, unknown> }>) {
+    const annotation = annotations.find((candidate) => candidate.id === fact.annotationId);
+    if (annotation) annotation.fields = fact.fields;
+  }
+  if (facts.annotation) {
+    const meta = compiledMeta.annotationHandles[facts.annotation.family];
+    const entry: LoadedAnnotation = {
+      id: facts.annotation.id,
+      family: facts.annotation.family,
+      empty: facts.annotation.empty ?? meta?.empty ?? 'delete',
+      cardinality: meta?.cardinality === 'one' ? 'one' : 'many',
+      fields: facts.annotation.fields ?? {},
+      protectedTargetIds: [...(facts.annotation.protectedTargetIds ?? [])],
+    };
+    const index = annotations.findIndex((candidate) => candidate.id === entry.id);
+    if (index >= 0) annotations[index] = entry;
+    else annotations.push(entry);
+  }
+  let family = state.family;
+  if (plan.operation?.kind === 'text.apply') {
+    family = applyTextOperation(state.family, plan.operation.operation);
+  } else if (plan.operation?.kind === 'text.replace') {
+    for (const operation of plan.operation.operations) {
+      family = applyTextOperation(family, operation);
+    }
+  }
+  return {
+    family,
+    annotations,
+    ranges: (facts.ranges ?? []).map((entry: LoadedRange) => ({
+      annotationId: entry.annotationId,
+      start: entry.start,
+      end: entry.end,
+    })),
+    structureVersion: plan.after.structuralRevision,
+  };
+}
+
+function planCompoundStep(prelude: V9Prelude, state: CompoundState, step: V9EditLoose): unknown {
+  const { name, fieldName, command, compiledMeta } = prelude;
+  const fail = (error: unknown): never => {
+    const err = error as Error & { code?: string };
+    throw new ValidationError(`${name}.${fieldName}.operation ${err.message}`, err.code ? { code: err.code } : undefined);
+  };
+  const handle = eventHandles.native(name, fieldName, 'operated');
+  const documentId = command.id;
+  try {
+    if (step.kind === 'text.insert' || step.kind === 'text.delete' || step.kind === 'text.replace') {
+      const editOverlapByFamily: Record<string, EditOverlapBehavior> = {};
+      for (const [familyName, meta] of Object.entries(compiledMeta.annotationHandles as Record<string, any>)) {
+        if (meta.editOverlap) editOverlapByFamily[familyName] = meta.editOverlap;
+      }
+      const annotationFields = new Map(state.annotations.map((annotation) => [annotation.id, annotation.fields]));
+      const plannerEdit = step.kind === 'text.insert'
+        ? { kind: step.kind, at: { offset: step.at!.offset, affinity: step.at!.affinity }, text: step.text }
+        : { kind: step.kind, from: { offset: step.from!.offset, affinity: step.from!.affinity }, to: { offset: step.to!.offset, affinity: step.to!.affinity }, text: step.text };
+      const plan = planTextOffsetEdit({
+        documentId, structureVersion: state.structureVersion, family: state.family,
+        actor: prelude.actor, lamport: textFamilyMaxLamport(state.family) + 1,
+        edit: plannerEdit as any, annotations: state.annotations, ranges: state.ranges,
+        editOverlapByFamily, annotationFields,
+      });
+      return { handle, type: handle.type, scope: prelude.documentScope, data: plan };
+    }
+    if (step.kind === 'annotation.apply') {
+      const familyMeta = compiledMeta.annotationHandles[step.annotation!.family];
+      if (!familyMeta) throw new ValidationError(`${name}.${fieldName}.operation unknown annotation family`, { code: 'position-invalid' });
+      const plan = planTextRangeApply({
+        documentId, structureVersion: state.structureVersion, family: state.family,
+        annotation: {
+          id: step.annotation!.id,
+          family: step.annotation!.family,
+          empty: familyMeta.empty,
+          fields: step.annotation!.fields ?? {},
+          protectedTargetIds: Array.isArray(step.annotation!.protectedTargetIds) ? [...step.annotation!.protectedTargetIds].sort() : [],
+        },
+        from: { offset: step.from!.offset, affinity: step.from!.affinity },
+        to: { offset: step.to!.offset, affinity: step.to!.affinity },
+        ranges: state.ranges,
+        actorId: prelude.principal?.id ?? '',
+        cardinality: familyMeta.cardinality,
+        sameFamilyAnnotationIds: new Set(state.annotations.filter((candidate) => candidate.family === step.annotation!.family).map((candidate) => candidate.id)),
+      });
+      return { handle, type: handle.type, scope: prelude.documentScope, data: plan };
+    }
+    if (step.kind === 'annotation.update') {
+      const target = state.annotations.find((annotation) => annotation.id === step.annotationId);
+      if (!target || !step.annotationId) throw new ValidationError(`${name}.${fieldName}.operation annotation not found`);
+      const familyMeta = compiledMeta.annotationHandles[target.family];
+      if (!familyMeta) throw new ValidationError(`${name}.${fieldName}.operation unknown annotation family`, { code: 'position-invalid' });
+      const plan = planAnnotationUpdate({
+        documentId, structureVersion: state.structureVersion, family: state.family,
+        target: { id: target.id, family: target.family, empty: target.empty, protectedTargetIds: target.protectedTargetIds, fields: target.fields },
+        fields: step.fields ?? {},
+        annotations: state.annotations, ranges: state.ranges,
+        actorId: prelude.principal?.id ?? '',
+        cardinality: familyMeta.cardinality,
+        sameFamilyAnnotationIds: new Set(state.annotations.filter((candidate) => candidate.family === target.family).map((candidate) => candidate.id)),
+        selection: step.from && step.to
+          ? { startOffset: step.from.offset, startAffinity: step.from.affinity, endOffset: step.to.offset, endAffinity: step.to.affinity }
+          : null,
+      });
+      return { handle, type: handle.type, scope: prelude.documentScope, data: plan };
+    }
+    if (step.kind === 'annotation.remove') {
+      const plan = planAnnotationRemove({
+        documentId, structureVersion: state.structureVersion, family: state.family,
+        annotationId: step.annotationId as string, annotations: state.annotations, ranges: state.ranges,
+      });
+      return { handle, type: handle.type, scope: prelude.documentScope, data: plan };
+    }
+  } catch (error) {
+    if (error instanceof ValidationError) throw error;
+    return fail(error);
+  }
+  throw new ValidationError(`${name}.${fieldName}.operation compound step kind '${step.kind}' is not supported`, { code: 'position-invalid' });
+}
+
+async function admitOneStep(prelude: V9Prelude, edit: V9EditLoose): Promise<unknown[]> {
   if (edit.kind === 'text.insert' || edit.kind === 'text.delete' || edit.kind === 'text.replace') {
     return admitTextEdit({ ...prelude, edit });
   }
@@ -812,4 +944,38 @@ export async function admitV9AnnotatedTextEdit(ctx: V9AdmitContext): Promise<unk
     return admitAnnotationPaste({ ...prelude, edit });
   }
   throw new ValidationError(`${prelude.name}.${prelude.fieldName}.operation block-era edit '${edit.kind}' is not supported (issue #33)`, { code: 'position-invalid' });
+}
+
+async function admitV9CompoundEdit(ctx: V9AdmitContext): Promise<unknown[]> {
+  const edits = ctx.command.edit.edits ?? [];
+  if (edits.length === 0) {
+    throw new ValidationError(`${ctx.name}.${ctx.fieldName}.operation compound edit requires at least one step`, { code: 'position-invalid' });
+  }
+  const step0Command: V9Command = { ...ctx.command, edit: edits[0]! };
+  const prelude = await assertV9AuthoringPrelude({ ...ctx, command: step0Command });
+  if (parsedRedactions(prelude.position).length > 0) {
+    throw new ValidationError(`${ctx.name}.${ctx.fieldName}.operation compound edits are not supported under redaction`, { code: 'position-redacted' });
+  }
+  const events = [...(await admitOneStep(prelude, edits[0]!))];
+  let state: CompoundState = {
+    family: prelude.family,
+    annotations: loadAnnotations({ db: prelude.db, prefix: prelude.prefix, compiledMeta: prelude.compiledMeta, documentId: step0Command.id }),
+    ranges: loadRanges({ db: prelude.db, prefix: prelude.prefix, documentId: step0Command.id }),
+    structureVersion: prelude.state.structure_version,
+  };
+  state = advanceCompoundState(state, (events[0] as any).data, prelude.compiledMeta);
+  for (let index = 1; index < edits.length; index += 1) {
+    const event = planCompoundStep(prelude, state, edits[index]!);
+    events.push(event);
+    state = advanceCompoundState(state, (event as any).data, prelude.compiledMeta);
+  }
+  return events;
+}
+
+export async function admitV9AnnotatedTextEdit(ctx: V9AdmitContext): Promise<unknown[]> {
+  if (ctx.command.edit.kind === 'compound') {
+    return admitV9CompoundEdit(ctx);
+  }
+  const prelude = await assertV9AuthoringPrelude(ctx);
+  return admitOneStep(prelude, prelude.command.edit);
 }

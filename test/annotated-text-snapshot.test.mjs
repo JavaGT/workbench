@@ -21,9 +21,6 @@ registerAnnotatedTextContract(`${suffix}Measurement`, Object.freeze({ kind: 'mea
 registerAnnotatedTextStructuralExtension(`${suffix}Measurement`, Object.freeze({
   version: 1,
   validate: function validate() {},
-  edit: function edit() {},
-  partition: function partition() {},
-  combine: function combine() {},
 }));
 registerAnnotatedTextContract(`${suffix}Query`, Object.freeze({ kind: 'measurement-query' }));
 

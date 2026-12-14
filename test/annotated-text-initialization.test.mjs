@@ -15,11 +15,7 @@ import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 registerAnnotatedTextContract('sourceInit', Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension('sourceInit', Object.freeze({
   version: 1,
-  validate() {}, edit() {},
-  partition({ blockText, utf16Offset, payload }) {
-    return Object.freeze({ version: 1, leftPayload: Object.freeze({ ...payload, text: blockText.slice(0, utf16Offset) }), rightPayload: Object.freeze({ ...payload, text: blockText.slice(utf16Offset) }) });
-  },
-  combine({ left, right }) { return Object.freeze({ version: 1, payload: Object.freeze({ text: `${left?.payload.text ?? ''}${right?.payload.text ?? ''}` }) }); },
+  validate() {},
 }));
 
 const externalReferences = defineSqliteSchema({

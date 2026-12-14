@@ -17,7 +17,7 @@ import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 
 registerAnnotatedTextContract('httpDeliveryMeasurement', Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension('httpDeliveryMeasurement', Object.freeze({
-  version: 1, validate() {}, edit() {}, partition() {}, combine() {},
+  version: 1, validate() {},
 }));
 
 // Typing is a latency-sensitive interaction. These tests guard the annotated

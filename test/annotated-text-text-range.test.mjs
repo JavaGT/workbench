@@ -17,9 +17,6 @@ registerAnnotatedTextContract('sourceInit', Object.freeze({ kind: 'measurement' 
 registerAnnotatedTextStructuralExtension('sourceInit', Object.freeze({
   version: 1,
   validate: function validate() {},
-  edit: function edit() {},
-  partition: function partition() { return Object.freeze({ version: 1, leftPayload: null, rightPayload: null }); },
-  combine: function combine() { return Object.freeze({ version: 1, payload: null }); },
 }));
 
 function rangeDoc() {

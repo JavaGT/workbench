@@ -15,9 +15,6 @@ registerAnnotatedTextContract('exportAuthorizationMeasurement', Object.freeze({ 
 registerAnnotatedTextStructuralExtension('exportAuthorizationMeasurement', Object.freeze({
   version: 1,
   validate: function validate() {},
-  edit: function edit() {},
-  partition: function partition() {},
-  combine: function combine() {},
 }));
 
 test('canonical export is bound to the declared owning Project and its current admin capability', async (t) => {

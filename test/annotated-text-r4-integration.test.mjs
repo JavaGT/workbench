@@ -18,31 +18,6 @@ registerAnnotatedTextContract('sourceInit', Object.freeze({ kind: 'measurement' 
 registerAnnotatedTextStructuralExtension('sourceInit', Object.freeze({
   version: 1,
   validate: function validate() {},
-  edit: function edit() {},
-  partition: function partition(input) {
-    const blockText = input.blockText;
-    const offset = input.utf16Offset;
-    const payload = input.payload;
-    if (payload.fail === true) throw new Error('partition failure');
-    const leftText = blockText.slice(0, offset);
-    const rightText = blockText.slice(offset);
-    return Object.freeze({
-      version: 1,
-      leftPayload: Object.freeze({ ...payload, text: leftText, offset }),
-      rightPayload: Object.freeze({ ...payload, text: rightText, offset }),
-    });
-  },
-  combine: function combine(input) {
-    if (input.left !== null && input.right !== null) {
-      return Object.freeze({
-        version: 1,
-        payload: Object.freeze({ text: input.left.payload.text + input.right.payload.text }),
-      });
-    }
-    if (input.left !== null) return Object.freeze({ version: 1, payload: input.left.payload });
-    if (input.right !== null) return Object.freeze({ version: 1, payload: input.right.payload });
-    return Object.freeze({ version: 1, payload: null });
-  },
 }));
 
 function r4Doc({

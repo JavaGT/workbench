@@ -15,7 +15,7 @@ import { createAnnotatedTextHttpSession } from '../public/workbench-annotated-br
 const user = { type: 'user', id: 'u1', attributes: {} };
 registerAnnotatedTextContract('httpDeliveryMeasurement', Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension('httpDeliveryMeasurement', Object.freeze({
-  version: 1, validate() {}, edit() {}, partition() {}, combine() {},
+  version: 1, validate() {},
 }));
 
 function project() {

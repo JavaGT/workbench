@@ -17,11 +17,6 @@ import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 const extension = {
   version: 1,
   validate() {},
-  edit() {},
-  partition({ blockText, utf16Offset, payload }) {
-    return { version: 1, leftPayload: { ...payload, text: blockText.slice(0, utf16Offset) }, rightPayload: { ...payload, text: blockText.slice(utf16Offset) } };
-  },
-  combine({ left, right }) { return { version: 1, payload: { text: `${left?.payload?.text ?? ''}${right?.payload?.text ?? ''}` } }; },
 };
 registerAnnotatedTextContract('r8IntegrationSource', Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension('r8IntegrationSource', Object.freeze(extension));

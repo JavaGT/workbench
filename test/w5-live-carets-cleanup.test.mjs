@@ -25,7 +25,7 @@ const CARET_EXT = 'w5CaretCleanup';
 registerAnnotatedTextContract(CARET_EXT, Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension(CARET_EXT, Object.freeze({
   version: 1,
-  validate() {}, edit() {}, partition() {}, combine() {},
+  validate() {},
 }));
 
 function caretEntity() {

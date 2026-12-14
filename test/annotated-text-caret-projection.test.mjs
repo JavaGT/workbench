@@ -6,7 +6,7 @@ import { projectAnnotatedTextCaretForRecipient, registerAnnotatedTextStructuralE
 
 const extension = 'caretProjectionMeasurement';
 registerAnnotatedTextContract(extension, Object.freeze({ kind: 'measurement' }));
-registerAnnotatedTextStructuralExtension(extension, Object.freeze({ version: 1, validate: function validate() {}, edit: function edit() {}, partition: function partition() {}, combine: function combine() {} }));
+registerAnnotatedTextStructuralExtension(extension, Object.freeze({ version: 1, validate: function validate() {} }));
 
 function descriptor() {
   const Doc = entity('CaretProjectionDoc', {

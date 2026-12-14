@@ -7,7 +7,7 @@ import { createAnnotatedTextHttpSession, materializeAnnotatedTextSnapshot, openA
 
 registerAnnotatedTextContract('liveSessionMeasurement', Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension('liveSessionMeasurement', Object.freeze({
-  version: 1, validate() {}, edit() {}, partition() {}, combine() {},
+  version: 1, validate() {},
 }));
 const Document = entity('LiveDocument', {
   project: ref('Project'), owner: ref('User'), body: annotatedText({

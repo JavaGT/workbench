@@ -835,14 +835,19 @@ function advanceCompoundState(state: CompoundState, plan: any, compiledMeta: any
       family = applyTextOperation(family, operation);
     }
   }
+  // Planners move the just-touched annotation last; DB reads come back in
+  // (annotation_id, ordinal) order. Normalize the carried ranges to the DB
+  // order so later steps plan against the same sequence projection sees.
+  const ranges: LoadedRange[] = (facts.ranges ?? []).map((entry: LoadedRange) => ({
+    annotationId: entry.annotationId,
+    start: entry.start,
+    end: entry.end,
+  }));
+  ranges.sort((a: LoadedRange, b: LoadedRange) => (a.annotationId < b.annotationId ? -1 : a.annotationId > b.annotationId ? 1 : 0));
   return {
     family,
     annotations,
-    ranges: (facts.ranges ?? []).map((entry: LoadedRange) => ({
-      annotationId: entry.annotationId,
-      start: entry.start,
-      end: entry.end,
-    })),
+    ranges,
     structureVersion: plan.after.structuralRevision,
   };
 }

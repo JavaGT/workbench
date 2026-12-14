@@ -25,7 +25,7 @@ import { createTextState, applyTextOp, textCheckpoint } from '../build/annotated
 import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 
 registerAnnotatedTextContract('anchoredWireM', Object.freeze({ kind: 'measurement' }));
-registerAnnotatedTextStructuralExtension('anchoredWireM', Object.freeze({ version: 1, validate() {}, edit() {}, partition() {}, combine() {} }));
+registerAnnotatedTextStructuralExtension('anchoredWireM', Object.freeze({ version: 1, validate() {} }));
 
 const ACTOR = 'a'.repeat(32);
 

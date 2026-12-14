@@ -13,7 +13,7 @@ import { withAuthoringBinding } from './annotated-text-authoring-fixture.mjs';
 const principal = { type: 'user', id: 'viewer', attributes: {} };
 registerAnnotatedTextContract('recipientReadMeasurement', Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension('recipientReadMeasurement', Object.freeze({
-  version: 1, validate() {}, edit() {}, partition() {}, combine() {},
+  version: 1, validate() {},
 }));
 
 function deferred() {

@@ -7,7 +7,7 @@ import { registerAnnotatedTextContract, registerAnnotatedTextStructuralExtension
 import { projectAnnotatedTextForRecipient, authoringRedactionsForRecipient } from '../build/annotated-text-recipient-projection.mjs';
 
 registerAnnotatedTextContract('m', Object.freeze({ kind: 'measurement' }));
-registerAnnotatedTextStructuralExtension('m', Object.freeze({ version: 1, validate() {}, edit() {}, partition() {}, combine() {} }));
+registerAnnotatedTextStructuralExtension('m', Object.freeze({ version: 1, validate() {} }));
 
 const accessOwnerOnly = async ({ is }) => (await is.owner()) ? grant(read) : grant();
 

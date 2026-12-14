@@ -14,9 +14,6 @@ registerAnnotatedTextContract(ext, Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension(ext, Object.freeze({
   version: 1,
   validate: function validate() {},
-  edit: function edit() {},
-  partition: function partition() {},
-  combine: function combine() {},
 }));
 
 function makeEntity() {

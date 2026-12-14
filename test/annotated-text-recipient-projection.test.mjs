@@ -7,10 +7,10 @@ import { createAnnotatedTextRecipientSource, projectAnnotatedTextRecipient } fro
 
 const suffix = 'recipientProjection';
 registerAnnotatedTextContract(`${suffix}Measurement`, Object.freeze({ kind: 'measurement' }));
-registerAnnotatedTextStructuralExtension(`${suffix}Measurement`, Object.freeze({ version: 1, validate: function validate() {}, edit: function edit() {}, partition: function partition() {}, combine: function combine() {} }));
+registerAnnotatedTextStructuralExtension(`${suffix}Measurement`, Object.freeze({ version: 1, validate: function validate() {} }));
 registerAnnotatedTextContract(`${suffix}SafeMeasurement`, Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension(`${suffix}SafeMeasurement`, Object.freeze({
-  version: 1, validate: function validate() {}, edit: function edit() {}, partition: function partition() {}, combine: function combine() {},
+  version: 1, validate: function validate() {},
   projectForRecipient: function projectForRecipient(input) {
     if (input.measurements.some((m) => m.payload?.dropForRecipient === true)) return undefined;
     return [{

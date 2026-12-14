@@ -547,11 +547,7 @@ test('A10: app.prepareSchema upgrades a legacy authoring schema via the built-in
   registerAnnotatedTextContract('checkpointA10Measurement', Object.freeze({ kind: 'measurement' }));
   registerAnnotatedTextStructuralExtension('checkpointA10Measurement', Object.freeze({
     version: 1,
-    validate() {}, edit() {},
-    partition({ blockText, utf16Offset, payload }) {
-      return Object.freeze({ version: 1, leftPayload: Object.freeze({ ...payload, text: blockText.slice(0, utf16Offset) }), rightPayload: Object.freeze({ ...payload, text: blockText.slice(utf16Offset) }) });
-    },
-    combine({ left, right }) { return Object.freeze({ version: 1, payload: Object.freeze({ text: `${left?.payload.text ?? ''}${right?.payload.text ?? ''}` }) }); },
+    validate() {},
   }));
   const db = new DatabaseSync(':memory:');
   // Legacy authoring tables (pre-dedup shape) AND the parent entity table. The

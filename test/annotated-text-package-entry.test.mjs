@@ -54,9 +54,6 @@ registerAnnotatedTextContract(extension, Object.freeze({ kind: 'measurement' }))
 registerAnnotatedTextStructuralExtension(extension, Object.freeze({
   version: 1,
   validate: function validate() {},
-  edit: function edit() {},
-  partition: function partition() {},
-  combine: function combine() {},
 }));
 
 test('annotated-text subpath .d.ts value exports match the runtime package entry', () => {

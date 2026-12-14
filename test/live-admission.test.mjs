@@ -12,9 +12,6 @@ registerAnnotatedTextContract(caretAdmissionMeasurement, Object.freeze({ kind: '
 registerAnnotatedTextStructuralExtension(caretAdmissionMeasurement, Object.freeze({
   version: 1,
   validate: function validate() {},
-  edit: function edit() {},
-  partition: function partition() {},
-  combine: function combine() {},
 }));
 
 function annotatedEntity() {

@@ -1002,12 +1002,43 @@ export interface AnnotatedTextRemoveAnnotationCommand extends AnnotatedTextComma
   readonly kind: 'annotation.remove';
   readonly annotationId: string;
 }
+/** Offset-only position used by compound steps after the first: steps resolve against the evolving in-memory document, so no position token is carried. */
+export interface AnnotatedTextOffsetPosition {
+  readonly offset: number;
+  readonly affinity: 'left' | 'right';
+}
+export type AnnotatedTextCompoundStep =
+  | { readonly kind: 'text.insert'; readonly at: AnnotatedTextOffsetPosition; readonly text: string }
+  | { readonly kind: 'text.delete'; readonly from: AnnotatedTextOffsetPosition; readonly to: AnnotatedTextOffsetPosition }
+  | { readonly kind: 'text.replace'; readonly from: AnnotatedTextOffsetPosition; readonly to: AnnotatedTextOffsetPosition; readonly text: string }
+  | { readonly kind: 'annotation.apply'; readonly annotation: AnnotatedTextActionAnnotation; readonly from: AnnotatedTextOffsetPosition; readonly to: AnnotatedTextOffsetPosition }
+  | { readonly kind: 'annotation.update'; readonly annotationId: string; readonly fields?: Readonly<Record<string, unknown>>; readonly from?: AnnotatedTextOffsetPosition; readonly to?: AnnotatedTextOffsetPosition }
+  | { readonly kind: 'annotation.remove'; readonly annotationId: string };
+/**
+ * Atomic multi-step structural edit: steps are admitted sequentially
+ * against the evolving document inside one transaction and commit or roll
+ * back together. The first step carries full position tokens like a single
+ * operation; later steps use offset-only positions. Bounded to 2048 steps;
+ * `annotation.paste` is not supported inside a compound.
+ */
+export type AnnotatedTextCompoundFirstStep =
+  | Omit<AnnotatedTextInsertCommand, 'id' | 'authoring'>
+  | Omit<AnnotatedTextDeleteCommand, 'id' | 'authoring'>
+  | Omit<AnnotatedTextReplaceCommand, 'id' | 'authoring'>
+  | Omit<AnnotatedTextApplyAnnotationCommand, 'id' | 'authoring'>
+  | Omit<AnnotatedTextRemoveAnnotationCommand, 'id' | 'authoring'>;
+export interface AnnotatedTextCompoundCommand extends AnnotatedTextCommandBase {
+  readonly kind: 'compound';
+  readonly edits: readonly [AnnotatedTextCompoundFirstStep, ...AnnotatedTextCompoundStep[]];
+}
+
 export type AnnotatedTextOperationCommand =
   | AnnotatedTextInsertCommand
   | AnnotatedTextDeleteCommand
   | AnnotatedTextReplaceCommand
   | AnnotatedTextApplyAnnotationCommand
-  | AnnotatedTextRemoveAnnotationCommand;
+  | AnnotatedTextRemoveAnnotationCommand
+  | AnnotatedTextCompoundCommand;
 
 /** One post-edit range, measured in UTF-16 offsets relative to the region start. */
 export interface AnnotatedTextRegionRelativeRange {

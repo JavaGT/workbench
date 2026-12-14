@@ -104,14 +104,36 @@ test('clearing the authorizer stops policing prepare', () => {
   }
 });
 
-test('exec is not policed by the simulated authorizer', () => {
+test('exec is policed by the simulated authorizer while one is set', () => {
   const db = memoryDb();
   try {
-    db.setAuthorizer(() => 1);
+    db.setAuthorizer(recordingAuthorizer([], (actionCode) => (actionCode === SQLITE_INSERT ? 1 : SQLITE_OK)));
+    assert.throws(() => db.exec("INSERT INTO notes (id, title) VALUES ('blocked', 'x')"), /authorizer denied notes/);
+    db.setAuthorizer(recordingAuthorizer([]));
     db.exec("INSERT INTO notes (id, title) VALUES ('free', 'pass')");
     db.setAuthorizer(null);
     const row = db.prepare('SELECT title FROM notes WHERE id = ?').get('free');
     assert.equal(row.title, 'pass');
+  } finally {
+    db.close();
+  }
+});
+
+test('multi-statement strings are policed segment by segment', () => {
+  const db = memoryDb();
+  try {
+    const seen = [];
+    db.setAuthorizer(recordingAuthorizer(seen, (actionCode, arg1) =>
+      actionCode === SQLITE_DELETE && arg1 === 'owned' ? 1 : SQLITE_OK));
+    assert.throws(
+      () => db.exec("INSERT INTO notes (id) VALUES ('a'); DELETE FROM owned"),
+      /authorizer denied owned/,
+    );
+    assert.ok(seen.some((a) => a.actionCode === SQLITE_INSERT && a.arg1 === 'notes'));
+    assert.ok(seen.some((a) => a.actionCode === SQLITE_DELETE && a.arg1 === 'owned'));
+    db.setAuthorizer(null);
+    const row = db.prepare('SELECT COUNT(*) AS n FROM notes').get();
+    assert.equal(row.n, 0, 'denied multi-statement exec never reaches the engine');
   } finally {
     db.close();
   }

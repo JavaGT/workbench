@@ -14,11 +14,11 @@
 //   4. `db.location()`, `db.isTransaction` (`db.inTransaction`), `db.isOpen`,
 //      and WAL-draining `db.close()` (`PRAGMA wal_checkpoint(TRUNCATE)` on
 //      writable file databases before closing, preventing macOS WAL leftovers).
-//      `setAuthorizer` is simulated at `prepare()` time because bun:sqlite
-//      has no `sqlite3_set_authorizer`: the statement is parsed into
-//      authorizer actions and the callback decides per action, fail-closed
-//      on statements the parser cannot recognize. `exec()` is not policed.
-//      A real engine authorizer, when present, is forwarded to instead.
+//      `setAuthorizer` is simulated at `prepare()`/`exec()` time because
+//      bun:sqlite has no `sqlite3_set_authorizer`: statements are parsed
+//      into authorizer actions and the callback decides per action,
+//      fail-closed on statements the parser cannot recognize. A real
+//      engine authorizer, when present, is forwarded to instead.
 //   5. Online WAL-safe `backupDatabase()` via `VACUUM INTO` into a sibling temp
 //      file, published by one atomic rename (with proper SQL string quoting and
 //      temp-file cleanup on error). A pre-existing destination is never removed
@@ -28,7 +28,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { renameSync, rmSync } from 'node:fs';
-import { setForeignKeys, statementActionsForAuthorizer, SQLITE_OK, type DbHandle, type SqliteAuthorizerCallback } from './driver.ts';
+import { setForeignKeys, statementActionList, SQLITE_OK, type DbHandle, type SqliteAuthorizerCallback } from './driver.ts';
 
 export type { SqliteAuthorizerCallback };
 
@@ -264,20 +264,24 @@ class BunSqliteDatabase implements SqliteDatabase {
 
   exec(sql: string): void {
     this.#assertOpen();
+    if (this.#authorizer) this.#enforceAuthorizer(sql);
     this.#raw.exec(sql);
+  }
+
+  #enforceAuthorizer(sql: string): void {
+    if (!this.#authorizer) return;
+    const actions = statementActionList(sql);
+    if (actions === null) throw new Error('SQLite authorizer denied an unrecognized statement');
+    for (const action of actions) {
+      if (this.#authorizer(action.actionCode, action.arg1, action.arg2, 'main', null) !== SQLITE_OK) {
+        throw new Error(`SQLite authorizer denied ${action.arg1 ?? 'statement'} (action ${action.actionCode})`);
+      }
+    }
   }
 
   prepare(sql: string): SqliteStatement {
     this.#assertOpen();
-    if (this.#authorizer) {
-      const actions = statementActionsForAuthorizer(sql);
-      if (actions === null) throw new Error('SQLite authorizer denied an unrecognized statement');
-      for (const action of actions) {
-        if (this.#authorizer(action.actionCode, action.arg1, action.arg2, 'main', null) !== SQLITE_OK) {
-          throw new Error(`SQLite authorizer denied ${action.arg1 ?? 'statement'} (action ${action.actionCode})`);
-        }
-      }
-    }
+    this.#enforceAuthorizer(sql);
     return new BunSqliteStatement(this.#raw.prepare(sql));
   }
 

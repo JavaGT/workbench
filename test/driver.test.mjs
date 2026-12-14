@@ -293,21 +293,35 @@ test('wrapDriver installs a simulated authorizer on adopted handles without one'
 
 test('wrapDriver installs the simulated authorizer on a bare bun-shaped handle', () => {
   const statements = [];
+  const execs = [];
+  const queries = [];
   const fake = {
     inTransaction: false,
-    exec() {},
+    exec(sql) { execs.push(sql); },
+    query(sql) { queries.push(sql); return { run() {}, get() {}, all() {} }; },
     prepare(sql) { statements.push(sql); return { run() {}, get() {}, all() {} }; },
   };
   const wrapped = wrapDriver(fake);
   assert.equal(typeof wrapped.setAuthorizer, 'function');
+  execs.length = 0;
+  queries.length = 0;
   const seen = [];
-  wrapped.setAuthorizer((actionCode, arg1) => { seen.push([actionCode, arg1]); return actionCode === 18 ? 1 : 0; });
+  wrapped.setAuthorizer((actionCode, arg1) => { seen.push([actionCode, arg1]); return actionCode === 18 || actionCode === 9 ? 1 : 0; });
   wrapped.prepare('SELECT id FROM notes');
   assert.throws(() => wrapped.prepare('INSERT INTO notes (id) VALUES (?)'), /authorizer denied notes/);
   assert.deepEqual(statements, ['SELECT id FROM notes'], 'denied statement never reaches the handle prepare');
+  assert.throws(() => wrapped.exec('INSERT INTO notes (id) VALUES (1)'), /authorizer denied notes/);
+  assert.throws(() => wrapped.query('INSERT INTO notes (id) VALUES (1)'), /authorizer denied notes/);
+  assert.throws(() => wrapped.query('SELECT id FROM notes; DELETE FROM notes'), /authorizer denied notes/);
+  assert.deepEqual(execs, [], 'denied exec never reaches the handle');
+  assert.deepEqual(queries, [], 'denied query never reaches the handle');
   wrapped.setAuthorizer(null);
   wrapped.prepare('INSERT INTO notes (id) VALUES (?)');
+  wrapped.exec('INSERT INTO notes (id) VALUES (1)');
+  wrapped.query('SELECT id FROM notes');
   assert.deepEqual(statements, ['SELECT id FROM notes', 'INSERT INTO notes (id) VALUES (?)']);
+  assert.deepEqual(execs, ['INSERT INTO notes (id) VALUES (1)']);
+  assert.deepEqual(queries, ['SELECT id FROM notes']);
 });
 
 test('wrapDriver normalizes adopted Bun statement get() misses from null to undefined', () => {

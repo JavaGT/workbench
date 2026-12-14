@@ -481,6 +481,27 @@ export function statementActionsForAuthorizer(sql: string): AuthorizedAction[] |
   return actions;
 }
 
+// Multi-statement strings must be policed segment by segment: parsing only
+// the leading statement would let a stacked INSERT;DELETE slip its second
+// half past the callback. String literals are blanked before splitting so
+// a semicolon inside a literal cannot forge a segment boundary.
+export function statementActionList(sql: string): AuthorizedAction[] | null {
+  const withoutStringLiterals = sql.replace(/'(?:''|[^'])*'/g, "''");
+  const cleaned = stripSqlComments(withoutStringLiterals);
+  const segments = cleaned
+    .split(';')
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0);
+  if (segments.length === 0) return null;
+  const actions: AuthorizedAction[] = [];
+  for (const segment of segments) {
+    const segmentActions = statementActionsForAuthorizer(segment);
+    if (segmentActions === null) return null;
+    actions.push(...segmentActions);
+  }
+  return actions;
+}
+
 export type SqliteAuthorizerCallback = (
   actionCode: number,
   arg1: string | null,
@@ -493,19 +514,32 @@ export type SqliteAuthorizerCallback = (
  * Give an adopted raw handle (e.g. a consumer-supplied bun:sqlite Database)
  * the same simulated authorizer the Bun driver facade provides: when the
  * handle has no working `setAuthorizer`, install one that polices
- * `prepare()` by parsing statements into authorizer actions, fail-closed
- * on unrecognized statements. Handles that already expose `setAuthorizer`
- * (real engine support or a prior install) are left untouched.
+ * `prepare()`, `query()`, and `exec()` by parsing statements into
+ * authorizer actions, fail-closed on unrecognized statements. Handles
+ * that already expose `setAuthorizer` (real engine support or a prior
+ * install) are left untouched.
  */
 export function attachSimulatedAuthorizer(db: DbHandle): void {
   const target = db as DbHandle & {
     prepare: (sql: string) => unknown;
+    exec?: (...args: unknown[]) => unknown;
+    query?: (...args: unknown[]) => unknown;
     setAuthorizer?: (callback: SqliteAuthorizerCallback | null) => void;
   };
   if (typeof target.setAuthorizer === 'function' || typeof target.prepare !== 'function') return;
   const originalPrepare = target.prepare.bind(target);
   const normalizedStatements = new WeakSet<object>();
   let authorizer: SqliteAuthorizerCallback | null = null;
+  const enforceAuthorizer = (sql: string): void => {
+    if (!authorizer) return;
+    const actions = statementActionList(sql);
+    if (actions === null) throw new Error('SQLite authorizer denied an unrecognized statement');
+    for (const action of actions) {
+      if (authorizer(action.actionCode, action.arg1, action.arg2, 'main', null) !== SQLITE_OK) {
+        throw new Error(`SQLite authorizer denied ${action.arg1 ?? 'statement'} (action ${action.actionCode})`);
+      }
+    }
+  };
   Object.defineProperty(target, 'setAuthorizer', {
     configurable: true,
     value: (callback: SqliteAuthorizerCallback | null): void => {
@@ -515,18 +549,32 @@ export function attachSimulatedAuthorizer(db: DbHandle): void {
   Object.defineProperty(target, 'prepare', {
     configurable: true,
     value: (sql: string): unknown => {
-      if (authorizer) {
-        const actions = statementActionsForAuthorizer(sql);
-        if (actions === null) throw new Error('SQLite authorizer denied an unrecognized statement');
-        for (const action of actions) {
-          if (authorizer(action.actionCode, action.arg1, action.arg2, 'main', null) !== SQLITE_OK) {
-            throw new Error(`SQLite authorizer denied ${action.arg1 ?? 'statement'} (action ${action.actionCode})`);
-          }
-        }
-      }
+      enforceAuthorizer(sql);
       return originalPrepare(sql);
     },
   });
+  if (typeof target.exec === 'function') {
+    const originalExec = target.exec.bind(target);
+    Object.defineProperty(target, 'exec', {
+      configurable: true,
+      writable: true,
+      value: (...args: unknown[]): unknown => {
+        enforceAuthorizer(String(args[0]));
+        return originalExec(...args);
+      },
+    });
+  }
+  if (typeof target.query === 'function') {
+    const originalQuery = target.query.bind(target);
+    Object.defineProperty(target, 'query', {
+      configurable: true,
+      writable: true,
+      value: (...args: unknown[]): unknown => {
+        enforceAuthorizer(String(args[0]));
+        return originalQuery(...args);
+      },
+    });
+  }
   // Adopted Bun handles return null from Statement.get() on a miss; the
   // DbHandle contract (and the Bun facade) normalize that to undefined.
   // Wrap prepare output so internal consumers see one miss shape.

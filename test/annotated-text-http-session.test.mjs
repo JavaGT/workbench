@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { annotatedText, annotation, entity, measurement, ref, registerAnnotatedTextContract } from '../build/index.mjs';
 import { registerAnnotatedTextStructuralExtension } from '../build/internal.mjs';
-import { createAnnotatedTextHttpSession, materializeAnnotatedTextSnapshot } from '../public/workbench-annotated-browser.mjs';
+import { createAnnotatedTextHttpSession, materializeAnnotatedTextSnapshot, openAnnotatedTextHttpSession, projectDocumentRanges } from '../public/workbench-annotated-browser.mjs';
 
 registerAnnotatedTextContract('liveSessionMeasurement', Object.freeze({ kind: 'measurement' }));
 registerAnnotatedTextStructuralExtension('liveSessionMeasurement', Object.freeze({
@@ -78,6 +78,71 @@ function setup({ revoked = false } = {}) {
   });
   return { session, requests, sources, revokeAccess: () => { accessRevoked = true; } };
 }
+
+function setupNamed() {
+  const requests = [];
+  let number = 0;
+  const session = createAnnotatedTextHttpSession({
+    baseUrl: 'https://example.test/live-delivery',
+    context: {
+      entityName: 'LiveDocument', fieldName: 'body', documentId: 'd1',
+      annotationFamilies: ['note'], measurements: ['words'],
+    },
+    createActionId: () => 'action-1',
+    fetchImpl: async (url, options) => {
+      if (options?.method === 'POST') {
+        if (url.includes('/authoring/ack')) return { ok: true, status: 200, json: async () => ({ ok: true, acknowledgedThrough: 1 }) };
+        requests.push(JSON.parse(options.body));
+        return { ok: true, status: 200, json: async () => ({ ok: true, actionId: 'action-1', confirmedThrough: 2 }) };
+      }
+      const cursor = ++number;
+      const body = snapshot();
+      return { ok: true, status: 200, json: async () => ({ kind: 'snapshot', snapshot: { body: body.body }, cursor, authoring: authoringEnvelope(cursor) }) };
+    },
+    eventSourceFactory: () => ({ close() {}, onmessage: null, onerror: null }),
+  });
+  return { session, requests };
+}
+
+test('named context opens a session with the same wire shape as handle context, without a historySession', async () => {
+  const { session, requests } = setupNamed();
+  await session.ready;
+  assert.equal(session.document.text, 'Hello');
+  assert.equal((await session.insert({ mutationId: 'm1', at: { offset: 1, affinity: 'right' }, text: 'x' })).ok, true);
+  assert.equal(requests[0].type, 'LiveDocument.body.operation');
+  session.close();
+});
+
+test('openAnnotatedTextHttpSession rejects and closes when ready exceeds readyTimeoutMs', async () => {
+  await assert.rejects(
+    openAnnotatedTextHttpSession({
+      baseUrl: 'https://example.test/live-delivery',
+      context: { entityName: 'LiveDocument', fieldName: 'body', documentId: 'd1' },
+      readyTimeoutMs: 25,
+      fetchImpl: () => new Promise(() => {}),
+      eventSourceFactory: () => ({ close() {}, onmessage: null, onerror: null }),
+    }),
+    /timed out after 25ms/,
+  );
+});
+
+test('projectDocumentRanges projects one family to offsets and sliced text in document order', () => {
+  const document = {
+    text: 'Hello world',
+    annotations: [
+      { id: 'a1', family: 'speech' },
+      { id: 'a2', family: 'note' },
+    ],
+    ranges: [
+      { annotationId: 'a2', start: 6, end: 11 },
+      { annotationId: 'a1', start: 0, end: 5 },
+    ],
+  };
+  assert.deepEqual(projectDocumentRanges(document, null, 'speech'), [
+    { annotationId: 'a1', start: 0, end: 5, text: 'Hello' },
+  ]);
+  assert.deepEqual(projectDocumentRanges(null, null, 'speech'), []);
+});
 
 test('document session bootstraps recipient snapshot and derives typed insert from its opaque token', async () => {
   const { session, requests } = setup();

@@ -248,3 +248,75 @@ export function assertNoFrameworkTableSql(sql: unknown): void {
     }
   }
 }
+
+// ---- schema inventory for host adoption/census gates ----
+//
+// Hosts that share one handle with pre-existing app tables classify the
+// observed sqlite_schema into owned vs external objects before adopting
+// externals or gating shadow/census decisions. That classification loop
+// is identical in every host; only the owned-name rules are host policy.
+
+export interface SchemaInventoryDb {
+  prepare(sql: string): { all(...params: unknown[]): unknown[] };
+}
+
+export interface SchemaInventory {
+  /** Declared owned names plus observed owned tables, de-duplicated case-insensitively. */
+  readonly ownedNames: readonly string[];
+  readonly externalOrdinary: readonly string[];
+  readonly externalVirtual: readonly { readonly name: string; readonly columns: readonly string[] }[];
+  /** Observed triggers whose base table is external (supplied outside this schema's lifecycle). */
+  readonly externalTriggers: readonly { readonly name: string }[];
+  /** Lower-cased names of every observed table. */
+  readonly existingTables: ReadonlySet<string>;
+}
+
+export function buildSchemaInventory(
+  db: SchemaInventoryDb,
+  options: {
+    readonly ownedNames?: readonly string[];
+    readonly isOwnedName?: (name: string) => boolean;
+  } = {},
+): SchemaInventory {
+  const declared = options.ownedNames ?? [];
+  const reserved = new Set(declared.map((name) => name.toLowerCase()));
+  const isOwned = (name: string): boolean => reserved.has(name.toLowerCase()) || (options.isOwnedName?.(name) ?? false);
+  const rows = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table'").all() as Array<{
+    readonly name: string;
+    readonly sql: string | null;
+  }>;
+  const externalOrdinary: string[] = [];
+  const externalVirtual: Array<{ name: string; columns: readonly string[] }> = [];
+  const observedOwned: string[] = [];
+  for (const row of rows) {
+    if (row.name.startsWith('sqlite_')) continue;
+    if (isOwned(row.name)) {
+      observedOwned.push(row.name);
+      continue;
+    }
+    if (/^CREATE\s+VIRTUAL\s+TABLE/i.test(row.sql ?? '')) {
+      const columns = (db.prepare(`PRAGMA table_info("${row.name.replace(/"/g, '""')}")`).all() as Array<{ name: string }>).map((column) => column.name);
+      externalVirtual.push({ name: row.name, columns });
+    } else {
+      externalOrdinary.push(row.name);
+    }
+  }
+  const ownedNames = [...new Map(
+    [...declared, ...observedOwned].map((name) => [name.toLowerCase(), name] as const),
+  ).values()];
+  const externalTableNames = new Set(externalOrdinary.map((name) => name.toLowerCase()));
+  const triggerRows = db.prepare("SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger'").all() as Array<{
+    readonly name: string;
+    readonly tbl_name: string;
+  }>;
+  const externalTriggers = triggerRows
+    .filter((row) => externalTableNames.has(row.tbl_name.toLowerCase()))
+    .map((row) => ({ name: row.name }));
+  return {
+    ownedNames,
+    externalOrdinary,
+    externalVirtual,
+    externalTriggers,
+    existingTables: new Set(rows.map((row) => row.name.toLowerCase())),
+  };
+}

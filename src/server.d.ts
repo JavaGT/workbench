@@ -529,6 +529,47 @@ export function declaredTableNames(
 /** Reject SQL that references a framework-owned table (FROM/JOIN/INTO/UPDATE/TABLE/USING). */
 export function assertNoFrameworkTableSql(sql: string): void;
 
+export interface SchemaInventoryDb {
+  prepare(sql: string): { all(...params: unknown[]): unknown[] };
+}
+export interface SchemaInventory {
+  readonly ownedNames: readonly string[];
+  readonly externalOrdinary: readonly string[];
+  readonly externalVirtual: readonly { readonly name: string; readonly columns: readonly string[] }[];
+  readonly externalTriggers: readonly { readonly name: string }[];
+  readonly existingTables: ReadonlySet<string>;
+}
+/** Classify observed sqlite_schema objects into owned vs external for host adoption/census gates. */
+export function buildSchemaInventory(
+  db: SchemaInventoryDb,
+  options?: {
+    readonly ownedNames?: readonly string[];
+    readonly isOwnedName?: (name: string) => boolean;
+  },
+): SchemaInventory;
+
+export interface WorkbenchTestHarnessOptions {
+  readonly entities: readonly WorkbenchEntity[];
+  /** Existing handle to share; the harness opens (and closes) its own in-memory database when omitted. */
+  readonly db?: WorkbenchDatabase;
+  /** Fixture user assumed when the request carries no x-test-user header. */
+  readonly defaultUser?: string;
+  /** Silence app logging (level: error). */
+  readonly quiet?: boolean;
+}
+export interface WorkbenchTestHarness {
+  readonly app: import('../index.d.ts').WorkbenchApp;
+  readonly db: WorkbenchDatabase;
+  readonly origin: string;
+  principalOf(request: { readonly headers: unknown }): Principal;
+  principal(userId: string): Principal;
+  /** Per-user query client; parameterize with your `@workbench/client` QueryClient type for a typed return. */
+  queryAs<TClient = unknown>(userId: string): TClient;
+  close(): Promise<void>;
+}
+/** Boot an in-memory app for tests: fixture principal from x-test-user, live delivery, schema, ephemeral port. */
+export function createWorkbenchTestHarness(options: WorkbenchTestHarnessOptions): Promise<WorkbenchTestHarness>;
+
 // ---------------------------------------------------------------------------
 // Job types — both raw rows and the parsed runtime shape
 // ---------------------------------------------------------------------------
@@ -1216,6 +1257,38 @@ export function createSchemaReport(
   db: { prepare(sql: string): { all(...params: unknown[]): unknown[] } },
   census: ReadonlyMap<string, import('../index.d.ts').CensusEntry>,
 ): SchemaReport;
+
+/** Deterministic, content-derived action id for idempotent host backfill dispatches. */
+export function deterministicActionId(kind: string, ...parts: unknown[]): string;
+export interface EntitySyncDispatchRequest {
+  readonly actionId: string;
+  readonly type: string;
+  readonly scope?: string;
+  readonly principal: unknown;
+  readonly payload: Readonly<Record<string, unknown>>;
+}
+export type EntitySyncDispatchResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly failure: { readonly message: string } };
+export interface EntitySyncApp {
+  entity(name: string): {
+    findByIdFor(id: string, principal: unknown): Promise<Readonly<Record<string, unknown>> | null>;
+  };
+  dispatch(request: EntitySyncDispatchRequest): Promise<EntitySyncDispatchResult>;
+}
+/** Dispatch and throw with the failure message when the commit is refused. */
+export function dispatchOrThrow(app: EntitySyncApp, request: EntitySyncDispatchRequest): Promise<void>;
+/** Find-by-id + diff + deterministic create/update dispatch for one row. */
+export function upsertEntityRow(
+  app: EntitySyncApp,
+  input: {
+    readonly entity: string;
+    readonly id: string;
+    readonly row: Readonly<Record<string, unknown>>;
+    readonly scope?: string;
+    readonly principal: unknown;
+  },
+): Promise<'created' | 'updated' | 'unchanged'>;
 
 export interface SqliteStorageColumnDescription {
   readonly name: string;

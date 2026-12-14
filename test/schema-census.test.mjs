@@ -814,10 +814,12 @@ test('buildSchemaInventory classifies owned, external, virtual-table, and trigge
       isOwnedName: (name) => name.startsWith('Scope'),
     });
     assert.ok(inventory.externalOrdinary.includes('turns'));
-    assert.ok(!inventory.externalOrdinary.includes('ScopeProject'));
+    // Predicate-owned but undeclared tables stay adoptable as external
+    // (retired Scope* tables) while also listing as owned.
+    assert.ok(inventory.externalOrdinary.includes('ScopeProject'));
     assert.ok(!inventory.externalOrdinary.includes('frameworkish'));
     assert.deepEqual(inventory.externalVirtual, [{ name: 'turns_fts', columns: ['text'] }]);
-    assert.deepEqual(inventory.externalTriggers, [{ name: 'turns_fts_ai' }]);
+    assert.deepEqual(inventory.externalTriggers, [{ name: 'turns_fts_ai' }, { name: 'scopeproject_ai' }]);
     assert.ok(inventory.ownedNames.includes('frameworkish'));
     assert.ok(inventory.ownedNames.includes('DeclaredButAbsent'));
     assert.ok(inventory.ownedNames.includes('ScopeProject'));

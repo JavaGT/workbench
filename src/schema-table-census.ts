@@ -280,7 +280,12 @@ export function buildSchemaInventory(
 ): SchemaInventory {
   const declared = options.ownedNames ?? [];
   const reserved = new Set(declared.map((name) => name.toLowerCase()));
-  const isOwned = (name: string): boolean => reserved.has(name.toLowerCase()) || (options.isOwnedName?.(name) ?? false);
+  // The predicate only *lists* a table as owned (census gates count it);
+  // exclusion from the external lists is reserved for declared names.
+  // A predicate-owned table the schema never declared (e.g. a retired
+  // Scope* table) must still be adoptable as external, or boot census
+  // validation rejects it as undeclared.
+  const isOwned = (name: string): boolean => reserved.has(name.toLowerCase());
   const rows = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table'").all() as Array<{
     readonly name: string;
     readonly sql: string | null;
@@ -290,8 +295,9 @@ export function buildSchemaInventory(
   const observedOwned: string[] = [];
   for (const row of rows) {
     if (row.name.startsWith('sqlite_')) continue;
+    if (options.isOwnedName?.(row.name)) observedOwned.push(row.name);
     if (isOwned(row.name)) {
-      observedOwned.push(row.name);
+      if (!observedOwned.includes(row.name)) observedOwned.push(row.name);
       continue;
     }
     if (/^CREATE\s+VIRTUAL\s+TABLE/i.test(row.sql ?? '')) {

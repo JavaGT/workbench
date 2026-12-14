@@ -271,3 +271,51 @@ test('openSqliteDatabase filters Bun-only options out of the Node path', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('wrapDriver installs a simulated authorizer on adopted handles without one', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    assert.equal(typeof db.setAuthorizer, 'function', 'node:sqlite engines provide a real authorizer');
+    const wrapped = wrapDriver(db);
+    wrapped.exec('CREATE TABLE notes (id TEXT PRIMARY KEY)');
+    const seen = [];
+    wrapped.setAuthorizer((actionCode, arg1) => { seen.push([actionCode, arg1]); return 0; });
+    wrapped.prepare('INSERT INTO notes (id) VALUES (?)');
+    assert.ok(seen.some(([code, arg1]) => code === 18 && arg1 === 'notes'), `INSERT action reported, saw ${JSON.stringify(seen)}`);
+    wrapped.setAuthorizer(() => 1);
+    assert.throws(() => wrapped.prepare('SELECT id FROM notes'));
+    wrapped.setAuthorizer(null);
+    wrapped.prepare('SELECT id FROM notes');
+  } finally {
+    db.close();
+  }
+});
+
+test('wrapDriver installs the simulated authorizer on a bare bun-shaped handle', () => {
+  const statements = [];
+  const fake = {
+    inTransaction: false,
+    exec() {},
+    prepare(sql) { statements.push(sql); return { run() {}, get() {}, all() {} }; },
+  };
+  const wrapped = wrapDriver(fake);
+  assert.equal(typeof wrapped.setAuthorizer, 'function');
+  const seen = [];
+  wrapped.setAuthorizer((actionCode, arg1) => { seen.push([actionCode, arg1]); return actionCode === 18 ? 1 : 0; });
+  wrapped.prepare('SELECT id FROM notes');
+  assert.throws(() => wrapped.prepare('INSERT INTO notes (id) VALUES (?)'), /authorizer denied notes/);
+  assert.deepEqual(statements, ['SELECT id FROM notes'], 'denied statement never reaches the handle prepare');
+  wrapped.setAuthorizer(null);
+  wrapped.prepare('INSERT INTO notes (id) VALUES (?)');
+  assert.deepEqual(statements, ['SELECT id FROM notes', 'INSERT INTO notes (id) VALUES (?)']);
+});
+
+test('wrapDriver normalizes adopted Bun statement get() misses from null to undefined', () => {
+  const fake = {
+    inTransaction: false,
+    exec() {},
+    prepare() { return { run() {}, get() { return null; }, all() { return []; } }; },
+  };
+  const wrapped = wrapDriver(fake);
+  assert.equal(wrapped.prepare('SELECT id FROM notes').get('missing'), undefined);
+});

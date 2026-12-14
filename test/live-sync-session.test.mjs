@@ -63,6 +63,30 @@ test('lifecycle compatibility setters are not exposed', () => {
   }
 });
 
+test('LiveChannel normalizes the base URL to the /events socket URL', async () => {
+  const cases = [
+    ['ws://example.test', 'ws://example.test/events'],
+    ['https://example.test/', 'wss://example.test/events'],
+    ['http://example.test/base?x=1#frag', 'ws://example.test/base/events'],
+    ['wss://example.test/base/', 'wss://example.test/base/events'],
+  ];
+  for (const [baseUrl, expected] of cases) {
+    const urls = [];
+    const channel = new LiveChannel(baseUrl, {
+      socketFactory: (url) => {
+        urls.push(url);
+        return new FakeSocket();
+      },
+    });
+    const pending = channel.subscribe('Doc', 'a', () => {});
+    pending.catch(() => undefined);
+    await tick();
+    assert.deepEqual(urls, [expected], baseUrl);
+    channel.close();
+    await pending.catch(() => undefined);
+  }
+});
+
 test('two concurrent subscriptions share one connection and send desired state once', async () => {
   const { channel, sockets } = harness();
   const first = channel.subscribe('Doc', 'a', () => {});

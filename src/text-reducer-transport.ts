@@ -34,8 +34,10 @@ export interface TextReducerSeed {
 
 export function textReducerSeeds(entity: EntityRecord | null | undefined, id: unknown): TextReducerSeed[] {
   if (id === null || id === undefined) return [];
+  const fields = textFields(entity);
+  if (fields.length === 0) return [];
   const codec = textStateCodecViaContribution();
-  return textFields(entity).map(([field]) => ({
+  return fields.map(([field]) => ({
     entity: entity!.name as string,
     id: String(id),
     field,

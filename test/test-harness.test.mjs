@@ -33,6 +33,8 @@ test('test harness boots an in-memory app with header fixture principals', async
 
     const client = harness.queryAs('alice');
     assert.equal(typeof client.queryEntity, 'function');
+    const page = await client.queryEntity('HarnessNote', { sort: { field: 'title', direction: 'asc' }, pageSize: 10 });
+    assert.deepEqual(page.rows.map((row) => row.title), ['booted']);
   } finally {
     await harness.close();
   }

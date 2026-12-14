@@ -890,35 +890,6 @@ export interface AnnotatedTextMeasurementValidationInput {
   readonly blockText: string;
   readonly payload: unknown;
 }
-export interface AnnotatedTextMeasurementPartitionInput extends AnnotatedTextMeasurementValidationInput {
-  readonly utf16Offset: number;
-}
-export interface AnnotatedTextMeasurementPartitionResult {
-  readonly version: 1;
-  readonly leftPayload: unknown;
-  readonly rightPayload: unknown;
-}
-/** Reserved until Workbench supports structural edit orchestration. */
-export type AnnotatedTextMeasurementEditInput = unknown;
-/** Reserved until Workbench supports structural edit orchestration. */
-export type AnnotatedTextMeasurementEditResult = unknown;
-export interface AnnotatedTextMeasurementCombineSide {
-  /** Historical name retained; whole-document text (issue #33). */
-  readonly blockText: string;
-  readonly payload: unknown;
-}
-export interface AnnotatedTextMeasurementCombineInput {
-  readonly version: 1;
-  readonly formatVersion: number;
-  /** Historical name retained; whole-document text (issue #33). */
-  readonly blockText: string;
-  readonly left: AnnotatedTextMeasurementCombineSide | null;
-  readonly right: AnnotatedTextMeasurementCombineSide | null;
-}
-export interface AnnotatedTextMeasurementCombineResult {
-  readonly version: 1;
-  readonly payload: unknown;
-}
 /** One redacted interval as a measurement recipient hook may see it: the recipient-visible marker position and placeholder only; canonical offsets (and thus hidden lengths) are absent. */
 export interface AnnotatedTextMeasurementRecipientRedaction {
   readonly visibleStart: number;
@@ -937,7 +908,6 @@ export interface AnnotatedTextMeasurementRecipientRecord {
   readonly formatVersion: number;
   readonly payload: unknown;
 }
-/** Input to an optional collection-level measurement `projectForRecipient` hook, invoked once per measurement family only when a recipient projection contains a redaction. `text` is the recipient-visible projected text and `measurements` are that family's canonical measurements. Return the complete recipient record list (safe IDs, count, and payloads you choose to disclose), or `undefined` to withhold the family's whole collection. Without a hook the collection is withheld from redacted recipients (fail closed); fully-visible recipients receive canonical records unchanged and never invoke the hook. */
 export interface AnnotatedTextMeasurementRecipientInput {
   readonly version: 1;
   readonly family: string;
@@ -948,12 +918,6 @@ export interface AnnotatedTextMeasurementRecipientInput {
 export interface AnnotatedTextStructuralExtensionSpec {
   readonly version: 1;
   readonly validate: (input: AnnotatedTextMeasurementValidationInput) => undefined;
-  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
-  readonly edit?: (input: AnnotatedTextMeasurementEditInput) => AnnotatedTextMeasurementEditResult;
-  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
-  readonly partition?: (input: AnnotatedTextMeasurementPartitionInput) => AnnotatedTextMeasurementPartitionResult;
-  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
-  readonly combine?: (input: AnnotatedTextMeasurementCombineInput) => AnnotatedTextMeasurementCombineResult;
   readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => readonly AnnotatedTextMeasurementRecipientRecord[] | undefined;
 }
 export function registerAnnotatedTextStructuralExtension(extensionName: string, spec: AnnotatedTextStructuralExtensionSpec): void;

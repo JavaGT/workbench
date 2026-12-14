@@ -200,39 +200,6 @@ function setupFamily(options = {}) {
   return { db, ...slice, family, registry };
 }
 
-function makeAnalyticsEntity() {
-  return entity('CodeApplication', {
-    codeId: text(),
-    speakerId: text(),
-    artefactId: text(),
-    unitId: text(),
-    turnId: text(),
-    modality: text(),
-    startMs: number(),
-    endMs: number(),
-    projectId: text(),
-    owner: ref('User', { role: 'owner', readonly: true }),
-    grant: ownerGrant,
-  });
-}
-
-function setupAnalytics(options = {}) {
-  const db = options.db ?? new DatabaseSync(':memory:');
-  const CodeApplication = makeAnalyticsEntity();
-  for (const sql of generateFrameworkDDL()) db.exec(sql);
-  for (const sql of generateDDL(CodeApplication)) db.exec(sql);
-  const insert = db.prepare(
-    'INSERT INTO CodeApplication (id, codeId, speakerId, artefactId, unitId, turnId, modality, startMs, endMs, projectId, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  );
-  insert.run('a1', 'codeA', 'speaker1', 'artefact1', 'unit1', 'turn1', 'text', 0, 10, 'p1', 'alice');
-  insert.run('a2', 'codeB', 'speaker1', 'artefact1', 'unit1', 'turn1', 'text', 0, 10, 'p1', 'alice');
-  insert.run('a3', 'codeA', 'speaker2', 'artefact1', 'unit1', 'turn2', 'text', 10, 20, 'p1', 'alice');
-  insert.run('a4', 'codeC', 'speaker2', 'artefact2', 'unit2', 'turn3', 'image', 5, 15, 'p1', 'alice');
-  insert.run('a5', 'codeB', 'speaker2', 'artefact2', 'unit2', 'turn3', 'image', 10, 20, 'p1', 'alice');
-  insert.run('a6', 'codeA', 'speaker9', 'artefact9', 'unit9', 'turn9', 'text', 0, 10, 'p2', 'bob');
-  return { db, CodeApplication };
-}
-
 test('public query contract symbols are exported directly from build/index.mjs', () => {
   assert.equal(typeof compileQueryContract, 'function');
   assert.equal(typeof executeQueryPage, 'function');

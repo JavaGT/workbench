@@ -548,6 +548,28 @@ export function buildSchemaInventory(
   },
 ): SchemaInventory;
 
+export interface WorkbenchTestHarnessOptions {
+  readonly entities: readonly WorkbenchEntity[];
+  /** Existing handle to share; the harness opens (and closes) its own in-memory database when omitted. */
+  readonly db?: WorkbenchDatabase;
+  /** Fixture user assumed when the request carries no x-test-user header. */
+  readonly defaultUser?: string;
+  /** Silence app logging (level: error). */
+  readonly quiet?: boolean;
+}
+export interface WorkbenchTestHarness {
+  readonly app: import('../index.d.ts').WorkbenchApp;
+  readonly db: WorkbenchDatabase;
+  readonly origin: string;
+  principalOf(request: { readonly headers: unknown }): Principal;
+  principal(userId: string): Principal;
+  /** Per-user query client; parameterize with your `@workbench/client` QueryClient type for a typed return. */
+  queryAs<TClient = unknown>(userId: string): TClient;
+  close(): Promise<void>;
+}
+/** Boot an in-memory app for tests: fixture principal from x-test-user, live delivery, schema, ephemeral port. */
+export function createWorkbenchTestHarness(options: WorkbenchTestHarnessOptions): Promise<WorkbenchTestHarness>;
+
 // ---------------------------------------------------------------------------
 // Job types — both raw rows and the parsed runtime shape
 // ---------------------------------------------------------------------------

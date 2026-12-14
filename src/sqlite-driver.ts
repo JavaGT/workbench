@@ -14,9 +14,11 @@
 //   4. `db.location()`, `db.isTransaction` (`db.inTransaction`), `db.isOpen`,
 //      and WAL-draining `db.close()` (`PRAGMA wal_checkpoint(TRUNCATE)` on
 //      writable file databases before closing, preventing macOS WAL leftovers).
-//      `setAuthorizer` is forwarded only if the underlying engine supports it
-//      (never shimmed as a silent no-op so authorizer-gated features fail
-//      closed on runtimes without `sqlite3_set_authorizer`).
+//      `setAuthorizer` is simulated at `prepare()` time because bun:sqlite
+//      has no `sqlite3_set_authorizer`: the statement is parsed into
+//      authorizer actions and the callback decides per action, fail-closed
+//      on statements the parser cannot recognize. `exec()` is not policed.
+//      A real engine authorizer, when present, is forwarded to instead.
 //   5. Online WAL-safe `backupDatabase()` via `VACUUM INTO` into a sibling temp
 //      file, published by one atomic rename (with proper SQL string quoting and
 //      temp-file cleanup on error). A pre-existing destination is never removed
@@ -26,7 +28,9 @@
 
 import { randomUUID } from 'node:crypto';
 import { renameSync, rmSync } from 'node:fs';
-import { setForeignKeys, type DbHandle } from './driver.ts';
+import { setForeignKeys, statementActionsForAuthorizer, SQLITE_OK, type DbHandle, type SqliteAuthorizerCallback } from './driver.ts';
+
+export type { SqliteAuthorizerCallback };
 
 export type SqliteRuntime = 'bun';
 
@@ -61,13 +65,6 @@ export interface SqliteStatement {
   setReturnArrays(enabled: boolean): void;
 }
 
-export type SqliteAuthorizerCallback = (
-  actionCode: number,
-  arg1: string | null,
-  arg2: string | null,
-  dbName: string | null,
-  triggerOrView: string | null,
-) => number;
 
 export interface SqliteDatabase {
   readonly isOpen: boolean;
@@ -168,10 +165,17 @@ class BunSqliteDatabase implements SqliteDatabase {
   readonly #isMemory: boolean;
   #open = true;
 
-  // Exposed only when the underlying bun:sqlite Database actually implements
-  // SQLite's statement authorizer — never shimmed as a silent no-op so
-  // authorizer-gated subsystems fail closed.
-  setAuthorizer?: (callback: SqliteAuthorizerCallback | null) => void;
+  #authorizer: SqliteAuthorizerCallback | null = null;
+  #engineAuthorizer = false;
+
+  setAuthorizer(callback: SqliteAuthorizerCallback | null): void {
+    this.#assertOpen();
+    if (this.#engineAuthorizer) {
+      this.#raw.setAuthorizer!(callback);
+      return;
+    }
+    this.#authorizer = callback;
+  }
 
   constructor(location: string, options?: SqliteOpenOptions) {
     const readOnly = Boolean(options?.readOnly);
@@ -210,6 +214,7 @@ class BunSqliteDatabase implements SqliteDatabase {
           readonly: readOnly,
           create: !readOnly,
         });
+    this.#engineAuthorizer = typeof this.#raw.setAuthorizer === 'function';
     this.#readOnly = readOnly;
     this.#isMemory = isMemory;
 
@@ -222,12 +227,6 @@ class BunSqliteDatabase implements SqliteDatabase {
     }
     if (options?.enableForeignKeyConstraints === false) {
       setForeignKeys(this.#raw as unknown as DbHandle, false);
-    }
-    if (typeof this.#raw.setAuthorizer === 'function') {
-      this.setAuthorizer = (callback) => {
-        this.#assertOpen();
-        this.#raw.setAuthorizer!(callback);
-      };
     }
   }
 
@@ -270,6 +269,15 @@ class BunSqliteDatabase implements SqliteDatabase {
 
   prepare(sql: string): SqliteStatement {
     this.#assertOpen();
+    if (this.#authorizer) {
+      const actions = statementActionsForAuthorizer(sql);
+      if (actions === null) throw new Error('SQLite authorizer denied an unrecognized statement');
+      for (const action of actions) {
+        if (this.#authorizer(action.actionCode, action.arg1, action.arg2, 'main', null) !== SQLITE_OK) {
+          throw new Error(`SQLite authorizer denied ${action.arg1 ?? 'statement'} (action ${action.actionCode})`);
+        }
+      }
+    }
     return new BunSqliteStatement(this.#raw.prepare(sql));
   }
 

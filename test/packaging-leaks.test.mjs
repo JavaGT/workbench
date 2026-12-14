@@ -85,3 +85,46 @@ test('staged grammar shim shares one TextRebootstrapRequiredError identity with 
     rmSync(dist, { recursive: true, force: true });
   }
 });
+
+test('packed core index.d.ts declares no value the packed runtime does not export', () => {
+  const dist = mkdtempSync(join(tmpdir(), 'workbench-packaging-leaks-'));
+  try {
+    execFileSync(process.execPath, ['scripts/pack-packages.mjs', '--destination', dist], { cwd: root, encoding: 'utf8', stdio: 'pipe' });
+    const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+    const unpack = join(dist, 'unpacked-core');
+    mkdirSync(unpack, { recursive: true });
+    execFileSync('tar', ['-xzf', join(dist, `workbench-${version}.tgz`), '-C', unpack], { encoding: 'utf8', stdio: 'pipe' });
+    const pkg = join(unpack, 'package');
+    const runtimeNames = new Set();
+    const runtimeText = readFileSync(join(pkg, 'build', 'index.mjs'), 'utf8');
+    for (const m of runtimeText.matchAll(/export\s*\{([^}]*)\}/g)) {
+      for (let part of m[1].split(',')) {
+        part = part.trim();
+        if (part) runtimeNames.add(part.split(/\s+as\s+/).pop().trim());
+      }
+    }
+    for (const m of runtimeText.matchAll(/export\s+(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/g)) {
+      runtimeNames.add(m[1]);
+    }
+    for (const m of runtimeText.matchAll(/export\s+\*\s+as\s+([A-Za-z_$][\w$]*)/g)) {
+      runtimeNames.add(m[1]);
+    }
+    if (/export\s+default\b/.test(runtimeText)) runtimeNames.add('default');
+    const declaredNames = new Set();
+    const dtsText = readFileSync(join(pkg, 'index.d.ts'), 'utf8');
+    for (const m of dtsText.matchAll(/^export\s+(?:declare\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm)) {
+      declaredNames.add(m[1]);
+    }
+    for (const m of dtsText.matchAll(/^export\s*\{([^}]*)\}(?=\s*(?:from|;|$))/gm)) {
+      for (let part of m[1].split(',')) {
+        part = part.trim();
+        if (!part || part.startsWith('type ')) continue;
+        declaredNames.add(part.split(/\s+as\s+/).pop().trim());
+      }
+    }
+    const phantom = [...declaredNames].filter((name) => !runtimeNames.has(name));
+    assert.deepEqual(phantom, [], 'packed core types must not promise values the packed runtime strips (annotated-text values ship via @workbench/annotated-text)');
+  } finally {
+    rmSync(dist, { recursive: true, force: true });
+  }
+});

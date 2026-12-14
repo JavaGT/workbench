@@ -139,7 +139,15 @@ function rewriteCoreContent(content) {
 // for the line filter to match). Types/interfaces for annotated shapes
 // stay: they are erased at runtime and referenced by remaining decls.
 function stripAnnotatedValueDeclarations(text) {
-  const targets = new Set(['annotatedText', 'annotatedTextClientHandle', 'AnnotatedTextClientEntityHandle']);
+  const targets = new Set([
+    'annotatedText', 'annotatedTextClientHandle', 'AnnotatedTextClientEntityHandle',
+    'annotatedTextAction', 'annotatedTextAnnotationAction', 'annotatedTextCreateAction',
+    'annotatedTextOperation', 'annotatedTextPosition', 'annotatedTextRetireAction',
+    'annotation', 'annotationAction', 'annotationEntityAction', 'annotationEntityRemoveAction',
+    'exportAnnotatedText', 'isRegionEditDescriptor', 'measurement', 'parseRegionEditDescriptor',
+    'protectingAnnotation', 'readAnnotatedTextForRecipient',
+    'registerAnnotatedTextContract', 'registerAnnotatedTextStructuralExtension',
+  ]);
   const lines = text.split('\n');
   const out = [];
   let skipping = null;
@@ -344,6 +352,44 @@ stageCoreBuild('');
   walkStage(join(coreStage, 'build'));
   if (offenders.length) {
     throw new Error(`staged core still references annotated modules:\n${offenders.join('\n')}`);
+  }
+}
+
+// Self-check: every value declaration in the staged core index.d.ts must
+// exist in the staged core runtime entry. Types/interfaces are exempt
+// (erased at runtime); a declared-but-absent value would typecheck for
+// consumers and then crash at import time.
+{
+  const runtimeNames = new Set();
+  const runtimeText = readFileSync(join(coreStage, 'build', 'index.mjs'), 'utf8');
+  for (const m of runtimeText.matchAll(/export\s*\{([^}]*)\}/g)) {
+    for (let part of m[1].split(',')) {
+      part = part.trim();
+      if (part) runtimeNames.add(part.split(/\s+as\s+/).pop().trim());
+    }
+  }
+  for (const m of runtimeText.matchAll(/export\s+(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/g)) {
+    runtimeNames.add(m[1]);
+  }
+  for (const m of runtimeText.matchAll(/export\s+\*\s+as\s+([A-Za-z_$][\w$]*)/g)) {
+    runtimeNames.add(m[1]);
+  }
+  if (/export\s+default\b/.test(runtimeText)) runtimeNames.add('default');
+  const declaredNames = new Set();
+  const dtsText = readFileSync(join(coreStage, 'index.d.ts'), 'utf8');
+  for (const m of dtsText.matchAll(/^export\s+(?:declare\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm)) {
+    declaredNames.add(m[1]);
+  }
+  for (const m of dtsText.matchAll(/^export\s*\{([^}]*)\}(?=\s*(?:from|;|$))/gm)) {
+    for (let part of m[1].split(',')) {
+      part = part.trim();
+      if (!part || part.startsWith('type ')) continue;
+      declaredNames.add(part.split(/\s+as\s+/).pop().trim());
+    }
+  }
+  const phantom = [...declaredNames].filter((name) => !runtimeNames.has(name));
+  if (phantom.length) {
+    throw new Error(`staged core index.d.ts declares values absent from the runtime entry:\n${phantom.sort().join('\n')}`);
   }
 }
 

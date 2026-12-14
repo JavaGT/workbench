@@ -82,6 +82,7 @@ export interface SubscribeOptions {
   carets?: string[];
   onCaret?: OnCaret;
   onCheckpoint?: (checkpoint: SubscriptionCheckpoint) => void;
+  onResync?: (envelope: WsEnvelope) => void;
 }
 
 export interface ScopeSubscribeOptions {
@@ -97,6 +98,7 @@ export interface ScopeSubscribeOptions {
   carets?: string[];
   onCaret?: OnCaret;
   onCheckpoint?: (checkpoint: SubscriptionCheckpoint) => void;
+  onResync?: (envelope: WsEnvelope) => void;
 }
 
 export type ConnectionStatus = 'connected' | 'connecting' | 'disconnected' | 'reconnecting';

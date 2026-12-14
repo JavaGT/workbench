@@ -73,13 +73,22 @@ export function isValidEntityIdParts(entity, id) {
 
 export class LiveSyncSession {constructor(baseUrl, options = {}) {
     let wsUrl;
-    if (baseUrl.startsWith('ws://') || baseUrl.startsWith('wss://')) {
-      wsUrl = baseUrl.replace(/\/$/, '') + '/events';
-    } else {
-      wsUrl = baseUrl
-        .replace(/^http:/, 'ws:')
-        .replace(/^https:/, 'wss:')
-        .replace(/\/$/, '') + '/events';
+    try {
+      const url = new URL(baseUrl);
+      url.protocol = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:';
+      url.search = '';
+      url.hash = '';
+      url.pathname = `${url.pathname.replace(/\/$/, '')}/events`;
+      wsUrl = url.href;
+    } catch {
+      if (baseUrl.startsWith('ws://') || baseUrl.startsWith('wss://')) {
+        wsUrl = baseUrl.replace(/\/$/, '') + '/events';
+      } else {
+        wsUrl = baseUrl
+          .replace(/^http:/, 'ws:')
+          .replace(/^https:/, 'wss:')
+          .replace(/\/$/, '') + '/events';
+      }
     }
     this._wsUrl = wsUrl;
     this._socketFactory = options.socketFactory ?? ((url) => new WebSocket(url));

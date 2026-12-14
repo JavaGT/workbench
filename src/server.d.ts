@@ -529,6 +529,25 @@ export function declaredTableNames(
 /** Reject SQL that references a framework-owned table (FROM/JOIN/INTO/UPDATE/TABLE/USING). */
 export function assertNoFrameworkTableSql(sql: string): void;
 
+export interface SchemaInventoryDb {
+  prepare(sql: string): { all(...params: unknown[]): unknown[] };
+}
+export interface SchemaInventory {
+  readonly ownedNames: readonly string[];
+  readonly externalOrdinary: readonly string[];
+  readonly externalVirtual: readonly { readonly name: string; readonly columns: readonly string[] }[];
+  readonly externalTriggers: readonly { readonly name: string }[];
+  readonly existingTables: ReadonlySet<string>;
+}
+/** Classify observed sqlite_schema objects into owned vs external for host adoption/census gates. */
+export function buildSchemaInventory(
+  db: SchemaInventoryDb,
+  options?: {
+    readonly ownedNames?: readonly string[];
+    readonly isOwnedName?: (name: string) => boolean;
+  },
+): SchemaInventory;
+
 // ---------------------------------------------------------------------------
 // Job types — both raw rows and the parsed runtime shape
 // ---------------------------------------------------------------------------

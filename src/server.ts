@@ -22,6 +22,9 @@ export {
   declaredTableNames,
   // App-lint helper: fail closed when SQL names a framework-owned table.
   assertNoFrameworkTableSql,
+  buildSchemaInventory,
+  type SchemaInventory,
+  type SchemaInventoryDb,
 } from './schema-table-census.ts';
 export { matchRoute } from './http-route-match.ts';
 export { serveStatic } from './views.ts';

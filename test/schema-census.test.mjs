@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 
 import { entity } from '../build/entity/compile.mjs';
 import { text, number, ref, map } from '../build/field.mjs';
@@ -8,6 +9,7 @@ import {
   frameworkTableNames,
   frameworkObjects,
   frameworkReservedNames,
+  buildSchemaInventory,
 } from '../build/schema-table-census.mjs';
 import { frameworkReservedNamesWithoutAuthCompile } from '../build/framework-table-names.mjs';
 import {
@@ -794,4 +796,35 @@ test('retired framework table name is reserved in the census (entity and schema 
     schemaResult.errors.some((e) => e.code === 'reserved-namespace' && /_V16CapabilityClaim/.test(e.message)),
     `schema reclaim must be refused: ${JSON.stringify(schemaResult.errors)}`,
   );
+});
+
+test('buildSchemaInventory classifies owned, external, virtual-table, and trigger objects', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE turns (id TEXT PRIMARY KEY, text TEXT);
+      CREATE TABLE ScopeProject (id TEXT PRIMARY KEY);
+      CREATE TABLE frameworkish (id TEXT PRIMARY KEY);
+      CREATE VIRTUAL TABLE turns_fts USING fts5(text);
+      CREATE TRIGGER turns_fts_ai AFTER INSERT ON turns BEGIN SELECT 1; END;
+      CREATE TRIGGER scopeproject_ai AFTER INSERT ON ScopeProject BEGIN SELECT 1; END;
+    `);
+    const inventory = buildSchemaInventory(db, {
+      ownedNames: ['frameworkish', 'DeclaredButAbsent'],
+      isOwnedName: (name) => name.startsWith('Scope'),
+    });
+    assert.ok(inventory.externalOrdinary.includes('turns'));
+    assert.ok(!inventory.externalOrdinary.includes('ScopeProject'));
+    assert.ok(!inventory.externalOrdinary.includes('frameworkish'));
+    assert.deepEqual(inventory.externalVirtual, [{ name: 'turns_fts', columns: ['text'] }]);
+    assert.deepEqual(inventory.externalTriggers, [{ name: 'turns_fts_ai' }]);
+    assert.ok(inventory.ownedNames.includes('frameworkish'));
+    assert.ok(inventory.ownedNames.includes('DeclaredButAbsent'));
+    assert.ok(inventory.ownedNames.includes('ScopeProject'));
+    assert.ok(!inventory.ownedNames.includes('turns'));
+    assert.ok(inventory.existingTables.has('turns'));
+    assert.ok(inventory.existingTables.has('scopeproject'));
+  } finally {
+    db.close();
+  }
 });

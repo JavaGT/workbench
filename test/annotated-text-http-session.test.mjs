@@ -141,6 +141,10 @@ test('projectDocumentRanges projects one family to offsets and sliced text in do
   assert.deepEqual(projectDocumentRanges(document, null, 'speech'), [
     { annotationId: 'a1', start: 0, end: 5, text: 'Hello' },
   ]);
+  assert.deepEqual(projectDocumentRanges(document, null), [
+    { annotationId: 'a2', start: 6, end: 11, text: 'world' },
+    { annotationId: 'a1', start: 0, end: 5, text: 'Hello' },
+  ]);
   assert.deepEqual(projectDocumentRanges(null, null, 'speech'), []);
 });
 

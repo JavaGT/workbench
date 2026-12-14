@@ -88,7 +88,7 @@ export function projectDocumentRanges(document, family, annotationFamily) {
   if (!document) return [];
   const ranges = [];
   for (const range of document.ranges ?? []) {
-    if (!document.annotations?.some((entry) => entry.id === range.annotationId && entry.family === annotationFamily)) continue;
+    if (annotationFamily !== undefined && !document.annotations?.some((entry) => entry.id === range.annotationId && entry.family === annotationFamily)) continue;
     const start = typeof range.start === 'number' ? range.start : projectEndpointToOffset(family, range.start);
     const end = typeof range.end === 'number' ? range.end : projectEndpointToOffset(family, range.end);
     ranges.push({ annotationId: range.annotationId, start, end, text: document.text.slice(start, end) });

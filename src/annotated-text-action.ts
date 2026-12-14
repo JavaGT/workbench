@@ -1,5 +1,6 @@
 import { assertUtf16Offset, assertWellFormedText } from './annotated-text.ts';
 import { resolveDeclarationMeasurementExtension } from './annotated-text-field.ts';
+import type { AnnotatedTextMeasurementExtension } from './annotated-text-field-types.ts';
 import { frozenJsonSnapshot } from './frozen-json.ts';
 import { annotatedTextAction as buildAnnotatedTextAction, deepFreeze } from './annotated-text-action-builder.ts';
 export { annotatedTextPosition } from './annotated-text-action-builder.ts';
@@ -18,12 +19,6 @@ interface AnnotatedTextMeasurementDescriptor {
   formatVersion: number;
 }
 
-interface AnnotatedTextMeasurementExtension {
-  validate: (input: unknown) => unknown;
-  edit: (input: unknown) => unknown;
-  partition: (input: unknown) => unknown;
-  combine: (input: unknown) => unknown;
-}
 
 interface AnnotatedTextAnnotationDescriptor {
   annotationName: string;

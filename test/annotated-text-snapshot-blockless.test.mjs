@@ -11,7 +11,7 @@ import { resolveOffsetToEndpoint } from '../build/annotated-text-continuous.mjs'
 import { attachAnnotationRange } from '../build/annotated-text-storage.mjs';
 
 registerAnnotatedTextContract('m', Object.freeze({ kind: 'measurement' }));
-registerAnnotatedTextStructuralExtension('m', Object.freeze({ version: 1, validate() {}, edit() {}, partition() {}, combine() {} }));
+registerAnnotatedTextStructuralExtension('m', Object.freeze({ version: 1, validate() {} }));
 
 const ACTOR = 'a'.repeat(32);
 

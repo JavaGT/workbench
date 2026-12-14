@@ -22,41 +22,6 @@ export interface AnnotatedTextMeasurementValidationInput {
   readonly payload: unknown;
 }
 
-export interface AnnotatedTextMeasurementPartitionInput extends AnnotatedTextMeasurementValidationInput {
-  readonly utf16Offset: number;
-}
-
-export interface AnnotatedTextMeasurementPartitionResult {
-  readonly version: 1;
-  readonly leftPayload: unknown;
-  readonly rightPayload: unknown;
-}
-
-/** Reserved until Workbench supports structural edit orchestration. */
-export type AnnotatedTextMeasurementEditInput = unknown;
-/** Reserved until Workbench supports structural edit orchestration. */
-export type AnnotatedTextMeasurementEditResult = unknown;
-
-export interface AnnotatedTextMeasurementCombineSide {
-  /** Historical name retained; whole-document text (issue #33). */
-  readonly blockText: string;
-  readonly payload: unknown;
-}
-
-export interface AnnotatedTextMeasurementCombineInput {
-  readonly version: 1;
-  readonly formatVersion: number;
-  /** Historical name retained; whole-document text (issue #33). */
-  readonly blockText: string;
-  readonly left: AnnotatedTextMeasurementCombineSide | null;
-  readonly right: AnnotatedTextMeasurementCombineSide | null;
-}
-
-export interface AnnotatedTextMeasurementCombineResult {
-  readonly version: 1;
-  readonly payload: unknown;
-}
-
 /** One redacted interval as a measurement recipient hook may see it: the
  * recipient-visible marker position and placeholder only. Canonical offsets
  * are deliberately absent, so a hook cannot derive hidden lengths. */
@@ -106,12 +71,6 @@ export interface AnnotatedTextMeasurementRecipientInput {
 export interface AnnotatedTextStructuralExtensionSpec {
   readonly version: 1;
   readonly validate: (input: AnnotatedTextMeasurementValidationInput) => undefined;
-  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
-  readonly edit?: (input: AnnotatedTextMeasurementEditInput) => AnnotatedTextMeasurementEditResult;
-  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
-  readonly partition?: (input: AnnotatedTextMeasurementPartitionInput) => AnnotatedTextMeasurementPartitionResult;
-  /** Reserved: not invoked by the runtime. Optional; validate-only extensions are legal. */
-  readonly combine?: (input: AnnotatedTextMeasurementCombineInput) => AnnotatedTextMeasurementCombineResult;
   readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => readonly AnnotatedTextMeasurementRecipientRecord[] | undefined;
 }
 
@@ -120,9 +79,6 @@ export interface AnnotatedTextStructuralExtensionSpec {
 export interface AnnotatedTextMeasurementExtension {
   readonly version: 1;
   readonly validate: (input: unknown) => unknown;
-  readonly edit?: (input: unknown) => unknown;
-  readonly partition?: (input: unknown) => unknown;
-  readonly combine?: (input: unknown) => unknown;
   readonly projectForRecipient?: (input: AnnotatedTextMeasurementRecipientInput) => readonly AnnotatedTextMeasurementRecipientRecord[] | undefined;
 }
 

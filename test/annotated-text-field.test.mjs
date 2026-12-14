@@ -11,9 +11,6 @@ registerAnnotatedTextContract('testFieldExt', Object.freeze({ kind: 'measurement
 registerAnnotatedTextStructuralExtension('testFieldExt', Object.freeze({
   version: 1,
   validate: function validate() {},
-  edit: function edit() {},
-  partition: function partition() {},
-  combine: function combine() {},
 }));
 
 function makeFields() {
@@ -840,9 +837,6 @@ test('registered contract allows validation to pass', () => {
   registerAnnotatedTextStructuralExtension('myExt', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   }));
   registerAnnotatedTextContract('myQuery', Object.freeze({ kind: 'measurement-query' }));
   const result = validateAnnotatedTextDeclaration('Doc', 'body', annotatedText({
@@ -858,9 +852,6 @@ test('registerAnnotatedTextStructuralExtension stores and resolves', () => {
   registerAnnotatedTextStructuralExtension('speech', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   }));
   const resolved = resolveDeclarationMeasurementExtension(measurement('audio', { extension: 'speech' }));
   assert.ok(resolved);
@@ -875,16 +866,10 @@ test('registerAnnotatedTextStructuralExtension rejects duplicate', () => {
   registerAnnotatedTextStructuralExtension('uniqueExt101', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   }));
   assert.throws(() => registerAnnotatedTextStructuralExtension('uniqueExt101', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   })), /already registered/);
 });
 
@@ -1104,9 +1089,6 @@ test('T8 rejects structural extension with unknown key', () => {
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8unknown', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
     unknownKey: 42,
   })), /must have exactly/);
 });
@@ -1115,18 +1097,12 @@ test('T8 rejects structural extension with wrong version', () => {
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8wrongVer', Object.freeze({
     version: 2,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   })), /version exactly 1/);
 });
 
 test('T8 rejects structural extension with missing required function', () => {
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8missingFn', Object.freeze({
     version: 1,
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   })), /must have exactly/);
 });
 
@@ -1146,19 +1122,24 @@ test('T8 rejects structural extension with unnamed function', () => {
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8unnamed', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: unnamed,
+    projectForRecipient: unnamed,
   })), /must be a named function/);
+});
+
+test('T8 rejects removed structural hooks as unknown properties', () => {
+  for (const key of ['edit', 'partition', 'combine']) {
+    assert.throws(() => registerAnnotatedTextStructuralExtension(`t8removed${key}`, Object.freeze({
+      version: 1,
+      validate: function validate() {},
+      [key]: function removedHook() {},
+    })), /must have exactly version and validate/);
+  }
 });
 
 test('T8 rejects structural extension with async function', () => {
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8async', Object.freeze({
     version: 1,
     validate: async function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   })), /direct synchronous function/);
 });
 
@@ -1168,9 +1149,6 @@ test('T8 rejects an async function with a shadowed constructor', () => {
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8asyncShadowed', Object.freeze({
     version: 1,
     validate,
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   })), /direct synchronous function/);
 });
 
@@ -1183,9 +1161,6 @@ test('T8 rejects bound and proxied async callbacks', () => {
     assert.throws(() => registerAnnotatedTextStructuralExtension(name, Object.freeze({
       version: 1,
       validate,
-      edit: function edit() {},
-      partition: function partition() {},
-      combine: function combine() {},
     })), /direct synchronous function/);
   }
 });
@@ -1194,9 +1169,6 @@ test('T8 rejects structural extension with non-function value', () => {
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8nonfn', Object.freeze({
     version: 1,
     validate: 'not-a-fn',
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   })), /requires a named 'validate' function/);
 });
 
@@ -1204,9 +1176,6 @@ test('T8 rejects structural extension with unfrozen spec', () => {
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8unfrozen', {
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   }), /requires a frozen spec object/);
 });
 
@@ -1214,9 +1183,6 @@ test('T8 rejects hidden, symbolic, and accessor structural spec properties', () 
   const hidden = {
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   };
   Object.defineProperty(hidden, 'hidden', { value: true });
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8hidden', Object.freeze(hidden)), /must have exactly/);
@@ -1224,18 +1190,12 @@ test('T8 rejects hidden, symbolic, and accessor structural spec properties', () 
   const symbolic = {
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   };
   Object.defineProperty(symbolic, Symbol('hidden'), { value: true });
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8symbolic', Object.freeze(symbolic)), /must have exactly/);
 
   const accessor = {
     version: 1,
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   };
   Object.defineProperty(accessor, 'validate', { enumerable: true, get() { return function validate() {}; } });
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8accessor', Object.freeze(accessor)), /own data property/);
@@ -1246,9 +1206,6 @@ test('T8 freezes registered callbacks before exposing the adapter', () => {
   const spec = Object.freeze({
     version: 1,
     validate,
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   });
   registerAnnotatedTextStructuralExtension('t8frozenCallbacks', spec);
   assert.ok(Object.isFrozen(validate));
@@ -1260,16 +1217,10 @@ test('T8 rejects structural extension with duplicate name', () => {
   registerAnnotatedTextStructuralExtension('t8dupe', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   }));
   assert.throws(() => registerAnnotatedTextStructuralExtension('t8dupe', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   })), /already registered/);
 });
 
@@ -1277,9 +1228,6 @@ test('T8 rejects structural extension with invalid identifier name', () => {
   assert.throws(() => registerAnnotatedTextStructuralExtension('bad name!', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   })), /valid identifier/);
 });
 
@@ -1321,9 +1269,6 @@ test('T8 rejects measurement with wrong contract kind (not measurement)', () => 
   registerAnnotatedTextStructuralExtension('t8wrongKind', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   }));
   assert.throws(() => {
     validateAnnotatedTextDeclaration('Doc', 'body', annotatedText({
@@ -1339,9 +1284,6 @@ test('T8 accepts measurement with both semantic contract and structural adapter'
   registerAnnotatedTextStructuralExtension('t8dualValid', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   }));
   const result = validateAnnotatedTextDeclaration('Doc', 'body', annotatedText({
     project: 'project', owner: 'owner',
@@ -1356,9 +1298,6 @@ test('T8 rejects measurement extension with wrong contract kind (event)', () => 
   registerAnnotatedTextStructuralExtension('t8eventKind', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   }));
   assert.throws(() => {
     validateAnnotatedTextDeclaration('Doc', 'body', annotatedText({
@@ -1374,9 +1313,6 @@ test('T8 rejects measurement extension with measurement-query kind contract', ()
   registerAnnotatedTextStructuralExtension('t8queryKind', Object.freeze({
     version: 1,
     validate: function validate() {},
-    edit: function edit() {},
-    partition: function partition() {},
-    combine: function combine() {},
   }));
   assert.throws(() => {
     validateAnnotatedTextDeclaration('Doc', 'body', annotatedText({

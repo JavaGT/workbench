@@ -134,15 +134,8 @@ registerAnnotatedTextContract('wordMeasurement', { kind: 'measurement' });
 registerAnnotatedTextStructuralExtension('wordMeasurement', {
   version: 1,
   validate: function validate(_input) {},
-  edit: function edit(input) { return input; },
-  partition: function partition(input) {
-    return { version: 1, leftPayload: input.payload, rightPayload: input.payload };
-  },
-  combine: function combine(input) {
-    return { version: 1, payload: input.left?.payload ?? input.right?.payload ?? null };
-  },
 });
-// A-F4: validate-only extensions are legal (edit/partition/combine optional).
+// A-F4: validate-only extensions are legal.
 registerAnnotatedTextStructuralExtension('validateOnlyMeasurement', {
   version: 1,
   validate: function validate(_input) {},
@@ -151,25 +144,11 @@ registerAnnotatedTextStructuralExtension('invalidReturnMeasurement', {
   version: 1,
   // @ts-expect-error validators return undefined or throw
   validate: function validate(_input) { return true; },
-  edit: function edit(input) { return input; },
-  partition: function partition(input) {
-    return { version: 1, leftPayload: input.payload, rightPayload: input.payload };
-  },
-  combine: function combine(input) {
-    return { version: 1, payload: input.left?.payload ?? input.right?.payload ?? null };
-  },
 });
 registerAnnotatedTextStructuralExtension('invalidAsyncMeasurement', {
   version: 1,
   // @ts-expect-error validators are synchronous
   validate: async function validate(_input) {},
-  edit: function edit(input) { return input; },
-  partition: function partition(input) {
-    return { version: 1, leftPayload: input.payload, rightPayload: input.payload };
-  },
-  combine: function combine(input) {
-    return { version: 1, payload: input.left?.payload ?? input.right?.payload ?? null };
-  },
 });
 void [annotatedTextHandle, protecting];
 

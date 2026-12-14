@@ -240,42 +240,16 @@ filter (§6). It reads the compiled tree; it does not parse or validate one.
    *definitions* (the compile-time registry) are a small set and are not this
    cap.
 
-## Grouped/aggregate contract
+## Grouped/aggregate contract — WITHDRAWN
 
-`compileQueryAggregate` and `executeQueryAggregate` extend the same authorized
-query contract rather than adding a second read machine:
-
-- Filters reuse the existing flat/AND/OR/NOT grammar and compiled `scopeFilter`.
-- `groupBy` accepts at most four declared scalar dimensions; an empty list
-  produces one totals row.
-- Measures are closed and typed: `count`, `countDistinct`, `sum`, `avg`, `min`
-  and `max`. Numeric measures reject non-numeric fields; aliases must be safe,
-  case-insensitively unique and distinct from dimensions. Emitted identifiers
-  and aliases are quoted, so reserved SQL words remain valid typed names.
-- At most four sort keys may reference a dimension or measure alias. Remaining
-  dimensions are appended ascending as a deterministic tie-break.
-- Results are bounded to 500 rows and offset 100,000, optionally include the
-  total group count, and carry the same `_CommittedRevision.actions` token as
-  row pages. Rows, totals and revision are read in one SQLite snapshot.
-- Execute revalidates the compiled value through the same compiler (identity
-  must match), mirroring the row path: a fabricated `CompiledQueryAggregate`
-  cannot widen bounds or inject SQL through ops/directions.
-- Empty-set semantics are SQL semantics: an ungrouped aggregate over zero
-  authorized rows yields one row with `count = 0` and `sum`/`avg`/`min`/`max`
-  = NULL; `countDistinct` ignores NULLs. Dimension and measure values are raw
-  stored cells (booleans as 0/1, dates as epoch ms), not row-page hydrated
-  values — callers needing hydration compose above this contract.
-- No raw SQL, free-form query program, service account or direct-SQL exception
-  is introduced.
-
-The aggregate surface is a root library (server-side) contract;
-Browser/HTTP client exposure remains later work and does not weaken the
-server-side grant-checked capability.
-
-The executable analytics corpus in `test/unified-query-contract.test.mjs`
-proves code×speaker matrices, distinct-turn coverage, grouped co-occurrence,
-media range aggregates plus authorized overlap reads, secondary sort,
-cross-principal isolation, fail-closed validation and snapshot consistency.
+`compileQueryAggregate` / `executeQueryAggregate` were removed after the
+Scope consumer audit: no consumer existed, Scope analytics is a multi-table
+join the single-entity contract cannot express, and an HTTP aggregate route
+cannot run the row-level `admitQueryRows` post-filter over pre-grouped SQL
+rows (it would have to fail closed under custom authorization adapters).
+Restore only when a concrete consumer specifies grouped-read semantics and
+the adapter-auth rules up front; the implementation is recoverable from
+git history (pre-removal commit).
 
 ## Real-query capability matrix
 
@@ -289,17 +263,17 @@ authorizes a service-account or direct-SQL exception.
 | # | Real form | Workbench coverage | Status / next owner |
 | --- | --- | --- | --- |
 | 1 | Saved table views (columns, sorts, filters, pins persisted) | Query subset maps to `QueryContract`; view storage/pins are presentation metadata. Secondary sort is not a row-page feature. | **Partial.** View storage stays app-side; parity owns the rest. |
-| 2 | Ordinary DataTable lists (search→contains, facets→eq/OR groups, one sort, totals) | Scalar filters, boolean trees, one host-field sort, keyset/offset paging, counts, revision, compiled-grant auth (`src/query-scoped-read.ts`). `unassigned` maps to `isEmpty`, never a sentinel equality. | **Partial.** Grouped/secondary-sort needs go to the aggregate contract; app parity untouched here. |
+| 2 | Ordinary DataTable lists (search→contains, facets→eq/OR groups, one sort, totals) | Scalar filters, boolean trees, one host-field sort, keyset/offset paging, counts, revision, compiled-grant auth (`src/query-scoped-read.ts`). `unassigned` maps to `isEmpty`, never a sentinel equality. | **Partial.** No grouped contract exists (withdrawn above); app parity untouched here. |
 | 3 | Dynamic property families (every property a column/facet/sort) | Mixed host/dynamic AND/OR/NOT, multiple dynamic predicates, one dynamic-property sort, counts, element-level grants (`src/query-family.ts`). Family pages return host rows, not dynamic property columns. | **Partial.** Typed catalog/element entities + projection are app modeling work. |
-| 4 | Insights quote/span boolean + facet queries | Boolean grammar covered; Quote/Span rows, membership, derived fields and per-code rail counts are not declared scalar fields here. | **Partial.** Model rows app-side; grouped facet counts via aggregate contract. |
-| 5 | Project analytics DTO (frequencies, co-occurrence, matrices, coverage) | Row pages give counts only. The grouped/aggregate contract (dimensions, typed measures, totals, revision) covers the primitive shape. | **Partial.** Aggregate primitives cover the shape; the analytics DTO/corpus port remains app work. |
-| 6 | Index-status grouped reads (counts by modality/status) | Bounded entity lists are ordinary queries; grouped counts are the aggregate contract. Readiness semantics are app/product state. | **Partial.** Grouped counts covered; typed search/index seams own the rest. |
+| 4 | Insights quote/span boolean + facet queries | Boolean grammar covered; Quote/Span rows, membership, derived fields and per-code rail counts are not declared scalar fields here. | **Partial.** Model rows app-side; grouped facet counts have no contract (withdrawn above). |
+| 5 | Project analytics DTO (frequencies, co-occurrence, matrices, coverage) | Row pages give counts only. No grouped contract exists (withdrawn above). | **Partial.** The analytics DTO/corpus port remains app work. |
+| 6 | Index-status grouped reads (counts by modality/status) | Bounded entity lists are ordinary queries; grouped counts have no contract (withdrawn above). Readiness semantics are app/product state. | **Partial.** Grouped counts covered; typed search/index seams own the rest. |
 | 7 | Passage FTS with structured filters | Separate FTS/vector/hybrid search contracts exist (`src/fts5-plugin.ts`, `src/vector-plugin.ts`, `src/search-plugin.ts`), but structured field predicates inside candidate selection, shared revision/counts/invalidation are not unified with query pages. | **Partial.** Choose one index path; define field-predicate consumption. |
 | 8 | Hybrid/semantic/visual search with grouped hits | Search plugins do not provide this query/result vocabulary (hybrid ranking, grouped output, truncation disclosure). | **Gap.** Preserve legacy path until parity is proven. |
 | 9 | Derived-vector bridge (raw vector in project scope, revocation, fencing) | Vector ranking + candidate predicates + pagination covered as search; domain filters, grouped output and a shared query revision identity are not. | **Partial.** Keep search distinct until the unified contract is proven. |
 
 Executable proofs: `test/unified-query-contract.test.mjs` (row pages, families,
-aggregate matrices, fail-closed boundaries) and
+fail-closed boundaries) and
 `test/w5-query-search-vector.test.mjs` (search scope vs structured filters).
 
 ## Deferred (not owner-blocking)

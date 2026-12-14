@@ -15,13 +15,29 @@
 // deprecations`); only the legacy unified `AnnotatedTextRecipientDocument`
 // name below is `@deprecated`.
 
-export {
-  registerAnnotatedTextContract,
-  registerAnnotatedTextStructuralExtension,
-  exportAnnotatedText,
-  readAnnotatedTextForRecipient,
-  ValidationError,
-} from './index.js';
+export { ValidationError } from './index.js';
+
+// Registry/snapshot values live in this package's runtime (annotated-text-field
+// and annotated-text-snapshot modules); core staged types no longer promise
+// them, so declare them here like the field builders below.
+export function registerAnnotatedTextContract(contractName: string, contract: { readonly kind: 'measurement' | 'measurement-query' | 'event'; readonly [key: string]: unknown }): void;
+export function registerAnnotatedTextStructuralExtension(extensionName: string, spec: AnnotatedTextStructuralExtensionSpec): void;
+export function readAnnotatedTextForRecipient(input: {
+  readonly app: WorkbenchApp;
+  readonly entity: AnyWorkbenchEntity;
+  readonly field: AnnotatedTextFieldHandle;
+  readonly documentId: string;
+  readonly expectedOwningScope: AnnotatedTextExpectedOwningScope;
+  readonly principal: Principal;
+}): Promise<AnnotatedTextRecipientReadResult>;
+export function exportAnnotatedText(input: {
+  readonly app: WorkbenchApp;
+  readonly entity: AnyWorkbenchEntity;
+  readonly field: AnnotatedTextFieldHandle;
+  readonly documentId: string;
+  readonly expectedOwningScope: AnnotatedTextExpectedOwningScope;
+  readonly principal: Principal;
+}): Promise<AnnotatedTextCanonicalDocument>;
 
 export type {
   AnnotatedTextOptions,
@@ -91,7 +107,8 @@ export type {
   ValidationFailureDetails,
 } from './index.js';
 
-export { parseRegionEditDescriptor, isRegionEditDescriptor } from './index.js';
+export function parseRegionEditDescriptor(raw: unknown): AnnotatedTextRegionEditDescriptor;
+export function isRegionEditDescriptor(value: unknown): value is AnnotatedTextRegionEditDescriptor;
 
 // ---------------------------------------------------------------------------
 // createAnnotatedTextHttpSession — document-bound typed authoring
@@ -99,6 +116,7 @@ export { parseRegionEditDescriptor, isRegionEditDescriptor } from './index.js';
 
 /** A document-absolute UTF-16 position in the one continuous text. */
 export interface AnnotatedTextPosition {
+  readonly positionToken: string;
   readonly offset: number;
   readonly affinity: 'left' | 'right';
 }
@@ -111,10 +129,30 @@ export interface AnnotatedTextAuthoringContext {
   readonly viewAs?: string;
 }
 
+/**
+ * Name-only authoring context for browser bundles that cannot import the
+ * server-side entity/field handles. The session builds the same minimal
+ * stand-ins hosts previously hand-built and cast through `as never`.
+ */
+export interface AnnotatedTextNamedContext {
+  readonly entityName: string;
+  readonly fieldName: string;
+  readonly documentId: string;
+  /** Annotation family names declared on the field (e.g. `speech`). */
+  readonly annotationFamilies?: readonly string[];
+  /** Measurement names declared on the field (e.g. `words`). */
+  readonly measurements?: readonly string[];
+  /** Optional recipient override included in server authoring requests. */
+  readonly viewAs?: string;
+}
+
 export interface AnnotatedTextHttpSessionConfig {
   readonly baseUrl: string;
-  readonly context: AnnotatedTextAuthoringContext;
-  readonly historySession: string;
+  readonly context: AnnotatedTextAuthoringContext | AnnotatedTextNamedContext;
+  /** Defaults to a generated per-session id when omitted. */
+  readonly historySession?: string;
+  /** Only used by `openAnnotatedTextHttpSession`: reject (and close) when `ready` does not settle within this many milliseconds. */
+  readonly readyTimeoutMs?: number;
   readonly fetchImpl?: typeof globalThis.fetch;
   readonly eventSourceFactory?: (url: string, options: EventSourceInit) => EventSource;
   readonly createActionId?: () => string;
@@ -177,6 +215,25 @@ export interface AnnotatedTextHttpSession {
 
 export function createAnnotatedTextHttpSession(config: AnnotatedTextHttpSessionConfig): AnnotatedTextHttpSession;
 
+/**
+ * Create a session and await its first snapshot, optionally bounded by
+ * `readyTimeoutMs` (on timeout the session is closed and the promise
+ * rejects). Hosts previously hand-rolled this race at every call site.
+ */
+export function openAnnotatedTextHttpSession(config: AnnotatedTextHttpSessionConfig): Promise<AnnotatedTextHttpSession>;
+
+/**
+ * Project one annotation family's ranges in a recipient document to
+ * document-absolute UTF-16 offsets with their sliced text, in document
+ * order. Numeric endpoints pass through; endpoint endpoints resolve
+ * through `projectEndpointToOffset` against the session family.
+ */
+export function projectDocumentRanges(
+  document: AnnotatedTextDocument | null,
+  family: unknown,
+  annotationFamily: string,
+): ReadonlyArray<{ readonly annotationId: string; readonly start: number; readonly end: number; readonly text: string }>;
+
 export interface AnnotatedTextEditorBinding {
   focus(): void;
   getSelection(): AnnotatedTextEditorSelection | null;
@@ -232,6 +289,13 @@ import type {
   AnnotatedTextMeasurement,
   AnnotatedTextOrphan,
   AnyWorkbenchEntity,
+  WorkbenchApp,
+  Principal,
+  AnnotatedTextExpectedOwningScope,
+  AnnotatedTextRecipientReadResult,
+  AnnotatedTextCanonicalDocument,
+  AnnotatedTextStructuralExtensionSpec,
+  AnnotatedTextRegionEditDescriptor,
 } from './index.js';
 import type {
   LiveDeliveryDispatchResult,

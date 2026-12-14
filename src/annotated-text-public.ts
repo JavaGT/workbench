@@ -25,7 +25,7 @@ export { annotatedTextOperation } from './annotated-text-region-operation.ts';
 export { exportAnnotatedText, readAnnotatedTextForRecipient } from './annotated-text-snapshot.ts';
 export { annotatedTextAnnotationAction } from './annotated-text-thread-action.ts';
 // @ts-expect-error -- hand-maintained public leaf; types live in annotated-text.d.ts
-export { createAnnotatedTextHttpSession } from '../public/workbench-client-annotated-http.mjs';
+export { createAnnotatedTextHttpSession, openAnnotatedTextHttpSession, projectDocumentRanges } from '../public/workbench-client-annotated-http.mjs';
 // @ts-expect-error -- hand-maintained public leaf; types live in annotated-text.d.ts
 export { bindAnnotatedTextEditor } from '../public/workbench-annotated-text-editor.mjs';
 // @ts-expect-error -- hand-maintained public leaf; types live in annotated-text.d.ts

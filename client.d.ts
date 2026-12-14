@@ -1308,10 +1308,30 @@ export interface AnnotatedTextAuthoringContext {
   readonly viewAs?: string;
 }
 
+/**
+ * Name-only authoring context for browser bundles that cannot import the
+ * server-side entity/field handles. The session builds the same minimal
+ * stand-ins hosts previously hand-built and cast through `as never`.
+ */
+export interface AnnotatedTextNamedContext {
+  readonly entityName: string;
+  readonly fieldName: string;
+  readonly documentId: string;
+  /** Annotation family names declared on the field (e.g. `speech`). */
+  readonly annotationFamilies?: readonly string[];
+  /** Measurement names declared on the field (e.g. `words`). */
+  readonly measurements?: readonly string[];
+  /** Optional recipient override included in server authoring requests. */
+  readonly viewAs?: string;
+}
+
 export interface AnnotatedTextHttpSessionConfig {
   readonly baseUrl: string;
-  readonly context: AnnotatedTextAuthoringContext;
-  readonly historySession: string;
+  readonly context: AnnotatedTextAuthoringContext | AnnotatedTextNamedContext;
+  /** Defaults to a generated per-session id when omitted. */
+  readonly historySession?: string;
+  /** Only used by `openAnnotatedTextHttpSession`: reject (and close) when `ready` does not settle within this many milliseconds. */
+  readonly readyTimeoutMs?: number;
   readonly fetchImpl?: typeof globalThis.fetch;
   readonly eventSourceFactory?: (url: string, options: EventSourceInit) => EventSource;
   readonly createActionId?: () => string;
@@ -1373,6 +1393,25 @@ export interface AnnotatedTextHttpSession {
 }
 
 export function createAnnotatedTextHttpSession(config: AnnotatedTextHttpSessionConfig): AnnotatedTextHttpSession;
+
+/**
+ * Create a session and await its first snapshot, optionally bounded by
+ * `readyTimeoutMs` (on timeout the session is closed and the promise
+ * rejects). Hosts previously hand-rolled this race at every call site.
+ */
+export function openAnnotatedTextHttpSession(config: AnnotatedTextHttpSessionConfig): Promise<AnnotatedTextHttpSession>;
+
+/**
+ * Project one annotation family's ranges in a recipient document to
+ * document-absolute UTF-16 offsets with their sliced text, in document
+ * order. Numeric endpoints pass through; endpoint endpoints resolve
+ * through `projectEndpointToOffset` against the session family.
+ */
+export function projectDocumentRanges(
+  document: AnnotatedTextDocument | null,
+  family: unknown,
+  annotationFamily: string,
+): ReadonlyArray<{ readonly annotationId: string; readonly start: number; readonly end: number; readonly text: string }>;
 
 export interface AnnotatedTextEditorBinding {
   focus(): void;

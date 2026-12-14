@@ -8,8 +8,8 @@ import workbench, {
   FAILURE_CATEGORIES, failure, failureOutcome, isWorkbenchFailure, sanitizeUnexpectedFailure,
   createAuditor, createDenialAuditor, isOpaqueId, sanitizeOpaqueId, noopAuditSink,
   matchRoute, noopTransport, serveStatic, sessionCookie, sessionPrincipalOf,
-  sessionTokenOf, registerAnnotatedTextStructuralExtension as registerRootAnnotatedTextStructuralExtension,
-  durableHistory, ValidationError, annotatedTextPosition,
+  sessionTokenOf,
+  durableHistory, ValidationError,
   acknowledge, atomicOperation, claim, executeAtomicOperation, executeAtomicOperations, increment,
   isAtomicOperation, setAdd, setRemove, toggleTo,
   normalizeTierDeclaration, tierOf, isDataTier, isEntityTier, DATA_TIERS, ENTITY_TIERS, TIER_DESCRIPTIONS,
@@ -63,6 +63,7 @@ import {
   annotatedTextAction, annotatedTextCreateAction,
   registerAnnotatedTextContract,
   registerAnnotatedTextStructuralExtension,
+  annotatedTextPosition,
   type AnnotatedTextFieldHandle, type AnnotatedTextOptions,
   type AnnotatedTextCanonicalDocument, type AnnotatedTextRecipientDocument,
   type AnnotatedTextRecipientWireDocument, type AnnotatedTextRecipientMaterializedDocument,
@@ -130,7 +131,7 @@ const annotatedTextField = annotatedText(annotatedTextOptions);
 const annotatedTextHandle: AnnotatedTextFieldHandle | undefined = annotatedTextField.__value;
 const protecting = protectingAnnotation('restricted');
 registerAnnotatedTextContract('wordMeasurement', { kind: 'measurement' });
-registerRootAnnotatedTextStructuralExtension('wordMeasurement', {
+registerAnnotatedTextStructuralExtension('wordMeasurement', {
   version: 1,
   validate: function validate(_input) {},
   edit: function edit(input) { return input; },

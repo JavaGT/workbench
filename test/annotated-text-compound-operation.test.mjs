@@ -187,6 +187,26 @@ test('compound split commits update+apply+replace atomically as one action', asy
   assert.equal(after.logCount - before.logCount, 3, 'one operated event per step, one action');
 });
 
+test('compound split works when other annotations follow the updated one in DB order', async (t) => {
+  const ctx = await setup();
+  t.after(async () => { await ctx.app.shutdown(); ctx.db.close(); });
+  assert.equal((await seedSpeaker(ctx, 'seed-s1')).ok, true);
+  // An unrelated annotation whose id sorts after s1: planners move the
+  // updated s1 range last, projection reads ranges in annotation-id order.
+  assert.equal((await ctx.dispatchEdit('seed-s9', {
+    kind: 'annotation.apply',
+    annotation: { id: 's9', family: 'speakers', fields: { speaker: 'sp2' } },
+    from: { offset: 0, affinity: 'left' },
+    to: { offset: 5, affinity: 'right' },
+  })).ok, true);
+
+  const result = await ctx.dispatchCompound('compound-split-order', splitEdits());
+  assert.equal(result.ok, true, result.failure?.message);
+  const after = documentState(ctx.db);
+  assert.equal(after.text, 'hello\nworld');
+  assert.deepEqual(after.ranges.map((range) => range.annotationId), ['s1', 's2', 's9']);
+});
+
 test('a failing later step rolls back the whole compound', async (t) => {
   const ctx = await setup();
   t.after(async () => { await ctx.app.shutdown(); ctx.db.close(); });

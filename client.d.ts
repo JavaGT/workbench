@@ -1402,15 +1402,16 @@ export function createAnnotatedTextHttpSession(config: AnnotatedTextHttpSessionC
 export function openAnnotatedTextHttpSession(config: AnnotatedTextHttpSessionConfig): Promise<AnnotatedTextHttpSession>;
 
 /**
- * Project one annotation family's ranges in a recipient document to
- * document-absolute UTF-16 offsets with their sliced text, in document
- * order. Numeric endpoints pass through; endpoint endpoints resolve
- * through `projectEndpointToOffset` against the session family.
+ * Project ranges in a recipient document to document-absolute UTF-16
+ * offsets with their sliced text, in document order: one annotation
+ * family's ranges, or every range when `annotationFamily` is omitted.
+ * Numeric endpoints pass through; endpoint endpoints resolve through
+ * `projectEndpointToOffset` against the session family.
  */
 export function projectDocumentRanges(
   document: AnnotatedTextDocument | null,
   family: unknown,
-  annotationFamily: string,
+  annotationFamily?: string,
 ): ReadonlyArray<{ readonly annotationId: string; readonly start: number; readonly end: number; readonly text: string }>;
 
 export interface AnnotatedTextEditorBinding {

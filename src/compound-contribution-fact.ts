@@ -17,6 +17,7 @@
 import type { DbHandle } from './driver.ts';
 import { deepFreeze } from './deep-freeze.ts';
 import { isObjectRecord } from './object-record.ts';
+import { canonicalStringify } from './canonical-json.ts';
 
 export const COMPOUND_ORIGIN_KIND = 'workbench.compound-origin';
 export const COMPOUND_COMPENSATION_KIND = 'workbench.compound-compensation';
@@ -68,21 +69,6 @@ function exactKeys(value: object, keys: readonly string[]): boolean {
   return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
-/** Canonical JSON representation (object keys sorted; arrays keep order). */
-function canonicalJson(value: unknown): string {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw compoundMismatch('application fact must be finite');
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    const names = Object.keys(value).sort();
-    return `{${names.map((name) => `${JSON.stringify(name)}:${canonicalJson((value as Record<string, unknown>)[name])}`).join(',')}}`;
-  }
-  throw compoundMismatch('application fact must be JSON-serializable');
-}
-
 function compoundMismatch(field: string): TypeError {
   return new TypeError(`compound application transition mismatch: ${field}`);
 }
@@ -109,12 +95,12 @@ function jsonSerializable(value: unknown, where: string): void {
 }
 
 export function canonicalTransitionEqual(left: CompoundApplicationTransition, right: CompoundApplicationTransition): boolean {
-  return canonicalJson(left.before) === canonicalJson(right.before)
-    && canonicalJson(left.after) === canonicalJson(right.after);
+  return canonicalStringify(left.before) === canonicalStringify(right.before)
+    && canonicalStringify(left.after) === canonicalStringify(right.after);
 }
 
 export function canonicalJsonEqual(left: unknown, right: unknown): boolean {
-  return canonicalJson(left) === canonicalJson(right);
+  return canonicalStringify(left) === canonicalStringify(right);
 }
 
 /** Parse a validated canonical delete contribution through the W1 parser. */
@@ -264,15 +250,15 @@ export function validateApplicationTransition({
   const input = parseCompoundApplicationTransitionInput(translatedInput);
   const returned = parseCompoundApplicationTransition(returnedApplication, 'returnedApplication');
   // 4. expected must equal the target's after.
-  if (canonicalJson(input.expected) !== canonicalJson(target.after)) throw compoundMismatch('expected');
+  if (canonicalStringify(input.expected) !== canonicalStringify(target.after)) throw compoundMismatch('expected');
   // 5. replacement must equal the target's before.
-  if (canonicalJson(input.replacement) !== canonicalJson(target.before)) throw compoundMismatch('replacement');
+  if (canonicalStringify(input.replacement) !== canonicalStringify(target.before)) throw compoundMismatch('replacement');
   // 6. returned.before must equal expected.
-  if (canonicalJson(returned.before) !== canonicalJson(input.expected)) throw compoundMismatch('returned.before');
+  if (canonicalStringify(returned.before) !== canonicalStringify(input.expected)) throw compoundMismatch('returned.before');
   // 7. returned.after must equal replacement.
-  if (canonicalJson(returned.after) !== canonicalJson(input.replacement)) throw compoundMismatch('returned.after');
+  if (canonicalStringify(returned.after) !== canonicalStringify(input.replacement)) throw compoundMismatch('returned.after');
   // 8. An applied transition must differ (null vs non-null is a valid difference).
-  if (canonicalJson(returned.before) === canonicalJson(returned.after)) {
+  if (canonicalStringify(returned.before) === canonicalStringify(returned.after)) {
     throw compoundMismatch('application transition before and after must differ for an applied transition');
   }
   return deepFreeze({ before: returned.before, after: returned.after });

@@ -384,7 +384,7 @@ function buildMediaHeaders(
   return headers;
 }
 
-function sendOpaqueBlobDenial(res: HttpResponseLike, isHead: boolean): void {
+export function sendOpaqueBlobDenial(res: HttpResponseLike, isHead: boolean): void {
   if (isHead) {
     res.writeHead(403, {
       'content-type': 'application/json; charset=utf-8',

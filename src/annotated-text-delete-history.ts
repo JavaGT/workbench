@@ -38,6 +38,7 @@ import { rgaTraversal } from './annotated-text-family.ts';
 import type { StructuralEndpoint } from './annotated-text-family.ts';
 import { membershipDigest } from './annotated-text-delete-history-shared.ts';
 import { isObjectRecord } from './object-record.ts';
+import { deepFreeze } from './deep-freeze.ts';
 export { membershipDigest } from './annotated-text-delete-history-shared.ts';
 
 export const DELETE_FACT_VERSION = 3;
@@ -156,12 +157,6 @@ export type DeleteUndoPlan =
 
 function fail(message: string): never {
   throw new TypeError(`annotated-text delete history: ${message}`);
-}
-
-function deepFreeze<T>(value: T): T {
-  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
-  return Object.freeze(value) as T;
 }
 
 function declarationTargetName(descriptor: unknown): string | null {

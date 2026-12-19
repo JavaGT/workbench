@@ -22,6 +22,7 @@ import {
   regionStaleError,
 } from './annotated-text-region-limits.ts';
 import { deepFreeze } from './deep-freeze.ts';
+import { canonicalStringify } from './canonical-json.ts';
 
 export const REGION_POSTIMAGE_DISAGREES = 'region postimage disagrees with operated event';
 
@@ -82,25 +83,11 @@ export type RegionPostimage = Readonly<{
   witnessAfterDigest?: string;
 }>;
 
-function canonicalJson(value: unknown): string {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw regionLimitError('annotation field must be finite');
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    const names = Object.keys(value).sort();
-    return `{${names.map((name) => `${JSON.stringify(name)}:${canonicalJson((value as Record<string, unknown>)[name])}`).join(',')}}`;
-  }
-  throw regionLimitError('annotation field must be JSON-serializable');
-}
-
 function annotationDigestFields(image: RegionAnnotationImage): string[] {
   const fields: string[] = [image.id, image.family, image.empty, image.cardinality];
   const names = Object.keys(image.fields).sort();
   fields.push(String(names.length));
-  for (const name of names) fields.push(name, canonicalJson(image.fields[name]));
+  for (const name of names) fields.push(name, canonicalStringify(image.fields[name]));
   fields.push(String(image.protectedTargetIds.length), ...image.protectedTargetIds);
   fields.push(String(image.memberships.length));
   for (const membership of image.memberships) {
@@ -594,7 +581,7 @@ export function regionDeclarationFingerprint(declarations: readonly RegionDeclar
     fields.push(
       declaration.annotationName,
       String(names.length),
-      ...names.flatMap((name) => [name, canonicalJson(declarationFieldShape((declaration.fields ?? {})[name]))]),
+      ...names.flatMap((name) => [name, canonicalStringify(declarationFieldShape((declaration.fields ?? {})[name]))]),
       (declaration.empty === 'orphan' ? 'orphan' : 'delete'),
       ((declaration as { cardinality?: string }).cardinality === 'one' ? 'one' : 'many'),
       (typeof declaration.protects === 'string' ? declaration.protects : ''),

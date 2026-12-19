@@ -1,18 +1,13 @@
 import { generateDDL } from './ddl.ts';
 import { collectTableNamesFromDdl } from './schema-table-census.ts';
 import { openSqliteDatabase, type SqliteDatabase } from './sqlite-driver.ts';
+import { deepFreeze } from './deep-freeze.ts';
 
 function quoteIdent(name: unknown): string {
   if (typeof name !== 'string' || name.length === 0 || name.includes('\0')) {
     throw new Error('SQLite identifier must be a non-empty string without NUL bytes');
   }
   return `"${name.replace(/"/g, '""')}"`;
-}
-
-function deepFreeze<T>(value: T): T {
-  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  for (const child of Object.values(value)) deepFreeze(child);
-  return Object.freeze(value);
 }
 
 interface IndexListRow {

@@ -41,6 +41,7 @@ import type { Principal } from './principal.ts';
 import type { FieldDescriptor } from './field-strategy.ts';
 import type { LiveEntityRecord } from './live-fanout.ts';
 import { rawRow } from './entity/query.ts';
+import { deepFreeze } from './deep-freeze.ts';
 
 interface FoldStatement {
   run(...args: unknown[]): { changes: number };
@@ -140,14 +141,6 @@ function revision(value: any): boolean {
     && Object.keys(value).sort().join() === 'frontier,structuralRevision'
     && Number.isSafeInteger(value.structuralRevision) && value.structuralRevision >= 1
     && Array.isArray(value.frontier);
-}
-
-function deepFreeze<T>(value: T): T {
-  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
-    for (const child of Object.values(value)) deepFreeze(child);
-    Object.freeze(value);
-  }
-  return value;
 }
 
 // A foldable edit is a whole-document text transition only. `operations` is

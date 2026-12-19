@@ -6,15 +6,15 @@
 
 import { coveredAnnotationIds } from './entity/annotated-text-covered-ids.ts';
 import { ValidationError } from './field-strategy.ts';
-import { canonicalTextOp } from './annotated-text.ts';
+import { sameFrontier } from './annotated-text.ts';
 import type { Frontier } from './annotated-text.ts';
 import {
   applyTextOperation,
-  insertAnchorForOffset,
   materializeText,
   textOperationForOffsetEdit,
   type ContinuousTextFamily,
 } from './annotated-text-continuous.ts';
+import { replaceTextRangeOperations } from './annotated-text-plan.ts';
 import {
   captureDeleteContribution,
   type AnnotationDeclarationShape,
@@ -57,10 +57,6 @@ export type RegionPlan = Readonly<{
   declarationFingerprint: string;
 }>;
 
-function sameFrontier(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
 function actorIds(actor: string): { deleteActor: string; insertActor: string } {
   const base = actor.slice(0, 30);
   return { deleteActor: `${base}d0`, insertActor: `${base}e0` };
@@ -68,6 +64,7 @@ function actorIds(actor: string): { deleteActor: string; insertActor: string } {
 
 function applyRegionText({
   family,
+  covered,
   from,
   to,
   replacement,
@@ -75,6 +72,7 @@ function applyRegionText({
   lamport,
 }: {
   family: ContinuousTextFamily;
+  covered: string;
   from: number;
   to: number;
   replacement: string;
@@ -82,7 +80,6 @@ function applyRegionText({
   lamport: number;
 }): { afterFamily: ContinuousTextFamily; textOperations: RegionTextOperations } {
   const { deleteActor, insertActor } = actorIds(actor);
-  const covered = materializeText(family).slice(from, to);
   if (replacement === covered) {
     return { afterFamily: family, textOperations: Object.freeze({ kind: 'none' }) };
   }
@@ -102,19 +99,17 @@ function applyRegionText({
     }, deleteActor, lamport);
     return { afterFamily: applyTextOperation(family, operation), textOperations: Object.freeze({ kind: 'delete', operation }) };
   }
-  const deleteOperation = textOperationForOffsetEdit(family, {
-    kind: 'text.delete',
-    from: { offset: from },
-    to: { offset: to },
-  }, deleteActor, lamport);
-  const intermediate = applyTextOperation(family, deleteOperation);
-  const anchor = from === 0 || materializeText(intermediate).length === 0
-    ? ['root']
-    : insertAnchorForOffset(intermediate, from);
-  const insertOperation = canonicalTextOp(['workbench.text', 1, [insertActor, 1], lamport + 1, intermediate.checkpoint.frontier, ['insert', anchor, replacement]]);
+  const replaced = replaceTextRangeOperations({
+    family,
+    from,
+    to,
+    text: replacement,
+    actor,
+    lamport,
+  });
   return {
-    afterFamily: applyTextOperation(intermediate, insertOperation),
-    textOperations: Object.freeze({ kind: 'replace', operations: Object.freeze([deleteOperation, insertOperation]) as readonly [unknown, unknown] }),
+    afterFamily: replaced.afterFamily,
+    textOperations: Object.freeze({ kind: 'replace', operations: replaced.operations }),
   };
 }
 
@@ -181,6 +176,7 @@ export function planRegionEdit({
 
   const { afterFamily, textOperations } = applyRegionText({
     family,
+    covered,
     from: descriptor.from,
     to: descriptor.to,
     replacement: descriptor.replacement,

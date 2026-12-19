@@ -352,22 +352,8 @@ export function planTextOffsetEdit({ documentId, structureVersion, family, actor
       throw error;
     }
     if (edit.kind === 'text.replace') {
-      const deleteOperation = textOperationForOffsetEdit(family, { kind: 'text.delete', from: edit.from, to: edit.to }, `${actor.slice(0, 30)}d0`, lamport);
-      const intermediate = applyTextOperation(family, deleteOperation);
-      // The replacement's insert anchors at the deleted range's start offset;
-      // affinity never repositions the insertion point. Deletes tombstone only
-      // elements FULLY inside [from, to), so the element owning that boundary
-      // survives untouched and the pre-delete anchor IS the post-delete anchor
-      // — resolve it from the pre-delete family's cached index instead of
-      // materializing the intermediate text just to walk it again. The empty
-      // result collapses to the root anchor exactly when from === 0 (a valid
-      // delete leaves every element before `from` visible).
-      const anchor = edit.from.offset === 0
-        ? ['root']
-        : insertAnchorForOffset(family, edit.from.offset);
-      let insertOperation: unknown = ['workbench.text', 1, [`${actor.slice(0, 30)}e0`, 1], lamport + 1, intermediate.checkpoint.frontier, ['insert', anchor, edit.text]];
-      insertOperation = canonicalTextOp(insertOperation);
-      const nextFamily = applyTextOperation(intermediate, insertOperation);
+      const replaced = replaceTextRangeOperations({ family, from: edit.from.offset, to: edit.to.offset, text: edit.text, actor, lamport });
+      const nextFamily = replaced.afterFamily;
       const nextRanges = rangesAfterDelete({ beforeFamily: family, afterFamily: nextFamily, ranges, from: edit.from.offset, to: edit.to.offset });
       // A replacement can empty an annotation range exactly like a delete does;
       // the emptied-annotation dispositions must be planned and applied.
@@ -384,7 +370,7 @@ export function planTextOffsetEdit({ documentId, structureVersion, family, actor
       return unifiedPlan({
         id: documentId,
         before: before(family, structureVersion),
-        operation: { kind: 'text.replace', operations: [deleteOperation, insertOperation] },
+        operation: { kind: 'text.replace', operations: replaced.operations },
         after: Object.freeze({ structuralRevision: structureVersion + (emptied.length ? 1 : 0), frontier: nextFamily.checkpoint.frontier }),
         family: textFamilyCheckpoint(nextFamily),
         ranges: Object.freeze(nextRanges.map((entry) => deepFreeze({ annotationId: entry.annotationId, start: entry.start, end: entry.end }))),
@@ -421,6 +407,53 @@ export function planTextOffsetEdit({ documentId, structureVersion, family, actor
   throw error;
 }
 
+// Deletes tombstone only elements fully inside [from, to), so the pre-delete
+// boundary owner survives untouched and its anchor is the post-delete anchor.
+// A valid delete leaves the prefix visible; from === 0 collapses to root.
+export function replaceTextRangeOperations({ family, from, to, text, actor, lamport }: {
+  family: ContinuousTextFamily; from: number; to: number; text: string; actor: string; lamport: number;
+}): { afterFamily: ContinuousTextFamily; operations: readonly [unknown, unknown] } {
+  const actorBase = actor.slice(0, 30);
+  const deleteOperation = textOperationForOffsetEdit(family, { kind: 'text.delete', from: { offset: from }, to: { offset: to } }, `${actorBase}d0`, lamport);
+  const intermediate = applyTextOperation(family, deleteOperation);
+  const anchor = from === 0 ? ['root'] : insertAnchorForOffset(family, from);
+  const insertOperation = canonicalTextOp(['workbench.text', 1, [`${actorBase}e0`, 1], lamport + 1, intermediate.checkpoint.frontier, ['insert', anchor, text]]);
+  return { afterFamily: applyTextOperation(intermediate, insertOperation), operations: Object.freeze([deleteOperation, insertOperation]) as readonly [unknown, unknown] };
+}
+
+function rangesAfterExclusiveSelection({ family, ranges, excludeAnnotationId, startOffset, endOffset, cardinality, sameFamilyAnnotationIds }: {
+  family: ContinuousTextFamily; ranges: AnnotationRange[]; excludeAnnotationId: string; startOffset: number; endOffset: number;
+  cardinality: 'many' | 'one'; sameFamilyAnnotationIds: Set<string> | null;
+}): AnnotationRange[] {
+  const nextRanges: AnnotationRange[] = [];
+  for (const entry of ranges) {
+    if (entry.annotationId === excludeAnnotationId) continue;
+    if (cardinality === 'one' && sameFamilyAnnotationIds?.has(entry.annotationId)) {
+      const existingStart = projectEndpointToOffset(family, entry.start);
+      const existingEnd = projectEndpointToOffset(family, entry.end);
+      if (existingEnd > startOffset && existingStart < endOffset) {
+        if (existingStart < startOffset) {
+          nextRanges.push({
+            annotationId: entry.annotationId,
+            start: entry.start,
+            end: resolveOffsetToEndpoint(family, startOffset, family.checkpoint.frontier, 'left'),
+          });
+        }
+        if (existingEnd > endOffset) {
+          nextRanges.push({
+            annotationId: entry.annotationId,
+            start: resolveOffsetToEndpoint(family, endOffset, family.checkpoint.frontier, 'right'),
+            end: entry.end,
+          });
+        }
+        continue;
+      }
+    }
+    nextRanges.push(entry);
+  }
+  return nextRanges;
+}
+
 /** Plan a document-range annotation.apply: one contiguous range, no blocks. */
 export function planTextRangeApply({ documentId, structureVersion, family, annotation, from, to, ranges = [], actorId, cardinality = 'many', sameFamilyAnnotationIds = null }: {
   documentId: string;
@@ -451,32 +484,7 @@ export function planTextRangeApply({ documentId, structureVersion, family, annot
   // overlaps the selection is trimmed in OFFSET space: its overlapped middle is
   // dropped and its non-overlapped left/right remnants are kept, so at most one
   // annotation covers any region. Different-family ranges pass through.
-  const nextRanges: AnnotationRange[] = [];
-  for (const entry of ranges) {
-    if (entry.annotationId === annotation.id) continue;
-    if (cardinality === 'one' && sameFamilyAnnotationIds?.has(entry.annotationId)) {
-      const existingStart = projectEndpointToOffset(family, entry.start);
-      const existingEnd = projectEndpointToOffset(family, entry.end);
-      if (existingEnd > startOffset && existingStart < endOffset) {
-        if (existingStart < startOffset) {
-          nextRanges.push({
-            annotationId: entry.annotationId,
-            start: entry.start,
-            end: resolveOffsetToEndpoint(family, startOffset, family.checkpoint.frontier, 'left'),
-          });
-        }
-        if (existingEnd > endOffset) {
-          nextRanges.push({
-            annotationId: entry.annotationId,
-            start: resolveOffsetToEndpoint(family, endOffset, family.checkpoint.frontier, 'right'),
-            end: entry.end,
-          });
-        }
-        continue;
-      }
-    }
-    nextRanges.push(entry);
-  }
+  const nextRanges = rangesAfterExclusiveSelection({ family, ranges, excludeAnnotationId: annotation.id, startOffset, endOffset, cardinality, sameFamilyAnnotationIds });
   nextRanges.push(range);
   return unifiedPlan({
     id: documentId,
@@ -559,32 +567,9 @@ export function planAnnotationUpdate({ documentId, structureVersion, family, tar
     }
     const start = resolveOffsetToEndpoint(family, selection.startOffset, family.checkpoint.frontier, selection.startAffinity);
     const end = resolveOffsetToEndpoint(family, selection.endOffset, family.checkpoint.frontier, selection.endAffinity);
-    nextRanges = [];
-    for (const entry of ranges) {
-      if (entry.annotationId === target.id) continue;
-      if (cardinality === 'one' && sameFamilyAnnotationIds?.has(entry.annotationId)) {
-        const existingStart = projectEndpointToOffset(family, entry.start);
-        const existingEnd = projectEndpointToOffset(family, entry.end);
-        if (existingEnd > selection.startOffset && existingStart < selection.endOffset) {
-          if (existingStart < selection.startOffset) {
-            nextRanges.push({
-              annotationId: entry.annotationId,
-              start: entry.start,
-              end: resolveOffsetToEndpoint(family, selection.startOffset, family.checkpoint.frontier, 'left'),
-            });
-          }
-          if (existingEnd > selection.endOffset) {
-            nextRanges.push({
-              annotationId: entry.annotationId,
-              start: resolveOffsetToEndpoint(family, selection.endOffset, family.checkpoint.frontier, 'right'),
-              end: entry.end,
-            });
-          }
-          continue;
-        }
-      }
-      nextRanges.push(entry);
-    }
+    nextRanges = rangesAfterExclusiveSelection({
+      family, ranges, excludeAnnotationId: target.id, startOffset: selection.startOffset, endOffset: selection.endOffset, cardinality, sameFamilyAnnotationIds,
+    });
     nextRanges.push({ annotationId: target.id, start, end });
   }
   return unifiedPlan({

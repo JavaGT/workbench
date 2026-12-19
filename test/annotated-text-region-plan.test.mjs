@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  applyTextOperation,
   importTextToFamily,
+  insertAnchorForOffset,
   materializeText,
   projectEndpointToOffset,
   resolveOffsetToEndpoint,
   textFamilyBasis,
 } from '../build/annotated-text-continuous.mjs';
 import { planRegionEdit } from '../build/annotated-text-region-plan.mjs';
+import { planTextOffsetEdit } from '../build/annotated-text-plan.mjs';
 import {
   computeAffectedClosure,
   digestAffectedClosure,
@@ -223,6 +226,89 @@ test('stale covered-text digest fails before a plan is returned', () => {
     transitions: [{ kind: 'range.set', annotationId: 'note-1', ranges: [{ start: 0, end: 5 }] }],
   });
   descriptor.coveredTextDigest = sha256Utf8('other');
+  assert.throws(
+    () => planRegionEdit({
+      descriptor,
+      family,
+      structureVersion: 1,
+      annotations,
+      declarations: DECLARATIONS,
+      actor: EDIT_ACTOR,
+      lamport: 2,
+    }),
+    (error) => error.failure?.code === ANNOTATED_TEXT_STALE,
+  );
+});
+
+test('UTF-16 astral replace shares the planned operations and preserves offsets', () => {
+  const family = familyFrom('A😀BCDE');
+  const plan = planRegionEdit({
+    descriptor: descriptorFor(family, {
+      from: 1,
+      to: 3,
+      replacement: '🚀',
+      annotations: [],
+      transitions: [],
+    }),
+    family,
+    structureVersion: 1,
+    annotations: [],
+    declarations: DECLARATIONS,
+    actor: EDIT_ACTOR,
+    lamport: 2,
+  });
+  const reference = planTextOffsetEdit({
+    documentId: 'doc-1',
+    structureVersion: 1,
+    family,
+    actor: EDIT_ACTOR,
+    lamport: 2,
+    edit: { kind: 'text.replace', text: '🚀', from: { offset: 1, affinity: 'left' }, to: { offset: 3 } },
+  });
+  assert.equal(plan.textOperations.kind, 'replace');
+  assert.deepEqual(plan.textOperations.operations, reference.operation.operations);
+  const intermediate = applyTextOperation(family, reference.operation.operations[0]);
+  assert.deepEqual(plan.textOperations.operations[1][5][1], insertAnchorForOffset(intermediate, 1));
+  assert.equal(materializeText(plan.afterFamily), 'A🚀BCDE');
+});
+
+test('whole-document replace anchors at root after removing the redundant emptiness check', () => {
+  const family = familyFrom('hello world');
+  const annotations = [stored(family, { id: 'note-1', start: 0, end: 11 })];
+  const plan = planRegionEdit({
+    descriptor: descriptorFor(family, {
+      from: 0,
+      to: 11,
+      replacement: 'X',
+      annotations,
+      transitions: [{ kind: 'range.set', annotationId: 'note-1', ranges: [{ start: 0, end: 1 }] }],
+    }),
+    family,
+    structureVersion: 1,
+    annotations,
+    declarations: DECLARATIONS,
+    actor: EDIT_ACTOR,
+    lamport: 2,
+  });
+  assert.equal(plan.textOperations.kind, 'replace');
+  assert.deepEqual(plan.textOperations.operations[1][5][1], ['root']);
+  assert.equal(materializeText(plan.afterFamily), 'X');
+});
+
+test('stale family basis frontier fails before a plan is returned', () => {
+  const family = familyFrom('hello world');
+  const annotations = [stored(family, { id: 'note-1', start: 0, end: 5 })];
+  const staleFamily = importTextToFamily('doc-1', 'c'.repeat(32), 'hello world');
+  const descriptor = {
+    ...descriptorFor(family, {
+      from: 0,
+      to: 5,
+      replacement: 'hello',
+      annotations,
+      transitions: [{ kind: 'range.set', annotationId: 'note-1', ranges: [{ start: 0, end: 5 }] }],
+    }),
+    basis: textFamilyBasis(staleFamily),
+  };
   assert.throws(
     () => planRegionEdit({
       descriptor,

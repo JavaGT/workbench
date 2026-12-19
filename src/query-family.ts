@@ -14,7 +14,6 @@ import {
   compileHostFilter,
   queryAuthorizationFields,
   assertQueryableEntity,
-  QueryScopedReadError,
   QUERY_EXPRESSION_MAX_LEAVES,
   QUERY_OPERATORS,
   namespaceSqlParams,
@@ -37,6 +36,7 @@ import {
   type QueryPage,
   type QuerySort,
 } from './query-scoped-read.ts';
+import { QueryScopedReadError, assertKeys, identifier } from './query-guards.ts';
 
 export const DYNAMIC_VALUE_TYPES = Object.freeze(['text', 'number', 'epoch', 'boolean', 'option'] as const);
 export type DynamicValueType = (typeof DYNAMIC_VALUE_TYPES)[number];
@@ -80,19 +80,6 @@ const HOST_FILTERS_MAX = 16;
 
 function fail(message: string): never {
   throw new QueryScopedReadError(message);
-}
-
-function assertKeys(value: object, allowed: readonly string[], label: string): void {
-  for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) fail(`${label} contains an unknown property.`);
-  }
-}
-
-function identifier(name: string, label: string): string {
-  if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-    throw new TypeError(`${label} must be a SQL identifier`);
-  }
-  return name;
 }
 
 export interface QueryFamilyDeclaration {

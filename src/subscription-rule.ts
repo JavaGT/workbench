@@ -2,6 +2,7 @@
 // clients name declared fields and values, while this module owns SQL generation.
 
 import type { LiveEntityRecord } from './live-fanout.ts';
+import { assertKeys as assertKnownKeys, fieldsOf } from './query-guards.ts';
 
 export type SubscriptionFilterOperator = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'isNull';
 
@@ -48,15 +49,8 @@ function fail(message: string): never {
   throw new Error(`Invalid collection subscription rule: ${message}`);
 }
 
-function assertKeys(value: object, allowed: readonly string[], label: string): void {
-  for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) fail(`${label} contains an unknown property.`);
-  }
-}
-
-function fieldsOf(entity: LiveEntityRecord): Set<string> {
-  return new Set(['id', ...Object.keys(entity.fields ?? {})]);
-}
+const assertKeys = (value: object, allowed: readonly string[], label: string): void =>
+  assertKnownKeys(value, allowed, label, fail);
 
 function assertData(value: unknown, label: string): void {
   if (typeof value === 'function') fail(`${label} must be data, not a function.`);

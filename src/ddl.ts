@@ -25,6 +25,7 @@ import { sideTableDDL } from './side-table-strategy.ts';
 import { actionReceiptHistoryIndexDDL } from './committed-log.ts';
 import { quoteIdent, defineSqliteSchema } from './sqlite-schema.ts';
 import { frameworkDdlDeclarations, FRAMEWORK_CURSOR_SCHEMA_SPEC, RETIRED_FRAMEWORK_TABLE_NAMES } from './framework-table-names.ts';
+import { collectAstFields } from './query-guards.ts';
 
 function assertIdentifier(name: string, label: string): void {
   if (typeof name !== 'string' || name.length === 0 || name.includes('\0')) {
@@ -80,21 +81,6 @@ function unknownField(entityName: string, fieldName: string, message: string): n
 function assertSupportedField(entityName: string, fieldName: string, descriptor: FieldDescriptorLike): void {
   const reason = fieldShapeError(descriptor);
   if (reason !== null) unknownField(entityName, fieldName, reason);
-}
-
-function collectAstFields(ast: unknown, result: Set<string>, seen = new Set<object>()): void {
-  if (ast === null || typeof ast !== 'object' || seen.has(ast)) return;
-  seen.add(ast);
-  const record = ast as Record<string, unknown>;
-  if (typeof record.field === 'string') result.add(record.field);
-  for (const value of Object.values(record)) {
-    if (typeof value === 'function') continue;
-    if (Array.isArray(value)) {
-      for (const entry of value) collectAstFields(entry, result, seen);
-    } else {
-      collectAstFields(value, result, seen);
-    }
-  }
 }
 
 function scheduleIndexNames(entity: DdlEntity): Array<{ name: string; fieldName: string }> {

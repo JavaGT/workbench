@@ -16,6 +16,10 @@
       "types": "./annotated-text-authoring.d.ts",
       "default": "./build/annotated-text-authoring-public.mjs"
     },
+    "./http": {
+      "types": "./annotated-text-http.d.ts",
+      "default": "./public/workbench-client-annotated-http.mjs"
+    },
     "./build/*.mjs": "./build/*.mjs",
     "./*.mjs": "./public/*.mjs"
   },
@@ -23,6 +27,7 @@
     "build/",
     "public/",
     "annotated-text.d.ts",
+    "annotated-text-http.d.ts",
     "annotated-text-coords.d.ts",
     "annotated-text-authoring.d.ts"
   ],

@@ -17,6 +17,7 @@ Package entrypoints (`package.json` `exports`):
 | `@workbench/client` | `workbench-client.mjs` (staged from `public/`) — lean, see below |
 | `./server` (`workbench/server`) | `build/server.mjs` |
 | `@workbench/annotated-text` | `build/annotated-text-public.mjs` |
+| `@workbench/annotated-text/http` | `public/workbench-client-annotated-http.mjs` |
 | `@workbench/annotated-text/annotated-text-coords` | `public/workbench-annotated-text-coords.mjs` |
 | `@workbench/annotated-text/annotated-text-authoring` | `build/annotated-text-authoring-public.mjs` |
 
@@ -250,6 +251,7 @@ entrypoint table at the top):
 | Entrypoint | Purpose |
 | --- | --- |
 | `@workbench/annotated-text` | Alias over the `annotatedText` family above — the same declaration authority, no separate registry (`build/annotated-text-public.mjs`) |
+| `@workbench/annotated-text/http` | Typed browser HTTP session subpath: `createAnnotatedTextHttpSession`, `openAnnotatedTextHttpSession`, `projectDocumentRanges` (`public/workbench-client-annotated-http.mjs`) |
 | `@workbench/annotated-text/annotated-text-coords` | Coordinate grammar for recipient documents: wire↔display redaction mapping and scalar-bounded edit intervals (`public/workbench-annotated-text-coords.mjs`) |
 | `@workbench/annotated-text/annotated-text-authoring` | Server authoring entry: stream/lease/position-frame minting and the blockless continuous-family primitives (`build/annotated-text-authoring-public.mjs`) |
 

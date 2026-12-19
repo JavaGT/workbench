@@ -25,6 +25,7 @@
       "workbench/annotated-text-authoring": ["./annotated-text-authoring.d.ts"],
       "@workbench/client": ["./client.d.ts"],
       "@workbench/annotated-text": ["./annotated-text.d.ts"],
+      "@workbench/annotated-text/http": ["./annotated-text-http.d.ts"],
       "@workbench/annotated-text/annotated-text-coords": ["./annotated-text-coords.d.ts"],
       "@workbench/annotated-text/annotated-text-authoring": ["./annotated-text-authoring.d.ts"]
     }
@@ -33,6 +34,7 @@
     "index.d.ts",
     "client.d.ts",
     "annotated-text.d.ts",
+    "annotated-text-http.d.ts",
     "annotated-text-coords.d.ts",
     "annotated-text-authoring.d.ts",
     "src/server.d.ts",

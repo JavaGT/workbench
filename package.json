@@ -24,6 +24,7 @@
 		"!public/workbench-local-*.mjs",
 		"!client.d.ts",
 		"!annotated-text.d.ts",
+		"!annotated-text-http.d.ts",
 		"!annotated-text-coords.d.ts",
 		"!annotated-text-authoring.d.ts"
 	],

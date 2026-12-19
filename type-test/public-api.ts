@@ -72,6 +72,15 @@ import {
   type AnnotatedTextOperationHandle,
 } from '@workbench/annotated-text';
 import {
+  createAnnotatedTextHttpSession,
+  openAnnotatedTextHttpSession,
+  projectDocumentRanges,
+  type AnnotatedTextHttpSessionConfig,
+  type AnnotatedTextHttpSession,
+  type AnnotatedTextDocument,
+  type AnnotatedTextEditPosition,
+} from '@workbench/annotated-text/http';
+import {
   changedRange, classifyDisplayOffset, displayToWirePosition, placeholderDisplayWidth,
   scalarEnd, scalarStart,
   selectionCrossesDisplayRedaction, wireToDisplayPosition,
@@ -101,6 +110,21 @@ const liveOnlyResolved: ResolvedTier = normalizeTierDeclaration({ live: true });
 const tierDeclaration: TierDeclaration = { history: { create: 'none' }, live: true };
 const classifiedTier: DataTier = tierOf({ live: true });
 void [allTiers, entityOnlyTiers, derivedDescription, tierPredicate, historyVerb, reservedNoneMode, conditionalMode, resolvedTier, liveOnlyResolved, tierDeclaration, classifiedTier];
+
+// ── @workbench/annotated-text/http shared declaration authority ─────────────
+const annotatedHttpSessionConfig: AnnotatedTextHttpSessionConfig = {
+  baseUrl: 'https://example.test',
+  context: { entityName: 'HttpDoc', fieldName: 'body', documentId: 'doc-1' },
+};
+const annotatedOpenHttp: (config: AnnotatedTextHttpSessionConfig) => Promise<AnnotatedTextHttpSession> = openAnnotatedTextHttpSession;
+const annotatedHttpFactory: (config: AnnotatedTextHttpSessionConfig) => AnnotatedTextHttpSession = createAnnotatedTextHttpSession;
+declare const annotatedHttpSession: AnnotatedTextHttpSession;
+const annotatedHttpDocument: AnnotatedTextDocument | null = annotatedHttpSession.document;
+const annotatedHttpEditPosition: AnnotatedTextEditPosition = { offset: 0, affinity: 'right' };
+const annotatedHttpRanges: ReadonlyArray<{ readonly annotationId: string; readonly start: number; readonly end: number; readonly text: string }> = projectDocumentRanges(annotatedHttpDocument, annotatedHttpSession.family);
+// @ts-expect-error baseUrl is required
+const invalidAnnotatedHttpConfig: AnnotatedTextHttpSessionConfig = { context: { entityName: 'HttpDoc', fieldName: 'body', documentId: 'doc-1' } };
+void [annotatedHttpSessionConfig, annotatedOpenHttp, annotatedHttpFactory, annotatedHttpDocument, annotatedHttpEditPosition, annotatedHttpRanges, invalidAnnotatedHttpConfig];
 
 const atomicValue: AtomicOperation = increment('count');
 const atomicExecution: AtomicExecution = executeAtomicOperations({ count: 0 }, [atomicValue]);

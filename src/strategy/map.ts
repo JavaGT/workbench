@@ -1,4 +1,3 @@
-import type { Capability } from '../grant.ts';
 import { read, write } from '../grant.ts';
 import { membershipTable, membershipOwnerCol, MEMBER_COLUMN } from '../scope-sql.ts';
 import * as eventHandles from '../event-handle.ts';
@@ -12,19 +11,6 @@ import type {
   SideTableProjectionInput,
   SideTableStrategy,
 } from './index.ts';
-
-// authorizeFieldOp types its capability param as string, but the row-grant
-// engine compares capability tokens by identity (read/write are frozen
-// Capability singletons). Forward the token through the narrower seam.
-function authorizeField(
-  record: unknown,
-  fieldName: string,
-  capability: Capability,
-  row: unknown,
-  principal: unknown,
-): Promise<void> {
-  return authorizeFieldOp(record, fieldName, capability as unknown as string, row, principal);
-}
 
 function mapHandle({ record, entityName, fieldName, descriptor, row, principal, dispatch, db, entityOf }: SideTableHandleInput) {
   const table = membershipTable(entityName, fieldName);
@@ -48,7 +34,7 @@ function mapHandle({ record, entityName, fieldName, descriptor, row, principal, 
 
   return {
     set: async (memberId: unknown, { role }: { role?: unknown } = {}) => {
-      await authorizeField(record, fieldName, write, row, principal);
+      await authorizeFieldOp(record, fieldName, write, row, principal);
       const mid = String(memberId);
       const existing = probeRow(memberId);
       const operation =
@@ -65,7 +51,7 @@ function mapHandle({ record, entityName, fieldName, descriptor, row, principal, 
       });
     },
     remove: async (memberId: unknown) => {
-      await authorizeField(record, fieldName, write, row, principal);
+      await authorizeFieldOp(record, fieldName, write, row, principal);
       const mid = String(memberId);
       if (!probe(memberId)) return;
       const action = mapMutationAction({
@@ -84,7 +70,7 @@ function mapHandle({ record, entityName, fieldName, descriptor, row, principal, 
         .get({ owner: oid, member: mid }) ?? undefined;
     },
     toArray: async () => {
-      await authorizeField(record, fieldName, read, row, principal);
+      await authorizeFieldOp(record, fieldName, read, row, principal);
       const selectCols = hasRole ? `${MEMBER_COLUMN} AS member_id, role` : `${MEMBER_COLUMN} AS member_id`;
       const rows = db
         .prepare(`SELECT ${selectCols} FROM ${table} WHERE ${ownerCol} = :owner`)

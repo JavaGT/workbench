@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 
-import type { Capability } from '../grant.ts';
 import { read, write } from '../grant.ts';
 import { serializeField } from '../field-strategy.ts';
 import { membershipTable, membershipOwnerCol } from '../scope-sql.ts';
@@ -17,26 +16,13 @@ import type {
   SideTableStrategy,
 } from './index.ts';
 
-// authorizeFieldOp types its capability param as string, but the row-grant
-// engine compares capability tokens by identity (read/write are frozen
-// Capability singletons). Forward the token through the narrower seam.
-function authorizeField(
-  record: unknown,
-  fieldName: string,
-  capability: Capability,
-  row: unknown,
-  principal: unknown,
-): Promise<void> {
-  return authorizeFieldOp(record, fieldName, capability as unknown as string, row, principal);
-}
-
 function logHandle({ record, entityName, fieldName, row, principal, dispatch, db }: SideTableHandleInput) {
   const table = membershipTable(entityName, fieldName);
   const ownerCol = membershipOwnerCol(entityName);
   const oid = String(row.id);
   return {
     append: async (entry: Record<string, unknown> | null | undefined) => {
-      await authorizeField(record, fieldName, write, row, principal);
+      await authorizeFieldOp(record, fieldName, write, row, principal);
       const result = (await dispatchFieldMutation({
         entityName, fieldName, dispatch, principal,
         type: `${entityName}.${fieldName}.append`,
@@ -46,7 +32,7 @@ function logHandle({ record, entityName, fieldName, row, principal, dispatch, db
       return appended?.data?.id;
     },
     entries: async () => {
-      await authorizeField(record, fieldName, read, row, principal);
+      await authorizeFieldOp(record, fieldName, read, row, principal);
       const rows = db
         .prepare(`SELECT * FROM ${table} WHERE ${ownerCol} = :owner ORDER BY rowid`)
         .all({ owner: oid });

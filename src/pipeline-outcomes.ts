@@ -77,6 +77,33 @@ export function checkHandlers(handlers: Record<string, any>, actions: any[]): nu
   return -1;
 }
 
+// Returns the batch-eligibility refusal outcome, or null when every action has
+// a handler and may run in a batch. Missing handlers win over handler policies;
+// batchForbidden wins over privateFactProjection.
+export function batchEligibilityOutcome(handlers: Record<string, any>, actions: any[], actionId: unknown) {
+  const missingIdx = checkHandlers(handlers, actions);
+  if (missingIdx !== -1) {
+    return unknownActionOutcome(actions[missingIdx].type, { actionIndex: missingIdx });
+  }
+  const batchForbiddenIdx = actions.findIndex((action) => readHandlerPolicy(handlers[action.type]).batchForbidden);
+  if (batchForbiddenIdx !== -1) {
+    return executionFailure(
+      new ValidationError(`action '${actions[batchForbiddenIdx].type}' requires single dispatch`),
+      { actionId, type: actions[batchForbiddenIdx].type },
+      { actionIndex: batchForbiddenIdx },
+    );
+  }
+  const privateProjectionIdx = actions.findIndex((action) => readHandlerPolicy(handlers[action.type]).privateFactProjection);
+  if (privateProjectionIdx !== -1) {
+    return executionFailure(
+      new ValidationError(`action '${actions[privateProjectionIdx].type}' with a private-fact projection requires single dispatch`),
+      { actionId, type: actions[privateProjectionIdx].type },
+      { actionIndex: privateProjectionIdx },
+    );
+  }
+  return null;
+}
+
 export function atomicOperationsFor(payload: unknown): readonly import('./atomic-operations.ts').AtomicOperation[] | null {
   if (!isPlainObject(payload)) return null;
   const operations = (payload as Record<string, unknown>).atomicOperations;

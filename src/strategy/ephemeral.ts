@@ -1,4 +1,3 @@
-import type { Capability } from '../grant.ts';
 import { write } from '../grant.ts';
 import { membershipTable, membershipOwnerCol } from '../scope-sql.ts';
 import * as eventHandles from '../event-handle.ts';
@@ -14,19 +13,6 @@ import type {
   SideTableStrategy,
 } from './index.ts';
 
-// authorizeFieldOp types its capability param as string, but the row-grant
-// engine compares capability tokens by identity (read/write are frozen
-// Capability singletons). Forward the token through the narrower seam.
-function authorizeField(
-  record: unknown,
-  fieldName: string,
-  capability: Capability,
-  row: unknown,
-  principal: unknown,
-): Promise<void> {
-  return authorizeFieldOp(record, fieldName, capability as unknown as string, row, principal);
-}
-
 function ephemeralHandle({ record, entityName, fieldName, row, principal, dispatch, db }: SideTableHandleInput) {
   const table = membershipTable(entityName, fieldName);
   const ownerCol = membershipOwnerCol(entityName);
@@ -35,7 +21,7 @@ function ephemeralHandle({ record, entityName, fieldName, row, principal, dispat
 
   return {
     set: async (cells: Record<string, unknown> | null | undefined) => {
-      await authorizeField(record, fieldName, write, row, principal);
+      await authorizeFieldOp(record, fieldName, write, row, principal);
       await dispatchFieldMutation({
         entityName, fieldName, dispatch, principal,
         type: `${entityName}.${fieldName}.set`,

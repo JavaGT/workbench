@@ -1085,8 +1085,7 @@ export interface AnnotatedTextRegionEditDescriptor {
   readonly replacement: string;
   readonly transitions: readonly AnnotatedTextRegionEditTransition[];
 }
-export function parseRegionEditDescriptor(raw: unknown): AnnotatedTextRegionEditDescriptor;
-export function isRegionEditDescriptor(value: unknown): value is AnnotatedTextRegionEditDescriptor;
+export { parseRegionEditDescriptor, isRegionEditDescriptor } from './annotated-text.js';
 
 export interface AnnotatedTextRegionBuildInput {
   readonly id: string;

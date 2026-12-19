@@ -21,6 +21,7 @@ import {
 } from './annotated-text-continuous.ts';
 import type { ContinuousTextFamily } from './annotated-text-continuous.ts';
 import type { StructuralEndpoint } from './annotated-text-family.ts';
+import { deepFreeze } from './deep-freeze.ts';
 
 function fail(message: string): never {
   throw new Error(`annotated-text ranges: ${message}`);
@@ -89,12 +90,6 @@ export function assertAnnotationRange(family: ContinuousTextFamily, range: unkno
     fail(`${label}: start must not be after end`);
   }
   return deepFreeze({ annotationId: raw.annotationId, start: raw.start, end: raw.end });
-}
-
-function deepFreeze<T>(value: T): T {
-  if (!value || typeof value !== 'object') return value;
-  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
-  return Object.freeze(value) as T;
 }
 
 /** Project a range to absolute offsets in the current document. */

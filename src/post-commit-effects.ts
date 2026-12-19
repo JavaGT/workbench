@@ -12,17 +12,13 @@ import {
   compoundKindOf,
   parseCompoundContributionFact,
 } from './compound-contribution-fact.ts';
+import { deepFreeze } from './deep-freeze.ts';
 
 const STATUS_PENDING = 'pending';
 const STATUS_CLAIMED = 'claimed';
 const STATUS_COMPLETED = 'completed';
 
 function json(value: unknown, where: string): string { try { return JSON.stringify(value) as string; } catch { throw new TypeError(`${where} must be JSON-serializable`); } }
-
-function deepFreeze<T>(value: T): T {
-  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  for (const child of Object.values(value)) deepFreeze(child); return Object.freeze(value);
-}
 
 function assertText(value: unknown, where: string): string {
   if (typeof value !== 'string' || value.length === 0) throw new TypeError(`${where} must be a non-empty string`);

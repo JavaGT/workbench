@@ -3,7 +3,7 @@ import { readSeq } from './cursor.ts';
 import { parseEventType } from './event-handle.ts';
 import { txn, upsert, type DbHandle } from './driver.ts';
 import { tryParseScopeKey } from './scope-handle.ts';
-import { applicationPrivateFactView, parseCompoundContributionFact, compoundKindOf } from './compound-contribution-fact.ts';
+import { applicationPrivateFactView, privateFactFromReceipt, compoundKindOf } from './compound-contribution-fact.ts';
 import type { HistoryContributionPolicy, HistoryContributionPolicyRegistry } from './history-contribution-policy.ts';
 import { writeQueueForDatabase } from './pipeline-write-queue.ts';
 import { forbidden } from './outcome.ts';
@@ -190,29 +190,6 @@ function actionFromRow(db: DbHandle, row: Record<string, unknown> | ParsedReceip
     committedAt: r.committedAt,
     events: Object.freeze(eventsFromReceipt(db, receipt, parseEventType)),
   }) as HistoryAction;
-}
-
-function privateFactFromReceipt(db: DbHandle, receipt: ParsedReceipt): Readonly<Record<string, unknown>> {
-  const row = db.prepare(
-    'SELECT committedAt, fact FROM _PrivateActionFact WHERE scope = :scope AND actionId = :actionId',
-  ).get({ scope: receipt.scope, actionId: receipt.actionId });
-  if (!row || row.committedAt !== receipt.committedAt) {
-    throw new TypeError('history action private fact is missing or erased');
-  }
-  let fact: unknown;
-  try { fact = JSON.parse(row.fact as string); } catch { throw new TypeError('history action private fact is malformed'); }
-  if (!fact || typeof fact !== 'object' || Array.isArray(fact)) {
-    throw new TypeError('history action private fact is malformed');
-  }
-  // scope#992 rev 4: compound-envelope rows are parsed through the package
-  // compound parser before the contribution-policy runtime consumes them; the
-  // full deep-frozen canonical envelope is returned. Application translators
-  // receive only the application view.
-  if (compoundKindOf(fact) !== null) {
-    // The policy runtime receives the complete envelope.
-    return parseCompoundContributionFact(fact) as unknown as Readonly<Record<string, unknown>>;
-  }
-  return Object.freeze(structuredClone(fact as Record<string, unknown>));
 }
 
 function translatedActions(value: unknown, operation: 'undo' | 'redo', scope: string): readonly TranslatedAction[] {

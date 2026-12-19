@@ -5,7 +5,6 @@ import type { ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
 
 import { sendJson, type HttpResponseLike } from './http-response.ts';
-import { sendFailure, type SendJson } from './http-failure.ts';
 import { rawRow } from './entity/query.ts';
 import type { CrudEntity } from './http-crud-dispatch.ts';
 import { BodyError, readRawBody } from './http-body.ts';
@@ -20,8 +19,7 @@ import {
 import { mayReadField } from './field-admission.ts';
 import { BlobTooLargeError } from './fs-blobs.ts';
 import { DEFAULT_BLOB_MAX_BYTES, type UploadedBlob } from './blob-store.ts';
-import { serveAuthorizedBlob } from './authorized-blob-read.ts';
-import { failure } from './outcome.ts';
+import { sendOpaqueBlobDenial, serveAuthorizedBlob } from './authorized-blob-read.ts';
 import {
   type FrameworkApp,
   type FrameworkRequest,
@@ -216,24 +214,6 @@ function getEntityBlobAdapter(app: FrameworkApp, entity: CrudEntity, fieldName: 
   return { adapter: entry.adapter, resourceName };
 }
 
-function sendOpaqueBlobReadForbidden(res: HttpResponseLike, isHead: boolean): void {
-  if (isHead) {
-    res.writeHead(403, {
-      'content-type': 'application/json; charset=utf-8',
-      'content-length': '0',
-      'cache-control': 'private, no-store',
-    });
-    res.end();
-    return;
-  }
-  sendFailure(
-    sendJson as unknown as SendJson,
-    res,
-    failure('denied', 'forbidden'),
-    { status: 403, headers: { 'cache-control': 'private, no-store' } },
-  );
-}
-
 // Framework-owned authorized blob media route (#287):
 // `GET`/`HEAD /blobs/:entity/:id/:field`.
 //
@@ -267,20 +247,20 @@ export async function handleBlobReadRoute(
     id = decodeURIComponent(seg[2]!);
     fieldName = decodeURIComponent(seg[3]!);
   } catch {
-    sendOpaqueBlobReadForbidden(res, isHead);
+    sendOpaqueBlobDenial(res, isHead);
     return true;
   }
 
   const entity = app.entities.get(entityName);
   const descriptor = entity?.fields?.[fieldName] as { blob?: unknown } | undefined;
   if (!entity || !descriptor || descriptor.blob !== true) {
-    sendOpaqueBlobReadForbidden(res, isHead);
+    sendOpaqueBlobDenial(res, isHead);
     return true;
   }
 
   const blobs = app.blobs;
   if (typeof blobs.stat !== 'function' || typeof blobs.readRangeStream !== 'function') {
-    sendOpaqueBlobReadForbidden(res, isHead);
+    sendOpaqueBlobDenial(res, isHead);
     return true;
   }
 

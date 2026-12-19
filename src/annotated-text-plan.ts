@@ -28,15 +28,7 @@ import { constructV14OperatedEvent } from './annotated-text-operated-event.ts';
 import type { ContinuousTextFamily } from './annotated-text-continuous.ts';
 import type { StructuralEndpoint } from './annotated-text-family.ts';
 import type { Frontier } from './annotated-text.ts';
-
-function deepFreeze<T>(value: T): T {
-  if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) { value.forEach(deepFreeze); return Object.freeze(value) as T; }
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== null && proto !== Object.prototype) return value;
-  Object.values(value as Record<string, unknown>).forEach(deepFreeze);
-  return Object.freeze(value) as T;
-}
+import { deepFreeze } from './deep-freeze.ts';
 
 interface PlanBefore {
   structuralRevision: number;

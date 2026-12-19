@@ -43,17 +43,10 @@ import {
   coversWholeDocument,
   sortAndMergeIntervals,
 } from './annotated-text-ranges.ts';
+import { deepFreeze } from './deep-freeze.ts';
 
 function fail(message: string): never {
   throw new Error(`annotated-text snapshot: ${message}`);
-}
-
-function deepFreeze<T>(value: T): T {
-  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
-    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
-    Object.freeze(value);
-  }
-  return value;
 }
 
 const RECIPIENT_READ_ATTEMPTS = 2;

@@ -21,6 +21,7 @@ import type {
   StoredMembershipEntry,
 } from './annotated-text-delete-history.ts';
 import { isObjectRecord } from './object-record.ts';
+import { deepFreeze } from './deep-freeze.ts';
 
 export type AnnotationTransition = Readonly<{
   before: readonly StoredAnnotationImage[];
@@ -29,12 +30,6 @@ export type AnnotationTransition = Readonly<{
 
 function fail(message: string): never {
   throw new TypeError(`annotated-text annotation transition: ${message}`);
-}
-
-function deepFreeze<T>(value: T): T {
-  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
-  return Object.freeze(value) as T;
 }
 
 function exactKeys(value: object, keys: readonly string[]): boolean {

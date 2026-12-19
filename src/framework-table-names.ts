@@ -261,6 +261,38 @@ function objectKindLabel(kind: keyof OwnedObjectSet): string {
   return kind.slice(0, -1);
 }
 
+function forEachCreateStatement(
+  entries: readonly DdlEntry[],
+  pattern: RegExp,
+  visit: (match: RegExpExecArray, source: string) => void,
+): void {
+  for (const { source, sql } of entries) {
+    const uncommented = stripSqlComments(sql);
+    for (let index = 0; index < uncommented.length;) {
+      const quote = uncommented[index];
+      if (quote === "'" || quote === '"' || quote === '`' || quote === '[') {
+        const closing = quote === '[' ? ']' : quote;
+        index += 1;
+        while (index < uncommented.length) {
+          if (uncommented[index] === closing) {
+            if (uncommented[index + 1] === closing) index += 2;
+            else { index += 1; break; }
+          } else index += 1;
+        }
+        continue;
+      }
+      pattern.lastIndex = index;
+      const match = pattern.exec(uncommented);
+      if (!match || (index > 0 && /[A-Za-z0-9_]/.test(uncommented[index - 1]))) {
+        index += 1;
+        continue;
+      }
+      visit(match, source);
+      index = pattern.lastIndex;
+    }
+  }
+}
+
 // Collect object names from DDL entries for the requested kinds, skipping SQL
 // comments and quoted regions (the same scanner contract as
 // collectTableNamesFromDdl, generalized to indexes/triggers/virtual tables).
@@ -287,44 +319,22 @@ export function collectObjectNamesFromDdl(
     seen.set(key, source);
     out[kind].push(name);
   };
-  for (const { source, sql } of entries) {
-    const uncommented = stripSqlComments(sql);
-    for (let index = 0; index < uncommented.length;) {
-      const quote = uncommented[index];
-      if (quote === "'" || quote === '"' || quote === '`' || quote === '[') {
-        const closing = quote === '[' ? ']' : quote;
-        index += 1;
-        while (index < uncommented.length) {
-          if (uncommented[index] === closing) {
-            if (uncommented[index + 1] === closing) index += 2;
-            else { index += 1; break; }
-          } else index += 1;
-        }
-        continue;
+  forEachCreateStatement(entries, CREATE_OBJECT_NAME, (match, source) => {
+    const modifier = match[1];
+    const keyword = match[2];
+    const name = unquoteIdentifier(match[3]);
+    if (keyword === 'TABLE') {
+      if (modifier === 'VIRTUAL') {
+        if (want.virtualTables) push('virtualTables', name, source);
+      } else if (want.tables) {
+        push('tables', name, source);
       }
-      CREATE_OBJECT_NAME.lastIndex = index;
-      const match = CREATE_OBJECT_NAME.exec(uncommented);
-      if (!match || (index > 0 && /[A-Za-z0-9_]/.test(uncommented[index - 1]))) {
-        index += 1;
-        continue;
-      }
-      const modifier = match[1];
-      const keyword = match[2];
-      const name = unquoteIdentifier(match[3]);
-      if (keyword === 'TABLE') {
-        if (modifier === 'VIRTUAL') {
-          if (want.virtualTables) push('virtualTables', name, source);
-        } else if (want.tables) {
-          push('tables', name, source);
-        }
-      } else if (keyword === 'INDEX') {
-        if (want.indexes) push('indexes', name, source);
-      } else if (want.triggers) {
-        push('triggers', name, source);
-      }
-      index = CREATE_OBJECT_NAME.lastIndex;
+    } else if (keyword === 'INDEX') {
+      if (want.indexes) push('indexes', name, source);
+    } else if (want.triggers) {
+      push('triggers', name, source);
     }
-  }
+  });
   return out;
 }
 
@@ -373,37 +383,15 @@ export interface DdlEntry {
 export function collectTableNamesFromDdl(entries: DdlEntry[]): string[] {
   const seen = new Map<string, string>();
   const names: string[] = [];
-  for (const { source, sql } of entries) {
-    const uncommented = stripSqlComments(sql);
-    for (let index = 0; index < uncommented.length;) {
-      const quote = uncommented[index];
-      if (quote === "'" || quote === '"' || quote === '`' || quote === '[') {
-        const closing = quote === '[' ? ']' : quote;
-        index += 1;
-        while (index < uncommented.length) {
-          if (uncommented[index] === closing) {
-            if (uncommented[index + 1] === closing) index += 2;
-            else { index += 1; break; }
-          } else index += 1;
-        }
-        continue;
-      }
-      CREATE_TABLE_NAME.lastIndex = index;
-      const match = CREATE_TABLE_NAME.exec(uncommented);
-      if (!match || (index > 0 && /[A-Za-z0-9_]/.test(uncommented[index - 1]))) {
-        index += 1;
-        continue;
-      }
-      const name = unquoteIdentifier(match[1]);
-      const lower = name.toLowerCase();
-      if (seen.has(lower)) {
-        throw new Error(`duplicate framework table declaration: ${name} (from ${seen.get(lower)} and ${source})`);
-      }
-      seen.set(lower, source);
-      names.push(name);
-      index = CREATE_TABLE_NAME.lastIndex;
+  forEachCreateStatement(entries, CREATE_TABLE_NAME, (match, source) => {
+    const name = unquoteIdentifier(match[1]);
+    const lower = name.toLowerCase();
+    if (seen.has(lower)) {
+      throw new Error(`duplicate framework table declaration: ${name} (from ${seen.get(lower)} and ${source})`);
     }
-  }
+    seen.set(lower, source);
+    names.push(name);
+  });
   return names;
 }
 

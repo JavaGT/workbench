@@ -90,11 +90,10 @@ function positionPair(fromValue: unknown, toValue: unknown, label: string): { fr
   return { from, to };
 }
 
-export function annotatedTextAction(
-  entity: { name: string; fields?: Record<string, unknown> },
+export function annotatedTextFieldName(
+  entity: { name: string; fields?: Record<string, any> },
   field: { fieldName: string },
-  command: Record<string, any>,
-): { type: string; payload: AnnotatedTextActionPayload } {
+): string {
   if (!entity || typeof entity !== 'object' || Array.isArray(entity)) {
     throw new Error('annotatedTextAction: entity must be a non-null object');
   }
@@ -108,6 +107,15 @@ export function annotatedTextAction(
   if ((entity.fields?.[fieldName] as { kind?: unknown } | undefined)?.kind !== 'annotatedText') {
     throw new Error(`annotatedTextAction: '${entity.name}.${fieldName}' is not an annotatedText field`);
   }
+  return fieldName;
+}
+
+export function annotatedTextAction(
+  entity: { name: string; fields?: Record<string, any> },
+  field: { fieldName: string },
+  command: Record<string, any>,
+): { type: string; payload: AnnotatedTextActionPayload } {
+  const fieldName = annotatedTextFieldName(entity, field);
 
   if (!command || typeof command !== 'object' || Array.isArray(command)) {
     throw new Error('annotatedTextAction: command must be a non-null object');

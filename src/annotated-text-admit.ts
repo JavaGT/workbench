@@ -284,7 +284,7 @@ async function assertV9AuthoringPrelude(ctx: V9AdmitContext): Promise<V9Prelude>
   if (!row) throw new ValidationError(`${name}.${fieldName}.operation document does not exist`);
   const documentScope = resolveAnnotatedTextOwningScope(descriptor, record.fields, row).key;
   if (scope !== documentScope) throw new ValidationError(`${name}.${fieldName}.operation requires document scope '${documentScope}'`);
-  await authorizeFieldOp(record, fieldName, write as unknown as string, row, principal);
+  await authorizeFieldOp(record, fieldName, write, row, principal);
   const { stream, lease } = assertV9AuthoringBinding({ name, fieldName, prefix, command, db, principal });
   const state = db.prepare(`SELECT structure_version, family_checkpoint FROM ${prefix}_state WHERE document_id = ?`).get(command.id);
   if (!state) throw new ValidationError(`${name}.${fieldName}.operation document does not exist`);

@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 
-import type { Capability } from '../grant.ts';
 import { read, write } from '../grant.ts';
 import { membershipTable, membershipOwnerCol } from '../scope-sql.ts';
 import * as eventHandles from '../event-handle.ts';
@@ -15,19 +14,6 @@ import type {
   SideTableProjectionInput,
   SideTableStrategy,
 } from './index.ts';
-
-// authorizeFieldOp types its capability param as string, but the row-grant
-// engine compares capability tokens by identity (read/write are frozen
-// Capability singletons). Forward the token through the narrower seam.
-function authorizeField(
-  record: unknown,
-  fieldName: string,
-  capability: Capability,
-  row: unknown,
-  principal: unknown,
-): Promise<void> {
-  return authorizeFieldOp(record, fieldName, capability as unknown as string, row, principal);
-}
 
 function orderedHandle({ record, entityName, fieldName, row, principal, dispatch, db }: SideTableHandleInput) {
   const table = membershipTable(entityName, fieldName);
@@ -47,7 +33,7 @@ function orderedHandle({ record, entityName, fieldName, row, principal, dispatch
 
   return {
     insertAt: async (index: number, value: unknown) => {
-      await authorizeField(record, fieldName, write, row, principal);
+      await authorizeFieldOp(record, fieldName, write, row, principal);
       const rows = rowsOrdered();
       const low = index > 0 ? rows[index - 1].key as number : null;
       const high = index < rows.length ? rows[index].key as number : null;
@@ -60,7 +46,7 @@ function orderedHandle({ record, entityName, fieldName, row, principal, dispatch
       return result.events?.find((e) => e.type === `${entityName}.${fieldName}.inserted`)?.data?.id;
     },
     move: async (id: unknown, index: number) => {
-      await authorizeField(record, fieldName, write, row, principal);
+      await authorizeFieldOp(record, fieldName, write, row, principal);
       const sid = String(id);
       const others = rowsOrdered().filter((r) => r.id !== sid);
       const low = index > 0 ? others[index - 1].key as number : null;
@@ -73,7 +59,7 @@ function orderedHandle({ record, entityName, fieldName, row, principal, dispatch
       });
     },
     reorder: async (ids: unknown[]) => {
-      await authorizeField(record, fieldName, write, row, principal);
+      await authorizeFieldOp(record, fieldName, write, row, principal);
       const entries = ids.map((entryId, i) => ({ id: String(entryId), key: i }));
       await dispatchFieldMutation({
         entityName, fieldName, dispatch, principal,
@@ -82,7 +68,7 @@ function orderedHandle({ record, entityName, fieldName, row, principal, dispatch
       });
     },
     remove: async (id: unknown) => {
-      await authorizeField(record, fieldName, write, row, principal);
+      await authorizeFieldOp(record, fieldName, write, row, principal);
       await dispatchFieldMutation({
         entityName, fieldName, dispatch, principal,
         type: `${entityName}.${fieldName}.remove`,
@@ -100,7 +86,7 @@ function orderedHandle({ record, entityName, fieldName, row, principal, dispatch
       return r ? JSON.parse(r.item as string) : undefined;
     },
     toArray: async () => {
-      await authorizeField(record, fieldName, read, row, principal);
+      await authorizeFieldOp(record, fieldName, read, row, principal);
       return rowsOrdered().map((r) => JSON.parse(r.item as string));
     },
   };

@@ -632,6 +632,57 @@ function annotationFamilies(db: Db, prefix: string, documentId: unknown) {
   return familyByAnnotationId;
 }
 
+interface AnnotationRangeRecord {
+  annotationId: string;
+  start: any;
+  end: any;
+}
+
+function annotationRangeSignatures(entries: ReadonlyArray<{ annotationId: unknown; start: unknown; end: unknown }>): string[] {
+  return entries.map((entry) => JSON.stringify([
+    entry.annotationId,
+    canonicalEndpointJSON(entry.start),
+    canonicalEndpointJSON(entry.end),
+  ]));
+}
+
+function expectedAnnotationRangesAfterSelection({ current, currentRanges, annotationId, family, cardinality, familyByAnnotationId, selectedRange, selectedStart, selectedEnd }: {
+  current: ReturnType<typeof restoreTextFamilySerialized>;
+  currentRanges: ReadonlyArray<AnnotationRangeRecord>;
+  annotationId: string;
+  family: string;
+  cardinality: string | undefined;
+  familyByAnnotationId: ReadonlyMap<string, string>;
+  selectedRange: AnnotationRangeRecord;
+  selectedStart: number;
+  selectedEnd: number;
+}): AnnotationRangeRecord[] {
+  const expectedRanges: AnnotationRangeRecord[] = [];
+  for (const entry of currentRanges) {
+    if (entry.annotationId === annotationId) continue;
+    if (cardinality === 'one' && familyByAnnotationId.get(entry.annotationId) === family) {
+      const start = projectEndpointToOffset(current, entry.start);
+      const end = projectEndpointToOffset(current, entry.end);
+      if (end > selectedStart && start < selectedEnd) {
+        if (start < selectedStart) expectedRanges.push({
+          annotationId: entry.annotationId,
+          start: entry.start,
+          end: resolveOffsetToEndpoint(current, selectedStart, current.checkpoint.frontier, 'left'),
+        });
+        if (end > selectedEnd) expectedRanges.push({
+          annotationId: entry.annotationId,
+          start: resolveOffsetToEndpoint(current, selectedEnd, current.checkpoint.frontier, 'right'),
+          end: entry.end,
+        });
+        continue;
+      }
+    }
+    expectedRanges.push(entry);
+  }
+  expectedRanges.push(selectedRange);
+  return expectedRanges;
+}
+
 function projectBlocklessAnnotationApplyRange({ name, handle, db, descriptor, data }: { name: string; handle: NativeEventHandle; db: Db; descriptor: AnnotatedTextFieldDescriptor; data: OperatedEnvelope }) {
   const prefix = `${name}_${handle.field}`;
   const operation = data.operation;
@@ -732,35 +783,18 @@ function projectBlocklessAnnotationApplyRange({ name, handle, db, descriptor, da
   if (selectedStart !== startOffset || selectedEnd !== endOffset || selectedStart >= selectedEnd) {
     throw new Error(`${name}.${handle.field}.operated v14 selected range disagrees with the semantic operation`);
   }
-  const expectedRanges = [];
-  for (const entry of currentRanges) {
-    if (entry.annotationId === annOp.id) continue;
-    if (declaredCardinality === 'one' && familyByAnnotationId.get(entry.annotationId) === annOp.family) {
-      const start = projectEndpointToOffset(current, entry.start);
-      const end = projectEndpointToOffset(current, entry.end);
-      if (end > selectedStart && start < selectedEnd) {
-        if (start < selectedStart) expectedRanges.push({
-          annotationId: entry.annotationId,
-          start: entry.start,
-          end: resolveOffsetToEndpoint(current, selectedStart, current.checkpoint.frontier, 'left'),
-        });
-        if (end > selectedEnd) expectedRanges.push({
-          annotationId: entry.annotationId,
-          start: resolveOffsetToEndpoint(current, selectedEnd, current.checkpoint.frontier, 'right'),
-          end: entry.end,
-        });
-        continue;
-      }
-    }
-    expectedRanges.push(entry);
-  }
-  expectedRanges.push(selectedRange);
-  const rangeSignatures = (entries: any[]) => entries.map((entry) => JSON.stringify([
-    entry.annotationId,
-    canonicalEndpointJSON(entry.start),
-    canonicalEndpointJSON(entry.end),
-  ]));
-  if (JSON.stringify(rangeSignatures(postimageRanges)) !== JSON.stringify(rangeSignatures(expectedRanges))) {
+  const expectedRanges = expectedAnnotationRangesAfterSelection({
+    current,
+    currentRanges,
+    annotationId: annOp.id,
+    family: annOp.family,
+    cardinality: declaredCardinality,
+    familyByAnnotationId,
+    selectedRange,
+    selectedStart,
+    selectedEnd,
+  });
+  if (JSON.stringify(annotationRangeSignatures(postimageRanges)) !== JSON.stringify(annotationRangeSignatures(expectedRanges))) {
     throw new Error(`${name}.${handle.field}.operated v14 annotation range postimage disagrees with the semantic operation`);
   }
   if (!existingAnnotation) db.prepare(`INSERT INTO ${prefix}_annotation (id, document_id, project_id, owner_id, family) VALUES (?, ?, ?, ?, ?)`)
@@ -879,44 +913,22 @@ function projectBlocklessAnnotationUpdate({ name, handle, db, descriptor, data }
       throw new Error(`${name}.${handle.field}.operated v14 selected range disagrees with the semantic operation`);
     }
     const declaredCardinality = 'cardinality' in declared ? declared.cardinality : undefined;
-    const expectedRanges = [];
-    for (const entry of currentRanges) {
-      if (entry.annotationId === annOp.id) continue;
-      if (declaredCardinality === 'one' && familyByAnnotationId.get(entry.annotationId) === annOp.family) {
-        const start = projectEndpointToOffset(current, entry.start);
-        const end = projectEndpointToOffset(current, entry.end);
-        if (end > selectedStart && start < selectedEnd) {
-          if (start < selectedStart) expectedRanges.push({
-            annotationId: entry.annotationId,
-            start: entry.start,
-            end: resolveOffsetToEndpoint(current, selectedStart, current.checkpoint.frontier, 'left'),
-          });
-          if (end > selectedEnd) expectedRanges.push({
-            annotationId: entry.annotationId,
-            start: resolveOffsetToEndpoint(current, selectedEnd, current.checkpoint.frontier, 'right'),
-            end: entry.end,
-          });
-          continue;
-        }
-      }
-      expectedRanges.push(entry);
-    }
-    expectedRanges.push(selectedRange);
-    const rangeSignatures = (entries: any[]) => entries.map((entry) => JSON.stringify([
-      entry.annotationId,
-      canonicalEndpointJSON(entry.start),
-      canonicalEndpointJSON(entry.end),
-    ]));
-    if (JSON.stringify(rangeSignatures(postimageRanges)) !== JSON.stringify(rangeSignatures(expectedRanges))) {
+    const expectedRanges = expectedAnnotationRangesAfterSelection({
+      current,
+      currentRanges,
+      annotationId: annOp.id,
+      family: annOp.family,
+      cardinality: declaredCardinality,
+      familyByAnnotationId,
+      selectedRange,
+      selectedStart,
+      selectedEnd,
+    });
+    if (JSON.stringify(annotationRangeSignatures(postimageRanges)) !== JSON.stringify(annotationRangeSignatures(expectedRanges))) {
       throw new Error(`${name}.${handle.field}.operated v14 annotation range postimage disagrees with the semantic operation`);
     }
   } else {
-    const rangeSignatures = (entries: any[]) => entries.map((entry) => JSON.stringify([
-      entry.annotationId,
-      canonicalEndpointJSON(entry.start),
-      canonicalEndpointJSON(entry.end),
-    ]));
-    if (JSON.stringify(rangeSignatures(postimageRanges)) !== JSON.stringify(rangeSignatures(currentRanges))) {
+    if (JSON.stringify(annotationRangeSignatures(postimageRanges)) !== JSON.stringify(annotationRangeSignatures(currentRanges))) {
       throw new Error(`${name}.${handle.field}.operated v14 fields-only update must not move ranges`);
     }
     fieldsOnlyUnchanged = true;

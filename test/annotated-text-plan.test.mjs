@@ -11,6 +11,7 @@ import {
 import {
   planTextOffsetEdit,
   planAnnotationRemove,
+  planAnnotationUpdate,
   planTextRangeApply,
 } from '../build/annotated-text-plan.mjs';
 
@@ -414,6 +415,75 @@ test('one-cardinality apply leaves different-family ranges untouched', () => {
     { annotationId: 'speaker-a', start: 0, end: 3 },
     { annotationId: 'note-x', start: 2, end: 8 },
     { annotationId: 'speaker-b', start: 3, end: 7 },
+  ]);
+});
+
+test('one-cardinality update trims UTF-16 leftovers and preserves range order', () => {
+  const family = familyFromText('A😀BCDEFGHIJ');
+  const annotations = [
+    { id: 'speaker-a', family: 'speaker', empty: 'delete', fields: { name: 'A' } },
+    { id: 'speaker-b', family: 'speaker', empty: 'delete', fields: { name: 'B' } },
+    { id: 'note-x', family: 'note', empty: 'delete', fields: {} },
+  ];
+  const ranges = [
+    rangeFor(family, 'speaker-a', 1, 10),
+    rangeFor(family, 'note-x', 3, 8),
+  ];
+  const plan = planAnnotationUpdate({
+    documentId: 'doc1',
+    structureVersion: 1,
+    family,
+    target: annotations[1],
+    fields: { name: 'B-updated' },
+    annotations,
+    ranges,
+    actorId: 'u1',
+    cardinality: 'one',
+    sameFamilyAnnotationIds: new Set(['speaker-a', 'speaker-b']),
+    selection: { startOffset: 4, startAffinity: 'left', endOffset: 7, endAffinity: 'right' },
+  });
+  assert.equal(plan.operation.kind, 'annotation.update');
+  assert.deepEqual(plan.operation.annotation.fields, { name: 'B-updated' });
+  assert.deepEqual(plan.operation.selection, { startOffset: 4, endOffset: 7 });
+  assert.deepEqual(offsetsOf(family, plan.facts.ranges), [
+    { annotationId: 'speaker-a', start: 1, end: 4 },
+    { annotationId: 'speaker-a', start: 7, end: 10 },
+    { annotationId: 'note-x', start: 3, end: 8 },
+    { annotationId: 'speaker-b', start: 4, end: 7 },
+  ]);
+});
+
+test('fields-only annotation update preserves UTF-16 range endpoints and ordering', () => {
+  const family = familyFromText('A😀BCDEFGHIJ');
+  const annotations = [
+    { id: 'speaker-a', family: 'speaker', empty: 'delete', fields: { name: 'A' } },
+    { id: 'speaker-b', family: 'speaker', empty: 'delete', fields: { name: 'B' } },
+  ];
+  const ranges = [
+    rangeFor(family, 'speaker-a', 1, 4),
+    rangeFor(family, 'speaker-b', 4, 9),
+  ];
+  const plan = planAnnotationUpdate({
+    documentId: 'doc1',
+    structureVersion: 1,
+    family,
+    target: annotations[0],
+    fields: { name: 'A-updated' },
+    annotations,
+    ranges,
+    actorId: 'u1',
+    cardinality: 'one',
+    sameFamilyAnnotationIds: new Set(['speaker-a', 'speaker-b']),
+    selection: null,
+  });
+  assert.equal(plan.operation.kind, 'annotation.update');
+  assert.equal(plan.operation.selection, null);
+  assert.deepEqual(plan.operation.annotation.fields, { name: 'A-updated' });
+  assert.deepEqual(plan.facts.annotation.fields, { name: 'A-updated' });
+  assert.deepEqual(plan.facts.ranges, ranges);
+  assert.deepEqual(offsetsOf(family, plan.facts.ranges), [
+    { annotationId: 'speaker-a', start: 1, end: 4 },
+    { annotationId: 'speaker-b', start: 4, end: 9 },
   ]);
 });
 

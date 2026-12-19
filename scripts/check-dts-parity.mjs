@@ -1,4 +1,4 @@
-// Runtime/declaration export parity for the six published package surfaces.
+// Runtime/declaration export parity for the published package surfaces.
 // Every value exported at runtime must have a matching declaration; a missing
 // declaration is a public API hole that TypeScript users hit at compile time.
 // Extra declarations are allowed (types have no runtime counterpart), and only
@@ -16,6 +16,7 @@ export const PAIRS = Object.freeze([
   { runtime: 'public/workbench-client.mjs', dts: 'client.d.ts' },
   { runtime: 'public/workbench-annotated-text-coords.mjs', dts: 'annotated-text-coords.d.ts' },
   { runtime: 'build/annotated-text-public.mjs', dts: 'annotated-text.d.ts' },
+  { runtime: 'public/workbench-client-annotated-http.mjs', dts: 'annotated-text-http.d.ts' },
   { runtime: 'build/annotated-text-authoring-public.mjs', dts: 'annotated-text-authoring.d.ts' },
 ]);
 

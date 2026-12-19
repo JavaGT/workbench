@@ -62,6 +62,13 @@ export const PUBLIC_API = Object.freeze({
         'registerAnnotatedTextStructuralExtension', 'annotatedTextAction', 'annotatedTextPosition', 'annotatedTextAnnotationAction', 'annotatedTextCreateAction', 'annotatedTextRetireAction', 'parseRegionEditDescriptor', 'isRegionEditDescriptor', 'annotationEntityRemoveAction', 'annotatedTextOperation', 'exportAnnotatedText', 'readAnnotatedTextForRecipient', 'ValidationError', 'annotatedTextClientHandle', 'createAnnotatedTextHttpSession', 'openAnnotatedTextHttpSession', 'projectDocumentRanges', 'bindAnnotatedTextEditor', 'materializeAnnotatedTextSnapshot', 'projectEndpointToOffset',
     ]),
   }),
+  '@workbench/annotated-text/http': Object.freeze({
+    default: false,
+    exact: true,
+    named: Object.freeze([
+      'createAnnotatedTextHttpSession', 'openAnnotatedTextHttpSession', 'projectDocumentRanges',
+    ]),
+  }),
   '@workbench/annotated-text/annotated-text-coords': Object.freeze({
     default: false,
     exact: true,
@@ -102,6 +109,7 @@ const DECLARATION_ENTRYPOINTS = Object.freeze([
   { dts: 'index.d.ts', runtime: '../build/index.mjs' },
   { dts: 'src/server.d.ts', runtime: '../build/server.mjs' },
   { dts: 'annotated-text.d.ts', runtime: '../build/annotated-text-public.mjs' },
+  { dts: 'annotated-text-http.d.ts', runtime: '../public/workbench-client-annotated-http.mjs' },
   { dts: 'annotated-text-authoring.d.ts', runtime: '../build/annotated-text-authoring-public.mjs' },
   { dts: 'annotated-text-coords.d.ts', runtime: '../public/workbench-annotated-text-coords.mjs' },
 ]);

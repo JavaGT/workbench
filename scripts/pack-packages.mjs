@@ -260,7 +260,7 @@ const annStage = join(stagingRoot, 'annotated-text');
 mkdirSync(join(annStage, 'build'), { recursive: true });
 mkdirSync(join(annStage, 'public'), { recursive: true });
 copyFileSync(join(root, 'package.annotated-text.json'), join(annStage, 'package.json'));
-for (const name of ['annotated-text.d.ts', 'annotated-text-coords.d.ts', 'annotated-text-authoring.d.ts']) {
+for (const name of ['annotated-text.d.ts', 'annotated-text-http.d.ts', 'annotated-text-coords.d.ts', 'annotated-text-authoring.d.ts']) {
   // Type re-exports point back at the core package by name (the staged
   // package has no local index.d.ts; consumers resolve via workbench).
   const dts = readFileSync(join(root, name), 'utf8').replaceAll("'./index.js'", "'workbench'").replaceAll("'./index.d.ts'", "'workbench'").replaceAll("'./client.js'", "'@workbench/client'");

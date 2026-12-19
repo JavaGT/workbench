@@ -16,11 +16,15 @@
 
 import { assertStructuralEndpoint } from './annotated-text-family.ts';
 import type {
-  AnnotationPrerequisite,
   StoredAnnotationImage,
   StoredMembershipEntry,
 } from './annotated-text-delete-history.ts';
 import { isObjectRecord } from './object-record.ts';
+import {
+  exactKeys,
+  isSafeNonNegativeInt,
+  parseAnnotationPrerequisites,
+} from './annotated-text-delete-history-shared.ts';
 import { deepFreeze } from './deep-freeze.ts';
 
 export type AnnotationTransition = Readonly<{
@@ -30,14 +34,6 @@ export type AnnotationTransition = Readonly<{
 
 function fail(message: string): never {
   throw new TypeError(`annotated-text annotation transition: ${message}`);
-}
-
-function exactKeys(value: object, keys: readonly string[]): boolean {
-  return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-}
-
-function isSafeNonNegativeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 function jsonSerializable(value: unknown, where: string): void {
@@ -51,23 +47,6 @@ function jsonSerializable(value: unknown, where: string): void {
     return;
   }
   fail(`${where} must be JSON-serializable`);
-}
-
-function parsePrerequisites(value: unknown, where: string): AnnotationPrerequisite[] {
-  if (!Array.isArray(value)) fail(`${where} must be an array`);
-  const prerequisites: AnnotationPrerequisite[] = [];
-  let previous: string | null = null;
-  for (const entry of value) {
-    if (!isObjectRecord(entry) || !exactKeys(entry, ['entity', 'id'])) fail(`${where} entries must carry exactly { entity, id }`);
-    const { entity, id } = entry as Record<string, unknown>;
-    if (typeof entity !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entity)) fail(`${where} entity must be an identifier`);
-    if (typeof id !== 'string' || id.length === 0) fail(`${where} id must be a non-empty string`);
-    const signature = `${entity}\u0000${id}`;
-    if (previous !== null && signature <= previous) fail(`${where} must be sorted and unique`);
-    previous = signature;
-    prerequisites.push(Object.freeze({ entity, id }));
-  }
-  return prerequisites;
 }
 
 function canonicalStoredAnnotationImage(image: StoredAnnotationImage): StoredAnnotationImage {
@@ -175,7 +154,7 @@ function parseStoredAnnotationImage(value: unknown, where: string, seenIds: Set<
     });
     if (rangeOffsets.length !== memberships.length) fail(`${where}.rangeOffsets must match membership count`);
   }
-  const prerequisites = parsePrerequisites(record.prerequisites, `${where}.prerequisites`);
+  const prerequisites = parseAnnotationPrerequisites(record.prerequisites, `${where}.prerequisites`, fail);
   // Typed literal (not `as StoredAnnotationImage`): missing/extra keys fail
   // typecheck here; only validated leaf values are asserted below.
   const candidate: StoredAnnotationImage = {

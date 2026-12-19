@@ -36,7 +36,12 @@ import {
 import type { ContinuousTextFamily } from './annotated-text-continuous.ts';
 import { rgaTraversal } from './annotated-text-family.ts';
 import type { StructuralEndpoint } from './annotated-text-family.ts';
-import { membershipDigest } from './annotated-text-delete-history-shared.ts';
+import {
+  exactKeys,
+  isSafeNonNegativeInt,
+  membershipDigest,
+  parseAnnotationPrerequisites,
+} from './annotated-text-delete-history-shared.ts';
 import { isObjectRecord } from './object-record.ts';
 import { deepFreeze } from './deep-freeze.ts';
 export { membershipDigest } from './annotated-text-delete-history-shared.ts';
@@ -420,14 +425,6 @@ function assertDeleteFactLimits(fact: DeleteFact, limits?: DeleteFactLimits): vo
 // Canonical parsing (exact-key, declaration-shaped validation)
 // ---------------------------------------------------------------------------
 
-function exactKeys(value: object, keys: readonly string[]): boolean {
-  return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-}
-
-function isSafeNonNegativeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-}
-
 function parseScalarSpan(value: unknown, where: string): ScalarSpan {
   if (!Array.isArray(value) || value.length !== 3) fail(`${where} must be [opId, first, count]`);
   const [opId, first, count] = value as unknown[];
@@ -458,23 +455,6 @@ function parseRelativeRanges(value: unknown, scalarCountLimit: number, where: st
     ranges.push(deepFreeze({ ordinal, startScalar, endScalar }));
   }
   return ranges;
-}
-
-function parsePrerequisites(value: unknown, where: string): AnnotationPrerequisite[] {
-  if (!Array.isArray(value)) fail(`${where} must be an array`);
-  const prerequisites: AnnotationPrerequisite[] = [];
-  let previous: string | null = null;
-  for (const entry of value) {
-    if (!isObjectRecord(entry) || !exactKeys(entry, ['entity', 'id'])) fail(`${where} entries must carry exactly { entity, id }`);
-    const { entity, id } = entry as Record<string, unknown>;
-    if (typeof entity !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entity)) fail(`${where} entity must be an identifier`);
-    if (typeof id !== 'string' || id.length === 0) fail(`${where} id must be a non-empty string`);
-    const signature = `${entity}\u0000${id}`;
-    if (previous !== null && signature <= previous) fail(`${where} must be sorted and unique`);
-    previous = signature;
-    prerequisites.push(Object.freeze({ entity, id }));
-  }
-  return prerequisites;
 }
 
 function parseAnnotationImage(value: unknown, scalarCountLimit: number, where: string, seenIds: Set<string>): AnnotationImage {
@@ -511,7 +491,7 @@ function parseAnnotationImage(value: unknown, scalarCountLimit: number, where: s
     ranges: Object.freeze(parsedRanges),
     expectedPostDelete,
     disposition,
-    prerequisites: Object.freeze(parsePrerequisites(prerequisites, `${where}.prerequisites`)),
+    prerequisites: Object.freeze(parseAnnotationPrerequisites(prerequisites, `${where}.prerequisites`, fail)),
   });
 }
 

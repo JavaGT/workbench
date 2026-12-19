@@ -14,7 +14,16 @@ import { getLog } from './log.ts';
 import { materializeStoredRow } from './entity/materialize-row.ts';
 import { parseEventType, EventKind, type EventIdentityHandle } from './event-handle.ts';
 import type { FieldDescriptor } from './field-strategy.ts';
+import {
+  QueryScopedReadError,
+  assertKeys,
+  collectAstFields,
+  fieldsOf,
+  identifier,
+} from './query-guards.ts';
 import { tryParseScopeKey } from './scope-handle.ts';
+
+export { QueryScopedReadError };
 
 export const QUERY_OPERATORS = Object.freeze(['eq', 'in', 'gt', 'gte', 'lt', 'lte', 'contains', 'isEmpty', 'isNotEmpty'] as const);
 export type QueryOperator = (typeof QUERY_OPERATORS)[number];
@@ -45,13 +54,6 @@ const IN_VALUES_MAX = 100;
 const FILTERS_MAX = 16;
 
 const SCALAR_TYPES = new Set(['text', 'boolean', 'date', 'number', 'ref']);
-
-export class QueryScopedReadError extends Error {
-  constructor(message: string) {
-    super(`Invalid query-scoped read: ${message}`);
-    this.name = 'QueryScopedReadError';
-  }
-}
 
 export class QueryContentionError extends Error {
   constructor(message = 'query page contended with a concurrent commit') {
@@ -255,23 +257,6 @@ export function assertQueryableEntity(entity: QueryEntity): void {
   }
 }
 
-function assertKeys(value: object, allowed: readonly string[], label: string): void {
-  for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) fail(`${label} contains an unknown property.`);
-  }
-}
-
-function identifier(name: string, label: string): string {
-  if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-    throw new TypeError(`${label} must be a SQL identifier`);
-  }
-  return name;
-}
-
-function fieldsOf(entity: QueryEntity): Set<string> {
-  return new Set(['id', ...Object.keys(entity.fields ?? {})]);
-}
-
 function assertScalarField(entity: QueryEntity, field: string, label: string): void {
   if (field === 'id') return;
   const descriptor = entity.fields[field];
@@ -342,21 +327,6 @@ function queryPrincipalKey(principal: unknown): string {
   if (record.type === 'anonymous') return 'anonymous';
   if (typeof record.id !== 'string' || record.id.length === 0) fail('principal id is required.');
   return `${record.type}:${record.id}`;
-}
-
-function collectAstFields(ast: unknown, result: Set<string>, seen = new Set<object>()): void {
-  if (ast === null || typeof ast !== 'object' || seen.has(ast)) return;
-  seen.add(ast);
-  const record = ast as Record<string, unknown>;
-  if (typeof record.field === 'string') result.add(record.field);
-  for (const value of Object.values(record)) {
-    if (typeof value === 'function') continue;
-    if (Array.isArray(value)) {
-      for (const entry of value) collectAstFields(entry, result, seen);
-    } else {
-      collectAstFields(value, result, seen);
-    }
-  }
 }
 
 export function queryAuthorizationFields(entity: QueryEntity): string[] {

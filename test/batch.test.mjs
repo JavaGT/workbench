@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 
-import workbench, { entity } from '../build/internal.mjs';
+import workbench, { createServer, entity } from '../build/internal.mjs';
 import { principal } from '../build/principal.mjs';
 
 // An owner-scoped Note: only the owner may write/remove.
@@ -256,3 +256,92 @@ test('a post-grant deny rolls back the first action mid-transaction (in-txn ROLL
   ).c;
   assert.equal(logCount, 0, 'no _Log row survives a rolled-back batch');
 });
+
+function policyBatchServer(db = undefined) {
+  const calls = { authorize: 0, handler: 0 };
+  const ordinary = () => { calls.handler += 1; return []; };
+  const forbidden = () => { calls.handler += 1; return []; };
+  Object.defineProperty(forbidden, 'batchForbidden', { value: true });
+  const privateFact = () => { calls.handler += 1; return []; };
+  Object.defineProperty(privateFact, 'privateFactProjection', { value: true });
+  const server = createServer({
+    ...(db ? { db } : {}),
+    handlers: { ordinary, forbidden, privateFact },
+    authorize: () => { calls.authorize += 1; return true; },
+  });
+  return { server, calls };
+}
+
+for (const durable of [false, true]) {
+  const pipeline = durable ? 'durable' : 'in-memory';
+
+  test(`batch eligibility checks missing handlers before policies on the ${pipeline} pipeline`, async () => {
+    const db = durable ? new DatabaseSync(':memory:') : undefined;
+    const { server, calls } = policyBatchServer(db);
+    try {
+      const outcome = await server.dispatchBatch({
+        actionId: 'missing-first',
+        actions: [
+          { type: 'forbidden', payload: {} },
+          { type: 'missing', payload: {} },
+          { type: 'privateFact', payload: {} },
+        ],
+        principal: alice,
+      });
+      assert.deepEqual(outcome, {
+        ok: false,
+        failure: {
+          category: 'unknown-action',
+          message: "No action named 'missing' is registered.",
+          details: { actionIndex: 1 },
+        },
+      });
+      assert.deepEqual(calls, { authorize: 0, handler: 0 });
+    } finally {
+      db?.close();
+    }
+  });
+
+  test(`batch eligibility rejects forbidden and private-fact actions with stable errors on the ${pipeline} pipeline`, async () => {
+    const db = durable ? new DatabaseSync(':memory:') : undefined;
+    const { server, calls } = policyBatchServer(db);
+    try {
+      const forbiddenOutcome = await server.dispatchBatch({
+        actionId: 'forbidden-before-private',
+        actions: [
+          { type: 'privateFact', payload: {} },
+          { type: 'forbidden', payload: {} },
+        ],
+        principal: alice,
+      });
+      assert.deepEqual(forbiddenOutcome, {
+        ok: false,
+        failure: {
+          category: 'invalid-input',
+          message: "action 'forbidden' requires single dispatch",
+          details: { actionIndex: 1 },
+        },
+      });
+
+      const privateOutcome = await server.dispatchBatch({
+        actionId: 'private-after-ordinary',
+        actions: [
+          { type: 'ordinary', payload: {} },
+          { type: 'privateFact', payload: {} },
+        ],
+        principal: alice,
+      });
+      assert.deepEqual(privateOutcome, {
+        ok: false,
+        failure: {
+          category: 'invalid-input',
+          message: "action 'privateFact' with a private-fact projection requires single dispatch",
+          details: { actionIndex: 1 },
+        },
+      });
+      assert.deepEqual(calls, { authorize: 0, handler: 0 });
+    } finally {
+      db?.close();
+    }
+  });
+}

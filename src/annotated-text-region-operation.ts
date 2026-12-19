@@ -250,7 +250,6 @@ export function compileRegionFieldPolicy(
   }
   const { entity, descriptor, compiledMeta, fields } = compiledDeclarationFor(handle, entities);
   const prefix = `${handle.entity}_${handle.field}`;
-  const fieldGrantCheck = write;
 
   return Object.freeze({
     entity: handle.entity,
@@ -278,7 +277,7 @@ export function compileRegionFieldPolicy(
       }
       // Mandatory in-transaction annotated field admission; the outer action
       // authorization never substitutes for field authorization.
-      await authorizeFieldOp(entity, handle.field, fieldGrantCheck as unknown as string, row, principal);
+      await authorizeFieldOp(entity, handle.field, write, row, principal);
        const { family, annotations, regionDeclarations, structureVersion } = loadPlanContext(dbInTxn, prefix, documentId, handle.entity, handle.field, compiledMeta, descriptor);
       const actor = createHash('sha256')
         .update(`${handle.entity}\u0000${handle.field}\u0000${documentId}\u0000${principal?.id ?? ''}\u0000${owners.scope}`)

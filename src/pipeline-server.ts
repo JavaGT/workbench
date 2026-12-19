@@ -9,7 +9,7 @@ import { ValidationError } from './field-strategy.ts';
 import { principalKeyOf } from './principal.ts';
 import { createDurableHistoryRuntime } from './durable-history.ts';
 import type { PostCommitConsumerErrorHook } from './pipeline-event-core.ts';
-import { checkHandler, checkHandlers, unknownActionOutcome, executionFailure, successOutcome, authorizedOrDenied, resolveAtomicOperation, batchHandlerFailure } from './pipeline-outcomes.ts';
+import { checkHandler, batchEligibilityOutcome, unknownActionOutcome, executionFailure, successOutcome, authorizedOrDenied, resolveAtomicOperation, batchHandlerFailure } from './pipeline-outcomes.ts';
 import { singleDispatchDedupe, batchDispatchDedupe } from './pipeline-dedupe.ts';
 import { commitEvents } from './pipeline-commit.ts';
 
@@ -232,26 +232,8 @@ export function createServer({ handlers = {}, authorize, db, pipeline = durableM
       return successOutcome([]);
     }
 
-    const missingIdx = checkHandlers(handlers, actions);
-    if (missingIdx !== -1) {
-      return unknownActionOutcome(actions[missingIdx].type, { actionIndex: missingIdx });
-    }
-    const batchForbiddenIdx = actions.findIndex((action) => readHandlerPolicy(handlers[action.type]).batchForbidden);
-    if (batchForbiddenIdx !== -1) {
-      return executionFailure(
-        new ValidationError(`action '${actions[batchForbiddenIdx].type}' requires single dispatch`),
-        { actionId, type: actions[batchForbiddenIdx].type },
-        { actionIndex: batchForbiddenIdx },
-      );
-    }
-    const privateProjectionIdx = actions.findIndex((action) => readHandlerPolicy(handlers[action.type]).privateFactProjection);
-    if (privateProjectionIdx !== -1) {
-      return executionFailure(
-        new ValidationError(`action '${actions[privateProjectionIdx].type}' with a private-fact projection requires single dispatch`),
-        { actionId, type: actions[privateProjectionIdx].type },
-        { actionIndex: privateProjectionIdx },
-      );
-    }
+    const eligibility = batchEligibilityOutcome(handlers, actions, actionId);
+    if (eligibility) return eligibility;
 
     // Fork C — AUTHORIZE EVERY action FIRST (outside the txn). A retried
     // batch by a since-revoked principal returns denied (403). The same

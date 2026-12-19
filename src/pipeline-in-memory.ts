@@ -6,7 +6,7 @@ import { parseEventType } from './event-handle.ts';
 import type { AuthorizationAdapter } from './authorization-adapter.ts';
 import type { DataTier } from './live-tier.ts';
 import { readHandlerPolicy } from './pipeline-kernel.ts';
-import { checkHandler, checkHandlers, unknownActionOutcome, executionFailure, authorizedOrDenied, successOutcome } from './pipeline-outcomes.ts';
+import { checkHandler, batchEligibilityOutcome, unknownActionOutcome, executionFailure, authorizedOrDenied, successOutcome } from './pipeline-outcomes.ts';
 import { handleOfEvent, checkInMemoryDedupe, recordInMemoryDispatch } from './pipeline-dedupe.ts';
 
 // A thenable handler result on this synchronous kernel: the handler already
@@ -154,26 +154,8 @@ export function createInMemoryServer({ handlers, authorizeFn, tierOfEvent, autho
 
     function dispatchBatch({ actionId, actions = [], principal, scope = '' }: { actionId: any; actions?: any[]; principal: any; scope?: any }) {
       if (actions.length === 0) return successOutcome([]);
-      const missingIdx = checkHandlers(handlers, actions);
-      if (missingIdx !== -1) {
-        return unknownActionOutcome(actions[missingIdx].type, { actionIndex: missingIdx });
-      }
-      const batchForbiddenIdx = actions.findIndex((action) => readHandlerPolicy(handlers[action.type]).batchForbidden);
-      if (batchForbiddenIdx !== -1) {
-        return executionFailure(
-          new ValidationError(`action '${actions[batchForbiddenIdx].type}' requires single dispatch`),
-          { actionId, type: actions[batchForbiddenIdx].type },
-          { actionIndex: batchForbiddenIdx },
-        );
-      }
-      const privateProjectionIdx = actions.findIndex((action) => readHandlerPolicy(handlers[action.type]).privateFactProjection);
-      if (privateProjectionIdx !== -1) {
-        return executionFailure(
-          new ValidationError(`action '${actions[privateProjectionIdx].type}' with a private-fact projection requires single dispatch`),
-          { actionId, type: actions[privateProjectionIdx].type },
-          { actionIndex: privateProjectionIdx },
-        );
-      }
+      const eligibility = batchEligibilityOutcome(handlers, actions, actionId);
+      if (eligibility) return eligibility;
       for (let actionIndex = 0; actionIndex < actions.length; actionIndex += 1) {
         const action = actions[actionIndex];
         let authorized;

@@ -121,7 +121,7 @@ for (const [path, source] of byRel) {
 if (emittedV10Owners.length !== 1 || emittedV10Owners[0] !== 'build/annotated-text-region-descriptor.mjs') {
   fail('emitted v10 descriptor grammar', emittedV10Owners.length ? emittedV10Owners : ['<missing>']);
 }
-if (declarationV10Owners.length !== 1 || declarationV10Owners[0] !== 'index.d.ts') {
+if (declarationV10Owners.length !== 1 || declarationV10Owners[0] !== 'annotated-text.d.ts') {
   fail('declared v10 descriptor grammar', declarationV10Owners.length ? declarationV10Owners : ['<missing>']);
 }
 

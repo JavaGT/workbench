@@ -30,7 +30,7 @@ function deniedFieldError(reasonCode: string): Error & { status: number; failure
   return error;
 }
 
-export async function authorizeFieldOp(record: unknown, fieldName: string, capability: string, row: unknown, principal: unknown, authorization: AuthorizationAdapter | null = null): Promise<void> {
+export async function authorizeFieldOp(record: unknown, fieldName: string, capability: Capability, row: unknown, principal: unknown, authorization: AuthorizationAdapter | null = null): Promise<void> {
   if (!principal) return;
   if (authorization) {
     let decision: Awaited<ReturnType<AuthorizationAdapter['admit']>>;
@@ -43,7 +43,7 @@ export async function authorizeFieldOp(record: unknown, fieldName: string, capab
         entity: record as EntityRecord,
         row,
         fieldName,
-        capability: capability as unknown as Capability,
+        capability,
         resourceId: rowIdOf(row),
       });
     } catch {
@@ -54,7 +54,7 @@ export async function authorizeFieldOp(record: unknown, fieldName: string, capab
   }
   let fieldAllowed = false;
   try {
-    fieldAllowed = await mayFieldOp(record as EntityRecord, fieldName, capability as unknown as Capability, row, principal);
+    fieldAllowed = await mayFieldOp(record as EntityRecord, fieldName, capability, row, principal);
   } catch {
     fieldAllowed = false; // a throwing check body denies the write, generically
   }

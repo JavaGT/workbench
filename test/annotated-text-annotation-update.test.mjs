@@ -55,7 +55,7 @@ function declaration() {
   return { Project, Document };
 }
 
-async function setup(dbPath) {
+async function setup(dbPath, initialText = 'hello world') {
   const db = new DatabaseSync(dbPath);
   const { Project, Document } = declaration();
   executeFrameworkDDL(db);
@@ -73,7 +73,7 @@ async function setup(dbPath) {
   const created = await app.dispatch({
     actionId: 'create', type: 'UpdateDoc.create',
     principal: ALICE,
-    payload: { id: 'd1', project: 'p1', owner: 'alice', body: { version: 1, blocks: [{ text: 'hello world' }] } },
+    payload: { id: 'd1', project: 'p1', owner: 'alice', body: { version: 1, blocks: [{ text: initialText }] } },
   });
   assert.equal(created.ok, true, created.failure?.message);
   return { app, db, Document: app.entities.get('UpdateDoc') };
@@ -299,6 +299,28 @@ test('range+field update moves endpoints atomically; undo restores prior range A
   assert.equal(redone.ok, true, redone.failure?.message ?? JSON.stringify(redone));
   assert.equal(annotationFields(ctx, 'coding', 'a1').label, 'new');
   assert.equal(rangeRows(ctx).filter((row) => row.annotationId === 'a1').length, 1);
+});
+
+test('range+field update moves UTF-16 astral endpoints atomically', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'workbench-anno-update-'));
+  t.after(() => { rmSync(dir, { recursive: true, force: true }); });
+  const ctx = await setup(join(dir, 'wb.sqlite'), 'A😀BCDEFGHIJ');
+  t.after(async () => { await ctx.app.shutdown(); ctx.db.close(); });
+
+  const applied = await applyAnnotationSpan(ctx, 'a1', { id: 'a1', family: 'coding', fields: { label: 'before' } }, 1, 4);
+  assert.equal(applied.ok, true, applied.failure?.message);
+  assert.deepEqual(ownRangeProjection(ctx, rangeRows(ctx), 'a1'), { start: 1, end: 4 });
+
+  const updated = await updateAnnotation(ctx, 'u1', { annotationId: 'a1', fields: { label: 'after' }, fromOffset: 4, toOffset: 9 });
+  assert.equal(updated.ok, true, updated.failure?.message);
+  assert.deepEqual(ownRangeProjection(ctx, rangeRows(ctx), 'a1'), { start: 4, end: 9 });
+  assert.equal(annotationFields(ctx, 'coding', 'a1').label, 'after');
+  assert.equal(durableText(ctx), 'A😀BCDEFGHIJ');
+
+  const undone = await move(ctx, 'undo', 'u1-undo');
+  assert.equal(undone.ok, true, undone.failure?.message ?? JSON.stringify(undone));
+  assert.deepEqual(ownRangeProjection(ctx, rangeRows(ctx), 'a1'), { start: 1, end: 4 });
+  assert.equal(annotationFields(ctx, 'coding', 'a1').label, 'before');
 });
 
 test('updating a nonexistent annotation fails cleanly without any document change', async (t) => {

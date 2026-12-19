@@ -2,7 +2,7 @@ import { assertUtf16Offset, assertWellFormedText } from './annotated-text.ts';
 import { resolveDeclarationMeasurementExtension } from './annotated-text-field.ts';
 import type { AnnotatedTextMeasurementExtension } from './annotated-text-field-types.ts';
 import { frozenJsonSnapshot } from './frozen-json.ts';
-import { annotatedTextAction as buildAnnotatedTextAction, deepFreeze } from './annotated-text-action-builder.ts';
+import { annotatedTextAction as buildAnnotatedTextAction, annotatedTextFieldName, deepFreeze } from './annotated-text-action-builder.ts';
 export { annotatedTextPosition } from './annotated-text-action-builder.ts';
 
 interface AnnotatedTextEntity {
@@ -46,24 +46,6 @@ interface AnnotatedTextSourceRange {
   fields?: Record<string, unknown>;
 }
 
-function validateEntityAndField(entity: AnnotatedTextEntity, field: AnnotatedTextFieldHandle): string {
-  if (!entity || typeof entity !== 'object' || Array.isArray(entity)) {
-    throw new Error('annotatedTextAction: entity must be a non-null object');
-  }
-  if (typeof entity.name !== 'string' || entity.name.length === 0) {
-    throw new Error('annotatedTextAction: entity name must be a non-empty string');
-  }
-  if (!field || typeof field !== 'object' || typeof field.fieldName !== 'string' || field.fieldName.length === 0) {
-    throw new Error('annotatedTextAction: field must be an annotatedText field handle');
-  }
-  const fieldName = field.fieldName;
-  const descriptor = entity.fields?.[fieldName];
-  if (!descriptor || descriptor.kind !== 'annotatedText') {
-    throw new Error(`annotatedTextAction: '${entity.name}.${fieldName}' is not an annotatedText field`);
-  }
-  return fieldName;
-}
-
 export function annotatedTextAction(entity: AnnotatedTextEntity, field: AnnotatedTextFieldHandle, command: Record<string, any>): { type: string; payload: unknown } {
   return buildAnnotatedTextAction(entity, field, command);
 }
@@ -82,7 +64,7 @@ export function annotatedTextCreateAction(entity: AnnotatedTextEntity, field: An
   if (typeof entity.name !== 'string' || entity.name.length === 0) {
     throw new Error('annotatedTextCreateAction: entity name must be a non-empty string');
   }
-  const fieldName = validateEntityAndField(entity, field);
+  const fieldName = annotatedTextFieldName(entity, field);
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('annotatedTextCreateAction: input must be a non-null object');
   }

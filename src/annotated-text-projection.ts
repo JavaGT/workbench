@@ -683,6 +683,60 @@ function expectedAnnotationRangesAfterSelection({ current, currentRanges, annota
   return expectedRanges;
 }
 
+function projectableAnnotationRanges(
+  current: ReturnType<typeof restoreTextFamilySerialized>,
+  db: Db,
+  prefix: string,
+  documentId: string,
+  postimageRanges: ReadonlyArray<{
+    annotationId: unknown;
+    start: ReturnType<typeof resolveOffsetToEndpoint>;
+    end: ReturnType<typeof resolveOffsetToEndpoint>;
+  }>,
+  label: string,
+): { currentRangeRows: ReturnType<typeof annotationRangeRows>; currentRanges: AnnotationRangeRecord[] } {
+  for (const entry of postimageRanges) {
+    let start: number;
+    let end: number;
+    try {
+      start = projectEndpointToOffset(current, entry.start);
+      end = projectEndpointToOffset(current, entry.end);
+    } catch {
+      throw new Error(`${label} annotation range is not projectable`);
+    }
+    if (start >= end) throw new Error(`${label} annotation range must be forward and non-empty`);
+  }
+  const currentRangeRows = annotationRangeRows(db, prefix, documentId);
+  return {
+    currentRangeRows,
+    currentRanges: currentRangeRows.map((entry) => ({
+      annotationId: entry.annotation_id,
+      start: JSON.parse(entry.start_point),
+      end: JSON.parse(entry.end_point),
+    })),
+  };
+}
+
+type AnnotationDeclaration = NonNullable<AnnotatedTextFieldDescriptor['annotations']>[number];
+
+function serializedAnnotationFields(
+  name: string,
+  field: string,
+  fields: Record<string, unknown> | undefined,
+  declared: AnnotationDeclaration,
+  fieldNames: readonly string[],
+): unknown[] {
+  return fieldNames.map((fieldName) => {
+    if (!fields || !Object.hasOwn(fields, fieldName)) throw new Error(`${name}.${field}.operated v14 annotation is missing field '${fieldName}'`);
+    const declaredField = declared.fields[fieldName];
+    const strategy = resolveStrategy(declaredField.kind);
+    const value = fields[fieldName];
+    const validation = strategy.validate(value, declaredField);
+    if (validation !== true || (typeof declaredField.validate === 'function' && declaredField.validate(value) !== true)) throw new Error(`${name}.${field}.operated v14 annotation field '${fieldName}' failed validation`);
+    return serializeField(declaredField, value);
+  });
+}
+
 function projectBlocklessAnnotationApplyRange({ name, handle, db, descriptor, data }: { name: string; handle: NativeEventHandle; db: Db; descriptor: AnnotatedTextFieldDescriptor; data: OperatedEnvelope }) {
   const prefix = `${name}_${handle.field}`;
   const operation = data.operation;
@@ -739,14 +793,7 @@ function projectBlocklessAnnotationApplyRange({ name, handle, db, descriptor, da
     throw new Error(`${name}.${handle.field}.operated v14 annotation fields disagree with declaration`);
   }
   const stored = db.prepare(`SELECT * FROM ${prefix}_annotation_${annOp.family} WHERE annotation_id = ?`).get(annOp.id);
-  const values = fieldNames.map((fieldName) => {
-    if (!Object.hasOwn(annOp.fields!, fieldName)) throw new Error(`${name}.${handle.field}.operated v14 annotation is missing field '${fieldName}'`);
-    const field = declared.fields[fieldName];
-    const strategy = resolveStrategy(field.kind);
-    const validation = strategy.validate(annOp.fields![fieldName], field);
-    if (validation !== true || (typeof field.validate === 'function' && field.validate(annOp.fields![fieldName]) !== true)) throw new Error(`${name}.${handle.field}.operated v14 annotation field '${fieldName}' failed validation`);
-    return serializeField(field, annOp.fields![fieldName]);
-  });
+  const values = serializedAnnotationFields(name, handle.field, annOp.fields, declared, fieldNames);
   const familyByAnnotationId = annotationFamilies(db, prefix, data.id);
   if (!existingAnnotation) familyByAnnotationId.set(annOp.id, annOp.family);
   for (const entry of f.ranges) {
@@ -761,23 +808,7 @@ function projectBlocklessAnnotationApplyRange({ name, handle, db, descriptor, da
   const endOffset = selection.endOffset as number;
   const postimageRanges = f.ranges as Array<{ annotationId: string; start: ReturnType<typeof resolveOffsetToEndpoint>; end: ReturnType<typeof resolveOffsetToEndpoint> }>;
   const selectedRange = f.selectedRange as (typeof postimageRanges)[number];
-  for (const entry of postimageRanges) {
-    let start: number;
-    let end: number;
-    try {
-      start = projectEndpointToOffset(current, entry.start);
-      end = projectEndpointToOffset(current, entry.end);
-    } catch {
-      throw new Error(`${name}.${handle.field}.operated v14 annotation range is not projectable`);
-    }
-    if (start >= end) throw new Error(`${name}.${handle.field}.operated v14 annotation range must be forward and non-empty`);
-  }
-  const currentRangeRows = annotationRangeRows(db, prefix, data.id);
-  const currentRanges = currentRangeRows.map((entry) => ({
-    annotationId: entry.annotation_id,
-    start: JSON.parse(entry.start_point),
-    end: JSON.parse(entry.end_point),
-  }));
+  const { currentRangeRows, currentRanges } = projectableAnnotationRanges(current, db, prefix, data.id, postimageRanges, `${name}.${handle.field}.operated v14`);
   const selectedStart = projectEndpointToOffset(current, selectedRange.start);
   const selectedEnd = projectEndpointToOffset(current, selectedRange.end);
   if (selectedStart !== startOffset || selectedEnd !== endOffset || selectedStart >= selectedEnd) {
@@ -867,14 +898,7 @@ function projectBlocklessAnnotationUpdate({ name, handle, db, descriptor, data }
   if (Array.isArray(targetIds) && targetIds.some((id, index, ids) => typeof id !== 'string' || (index > 0 && ids[index - 1] >= id))) throw new Error(`${name}.${handle.field}.operated v14 protected targets are invalid`);
   const liveEdges = (db.prepare(`SELECT target_annotation_id FROM ${prefix}_annotation_protected_target WHERE annotation_id = ? ORDER BY target_annotation_id`).all(annOp.id) as Array<{ target_annotation_id: string }>).map((edge) => edge.target_annotation_id);
   if (JSON.stringify(liveEdges) !== JSON.stringify(targetIds)) throw new Error(`${name}.${handle.field}.operated v14 annotation update must not change protected targets`);
-  const values = fieldNames.map((fieldName) => {
-    if (!Object.hasOwn(annOp.fields!, fieldName)) throw new Error(`${name}.${handle.field}.operated v14 annotation is missing field '${fieldName}'`);
-    const field = declared.fields[fieldName];
-    const strategy = resolveStrategy(field.kind);
-    const validation = strategy.validate(annOp.fields![fieldName], field);
-    if (validation !== true || (typeof field.validate === 'function' && field.validate(annOp.fields![fieldName]) !== true)) throw new Error(`${name}.${handle.field}.operated v14 annotation field '${fieldName}' failed validation`);
-    return serializeField(field, annOp.fields![fieldName]);
-  });
+  const values = serializedAnnotationFields(name, handle.field, annOp.fields, declared, fieldNames);
   const familyByAnnotationId = annotationFamilies(db, prefix, data.id);
   for (const entry of f.ranges) {
     if (typeof entry.annotationId !== 'string' || !familyByAnnotationId.has(entry.annotationId)) {
@@ -884,23 +908,7 @@ function projectBlocklessAnnotationUpdate({ name, handle, db, descriptor, data }
   const postimageRanges = f.ranges as Array<{ annotationId: string; start: ReturnType<typeof resolveOffsetToEndpoint>; end: ReturnType<typeof resolveOffsetToEndpoint> }>;
   const appliedRanges = postimageRanges.filter((entry) => entry.annotationId === annOp.id);
   if (appliedRanges.length !== 1) throw new Error(`${name}.${handle.field}.operated v14 updated annotation must keep exactly one range`);
-  for (const entry of postimageRanges) {
-    let start: number;
-    let end: number;
-    try {
-      start = projectEndpointToOffset(current, entry.start);
-      end = projectEndpointToOffset(current, entry.end);
-    } catch {
-      throw new Error(`${name}.${handle.field}.operated v14 annotation range is not projectable`);
-    }
-    if (start >= end) throw new Error(`${name}.${handle.field}.operated v14 annotation range must be forward and non-empty`);
-  }
-  const currentRangeRows = annotationRangeRows(db, prefix, data.id);
-  const currentRanges = currentRangeRows.map((entry) => ({
-    annotationId: entry.annotation_id,
-    start: JSON.parse(entry.start_point),
-    end: JSON.parse(entry.end_point),
-  }));
+  const { currentRangeRows, currentRanges } = projectableAnnotationRanges(current, db, prefix, data.id, postimageRanges, `${name}.${handle.field}.operated v14`);
   const selectedRange = appliedRanges[0];
   let fieldsOnlyUnchanged = false;
   if (historyAuthored) {

@@ -5,8 +5,6 @@ import type {
   Frontier, StructuralPoint, TextElement, TextState,
 } from './annotated-text.ts';
 
-import { deepFreeze } from './deep-freeze.ts';
-
 const ROOT_ID = 'root';
 
 export interface StructuralEndpoint {
@@ -16,6 +14,18 @@ export interface StructuralEndpoint {
 
 function fail(message: string): never {
   throw new Error(`invalid annotated-text family: ${message}`);
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    for (const item of value) deepFreeze(item);
+    return Object.freeze(value) as T;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== null && proto !== Object.prototype) return value;
+  for (const v of Object.values(value as Record<string, unknown>)) deepFreeze(v);
+  return Object.freeze(value) as T;
 }
 
 function compareEntries(left: [string, TextElement], right: [string, TextElement]): number {

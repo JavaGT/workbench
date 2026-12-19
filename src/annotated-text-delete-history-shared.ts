@@ -1,4 +1,34 @@
 import { createHash } from 'node:crypto';
+import { isObjectRecord } from './object-record.ts';
+
+export function exactKeys(value: object, keys: readonly string[]): boolean {
+  return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+export function isSafeNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function parseAnnotationPrerequisites(
+  value: unknown,
+  where: string,
+  fail: (message: string) => never,
+): Array<Readonly<{ entity: string; id: string }>> {
+  if (!Array.isArray(value)) fail(`${where} must be an array`);
+  const prerequisites: Array<Readonly<{ entity: string; id: string }>> = [];
+  let previous: string | null = null;
+  for (const entry of value) {
+    if (!isObjectRecord(entry) || !exactKeys(entry, ['entity', 'id'])) fail(`${where} entries must carry exactly { entity, id }`);
+    const { entity, id } = entry as Record<string, unknown>;
+    if (typeof entity !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entity)) fail(`${where} entity must be an identifier`);
+    if (typeof id !== 'string' || id.length === 0) fail(`${where} id must be a non-empty string`);
+    const signature = `${entity}\u0000${id}`;
+    if (previous !== null && signature <= previous) fail(`${where} must be sorted and unique`);
+    previous = signature;
+    prerequisites.push(Object.freeze({ entity, id }));
+  }
+  return prerequisites;
+}
 
 export function canonicalEndpointJSON(endpoint: unknown): string {
   if (!endpoint || typeof endpoint !== 'object' || Array.isArray(endpoint)) {

@@ -32,7 +32,7 @@ import {
   validateBackupId,
   validationReason,
 } from './recovery-shared.ts';
-import { createRecoveryValidator } from './recovery-validation.ts';
+import { createRecoveryValidator, type BackupValidation } from './recovery-validation.ts';
 import { createRecoveryActivator } from './recovery-activation.ts';
 import { createRecoveryProbe } from './recovery-probe.ts';
 
@@ -102,8 +102,22 @@ export function createRecoveryManager(options: RecoveryManagerOptions): Recovery
   const activator = createRecoveryActivator({ blobs, quarantineDir, root, dataFilename, now });
   const probeManager = createRecoveryProbe({ source, root, dataFile, backupsDir, quarantineDir, moveToQuarantine, now });
 
-  async function recover(options: { backupId: string }): Promise<RecoveryResult> {
-    const backupId = options.backupId;
+  type PreparedBackup =
+    | {
+        readonly ok: true;
+        readonly backupDir: string;
+        readonly validation: Extract<BackupValidation, { ok: true }>;
+      }
+    | {
+        readonly ok: false;
+        readonly status: 'rejected';
+        readonly backupId: string;
+        readonly reason: string;
+        readonly validation: readonly string[];
+        readonly quarantined?: readonly string[];
+      };
+
+  async function prepareBackupRestore(backupId: string): Promise<PreparedBackup> {
     const idError = validateBackupId(backupId);
     if (idError) {
       return { ok: false, status: 'rejected', backupId, reason: idError, validation: [idError] };
@@ -144,6 +158,14 @@ export function createRecoveryManager(options: RecoveryManagerOptions): Recovery
     if (!validation.ok) {
       return { ok: false, status: 'rejected', backupId, reason: validationReason(backupId, validation.failures), validation: validation.failures };
     }
+    return { ok: true, backupDir, validation };
+  }
+
+  async function recover(options: { backupId: string }): Promise<RecoveryResult> {
+    const backupId = options.backupId;
+    const prepared = await prepareBackupRestore(backupId);
+    if (!prepared.ok) return prepared;
+    const { backupDir, validation } = prepared;
 
     // STAGE + CENSUS before the swap. The staged file is a faithful copy of the
     // fully-validated snapshot; the census runs on those bytes so a failing
@@ -202,42 +224,9 @@ export function createRecoveryManager(options: RecoveryManagerOptions): Recovery
 
   async function recoverIntoFreshDirectory(options: { backupId: string; directory: string }): Promise<FreshRecoveryResult> {
     const backupId = options.backupId;
-    const idError = validateBackupId(backupId);
-    if (idError) {
-      return { ok: false, status: 'rejected', backupId, reason: idError, validation: [idError] };
-    }
-    const backupDir = path.join(backupsDir, backupId);
-    if (!isDirectory(backupDir)) {
-      const missing = `backup '${backupId}' was not found in backups/`;
-      return { ok: false, status: 'rejected', backupId, reason: missing, validation: [missing] };
-    }
-
-    // Same partial/invalid-dir handling as recover(): never restore a dir that
-    // cannot prove it is a complete backup.
-    if (!isCompleteBackupDir(backupDir)) {
-      try {
-        if (!existsSync(path.join(backupDir, 'diagnostic.json'))) {
-          writeDiagnostic(backupDir, {
-            at: now().toISOString(),
-            stage: 'quarantine',
-            error: 'incomplete backup directory quarantined by recovery',
-            detail: { backupId },
-          });
-        }
-        const quarantined = moveToQuarantine(backupDir);
-        getLog().warn('system', 'incomplete backup quarantined by recovery', { backupId, quarantined });
-        const reason = `backup '${backupId}' is incomplete (no valid complete manifest) and was quarantined — restore it is not possible`;
-        return { ok: false, status: 'rejected', backupId, reason, validation: [reason] };
-      } catch (err) {
-        const reason = `backup '${backupId}' is incomplete and could not be quarantined: ${sanitizeError(err)}`;
-        return { ok: false, status: 'rejected', backupId, reason, validation: [reason] };
-      }
-    }
-
-    const validation = await validator.validateBackup(backupDir);
-    if (!validation.ok) {
-      return { ok: false, status: 'rejected', backupId, reason: validationReason(backupId, validation.failures), validation: validation.failures };
-    }
+    const prepared = await prepareBackupRestore(backupId);
+    if (!prepared.ok) return prepared;
+    const { backupDir, validation } = prepared;
 
     // A fresh restore never touches an existing directory: it must not be able
     // to overwrite anything, so a non-empty target (or one already holding a

@@ -3,6 +3,12 @@
 Workbench development is lane-first. The canonical checkout is for reading, gates, and
 integration; source writes happen in a managed lane worktree.
 
+## T3 worktree threads
+
+A T3 thread launched with its own worktree (`.t3/worktrees/...`, branch `t3/...`) is already
+that thread's isolated lane. Edit, build, and commit inside that worktree; do not create a
+second lane for it and never move another OpenCode session into it. One writer owns a worktree.
+
 ## Create a lane
 
 From the Workbench repository:

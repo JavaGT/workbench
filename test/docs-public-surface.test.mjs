@@ -27,7 +27,7 @@ test('functionality.md documents major public export groups from build/index.mjs
   const func = read('docs/functionality.md');
   const mustAppear = [
     'entity', 'text', 'grant', 'scope', 'router', 'schedule', 'tick',
-    'membership', 'emailSeam', 'User', 'Session', 'LiveChannel', 'createLiveStore',
+    'membership', 'emailSeam', 'mailerTransport', 'User', 'Session', 'LiveChannel', 'createLiveStore',
     'workbench/client', 'workbench/server',
     // Family anchors for the annotated-text / audit / server-seam surface
     // (grouped coverage, not an exhaustive export list).

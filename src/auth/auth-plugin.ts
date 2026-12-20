@@ -25,11 +25,11 @@ registerAuthPlugin({
         .map((declaration) => [declaration.name, app.entity(declaration)]),
     );
     app.mount('/auth', authRoutes({
+      ...options,
       secure: app.config.env === 'production',
-      identifyBy: options.identifyBy,
-      minimumPasswordLength: options.minimumPasswordLength,
       entities: authEntities,
       db: app.db,
+      app,
     } as any));
     if (app.config.sessionDurationMs !== config.sessionDurationMs) {
       app._sessionSchedule = Object.freeze({

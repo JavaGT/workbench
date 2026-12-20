@@ -4,7 +4,7 @@ import workbench, {
   schedule, tick,
   admin, authorizedRows, principal, read, write, subscribe, grant, deny, membership, parseCookies, SESSION_COOKIE,
   scope, anyOf, owner, everyone, never,
-  apiKeyPrincipalOf, createInvitationApi as createRootInvitationApi, emailSeam,
+  apiKeyPrincipalOf, createInvitationApi as createRootInvitationApi, emailSeam, mailerTransport,
   FAILURE_CATEGORIES, failure, failureOutcome, isWorkbenchFailure, sanitizeUnexpectedFailure,
   createAuditor, createDenialAuditor, isOpaqueId, sanitizeOpaqueId, noopAuditSink,
   matchRoute, noopTransport, serveStatic, sessionCookie, sessionPrincipalOf,
@@ -31,7 +31,7 @@ import workbench, {
   type AnnotatedTextMeasurementRecipientInput, type AnnotatedTextMeasurementRecipientRecord, type AnnotatedTextMeasurementRecipientSource,
 } from 'workbench';
 import {
-  assertNoFrameworkTableSql, compileBlobCensus, createBlobStore, createInvitationApi, createJobQueue, createLiveDelivery, declaredBlobField, declaredTableNames,
+  assertNoFrameworkTableSql, compileBlobCensus, createBlobStore, createInvitationApi, createJobQueue, createLiveDelivery, declaredBlobField, declaredTableNames, mailerTransport as serverMailerTransport,
   frameworkTableNames, readCommittedCursor,
   runMigrations, describeEntityStorage, describeSqliteStorage,
   claimedBlobLifecycle, operationalConsumerAdmin, createPostCommitEffectRunner,
@@ -1038,9 +1038,10 @@ const sessionToken: string | undefined = sessionTokenOf({ headers: { cookie: coo
 const principalFromSession = sessionPrincipalOf(db);
 const principalFromApiKey = apiKeyPrincipalOf(db);
 const mail = emailSeam({ transport: noopTransport });
+const mailer = mailerTransport();
 void [
   stillBound, parsedCookie, rootInvitationApi, routeMatch, staticHandler,
-  sessionToken, principalFromSession, principalFromApiKey, mail,
+  sessionToken, principalFromSession, principalFromApiKey, mail, mailer, serverMailerTransport,
 ];
 
 // ── generic audit + denial contract (S5/A4) ─────────────────────────────

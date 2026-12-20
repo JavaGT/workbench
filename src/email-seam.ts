@@ -34,15 +34,17 @@ import { txn, type DbHandle } from './driver.ts';
 import { decodeConsumerLogRowData, type LogRowLike } from './committed-log.ts';
 import { getLog } from './log.ts';
 
-const CONSUMER = 'email';
-
-interface EmailPayload {
-  to: unknown;
-  subject: unknown;
-  body: unknown;
+export interface EmailMessage {
+  to: string;
+  subject: string;
+  body: string;
 }
 
-type Transport = (payload: EmailPayload) => unknown;
+export type EmailTransport = (msg: EmailMessage) => unknown | Promise<unknown>;
+
+const CONSUMER = 'email';
+
+type Transport = EmailTransport;
 
 interface EventRecord {
   type?: string;
@@ -61,7 +63,7 @@ interface EmailSeam {
   install(app: AppLike): void;
   consumer(events: EventRecord[], opts?: { db?: DbHandle }): Promise<void>;
   reconcileEmailDelivery(db: DbHandle): Promise<{ delivered: number }>;
-  send(app: AppLike, payload: EmailPayload): void;
+  send(app: AppLike, payload: EmailMessage): void;
   transport: Transport;
 }
 
@@ -69,11 +71,11 @@ export const noopTransport: Transport = async ({ to, subject, body }) => {
   console.log(`[email] to=${to} subject="${subject}" body=${String(body ?? '').length} chars`);
 };
 
-function extractEmailPayload(event: EventRecord | null | undefined): EmailPayload | null {
+function extractEmailPayload(event: EventRecord | null | undefined): EmailMessage | null {
   if (!event || event.type !== 'email.send' || !event.data) return null;
   const { to, subject, body } = event.data;
   if (to == null || subject == null || body == null) return null;
-  return { to, subject, body };
+  return { to: to as string, subject: subject as string, body: body as string };
 }
 
 export function emailSeam({ transport = noopTransport }: { transport?: Transport } = {}): EmailSeam {
@@ -81,7 +83,7 @@ export function emailSeam({ transport = noopTransport }: { transport?: Transport
   // transport call happens OUTSIDE the SQL transaction (it's not a database
   // write), then the cursor write is wrapped in its own txn. Only the
   // checkpoint is atomic; the send itself cannot be rolled back by SQL.
-  async function deliverAndAdvance(db: DbHandle, { scope, seq }: { scope: string; seq: number }, payload: EmailPayload | null): Promise<void> {
+  async function deliverAndAdvance(db: DbHandle, { scope, seq }: { scope: string; seq: number }, payload: EmailMessage | null): Promise<void> {
     if (payload) await transport(payload);
     await txn(db, () => {
       upsertConsumerCursor(db, { consumer: CONSUMER, scope, lastSeq: seq });
@@ -152,7 +154,7 @@ export function emailSeam({ transport = noopTransport }: { transport?: Transport
   // send(app, { to, subject, body }) — enqueue an email for delivery through the
   // post-commit pipeline. This is a convenience for server-side code that wants
   // to trigger an email without declaring a durable effect on an entity.
-  function send(app: AppLike, { to, subject, body }: EmailPayload): void {
+  function send(app: AppLike, { to, subject, body }: EmailMessage): void {
     if (!app || !app.jobs) {
       console.warn('[email] cannot send — no job queue configured on the app');
       return;

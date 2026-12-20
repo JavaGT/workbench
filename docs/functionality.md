@@ -507,14 +507,23 @@ duplicate identities are rejected while the app starts.
 ### Email (post-commit)
 
 ```js
-import { emailSeam, noopTransport } from 'workbench';
+import { emailSeam, mailerTransport } from 'workbench';
 
-const mail = emailSeam({ transport: async ({ to, subject, body }) => { /* SMTP */ } });
+const mail = emailSeam({ transport: mailerTransport() });
 // mail.install(app) before listen — wires app._emailConsumer
 // mail.send(app, { to, subject, body }) when jobs engaged
 ```
 
-Default `noopTransport` logs only. Transport failures never roll back the origin.
+Default `noopTransport` logs only. `mailerTransport` sends through
+`@javagt/mailer` (DKIM-signed direct-to-MX or `MAILER_SMTP_URL` relay).
+Transport failures never roll back the origin.
+
+`.auth()` sends password-reset and direct-invitation emails through
+`@javagt/mailer` by default; pass `.auth({ mailer: { … } })` to override
+`fromAddr`/`fromName`/etc per app, or provide `emailSeam` /
+`sendPasswordResetEmail` / `sendInvitationEmail` for custom delivery. See
+[`docs/email.md`](email.md) for the local dependency, config file, and required
+environment variables.
 
 ### Jobs
 

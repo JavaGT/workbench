@@ -55,6 +55,7 @@ schedule/tick, email).
 | **[docs/quickstart.md](docs/quickstart.md)** | **Start here** — prereqs, minimal app, chat sample |
 | **[docs/AGENT-QUICKSTART.md](docs/AGENT-QUICKSTART.md)** | **Start here for agents** — entrypoints, invariants, checks, RPI/lane/P0-P1 workflow |
 | **[docs/functionality.md](docs/functionality.md)** | **Public API reference** — intended library functionality for apps |
+| **[docs/email.md](docs/email.md)** | Auth email delivery via `@javagt/mailer` — env vars, config, per-app overrides |
 | **[AGENTS.md](AGENTS.md)** | Binding design values (naming, architecture, auth, live) |
 | **[CONTEXT.md](CONTEXT.md)** | Domain glossary (Entity, Grant, Scope handle, Kernel, …) |
 | **[docs/architecture-map.md](docs/architecture-map.md)** | Modules mapped to compile / commit / deliver |

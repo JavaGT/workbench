@@ -2732,7 +2732,7 @@ export interface WorkbenchApp extends RouteBuilder {
   /** Register a search plugin before the app starts; returns this app for chaining. */
   registerSearchPlugin(plugin: SearchPlugin): this;
   register(...declarations: readonly (WorkbenchEntity | readonly WorkbenchEntity[])[]): this;
-  auth(options?: { identifyBy?: readonly string[]; minimumPasswordLength?: number }): this;
+  auth(options?: import('./src/server.js').AuthOptions): this;
   static(prefix: string, directory: string, options?: import('./src/server.js').ServeStaticOptions): this;
   /** The schema report captured by the last completed `prepareSchema`, or null before it runs. */
   schemaReport(): SchemaReport | null;
@@ -2858,6 +2858,7 @@ export {
   apiKeyPrincipalOf,
   createInvitationApi,
   emailSeam,
+  mailerTransport,
   matchRoute,
   noopTransport,
   parseCookies,
@@ -2867,11 +2868,17 @@ export {
   sessionTokenOf,
 } from './src/server.js';
 export type {
+  AuthEmailSeamLike,
+  AuthOptions,
   EmailMessage,
   EmailSeam,
   EmailTransport,
+  InvitationEmailContext,
   InvitationApi,
   Invitation as InvitationRecord,
+  MailerLike,
+  MailerTransportOptions,
+  PasswordResetEmailContext,
   ServeStaticOptions,
 } from './src/server.js';
 

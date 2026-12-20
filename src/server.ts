@@ -16,7 +16,8 @@ export {
 export {
   createInvitationApi,
 } from './auth/invitation.ts';
-export { emailSeam, noopTransport } from './email-seam.ts';
+export { emailSeam, noopTransport, type EmailMessage, type EmailTransport } from './email-seam.ts';
+export { mailerTransport, type MailerLike, type MailerTransportOptions } from './mailer-transport.ts';
 export {
   frameworkTableNames,
   declaredTableNames,

@@ -34,7 +34,7 @@ export const PUBLIC_API = Object.freeze({
     named: Object.freeze([
       'sessionCookie', 'sessionPrincipalOf', 'sessionTokenOf',
       'apiKeyPrincipalOf', 'parseCookies', 'SESSION_COOKIE',
-      'createInvitationApi', 'emailSeam', 'noopTransport',
+      'createInvitationApi', 'emailSeam', 'mailerTransport', 'noopTransport',
       'matchRoute', 'serveStatic', 'createJobQueue', 'createBlobStore',
       'runMigrations', 'frameworkTableNames', 'declaredTableNames',
       'assertNoFrameworkTableSql',

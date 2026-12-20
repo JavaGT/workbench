@@ -28,6 +28,12 @@ and tag are assigned at the next release.
 
 ### Added
 
+- Auth email delivery via `@javagt/mailer`: `.auth()` now sends password-reset
+  and direct-invitation emails with DKIM-signed delivery (direct-to-MX or
+  `MAILER_SMTP_URL` relay), forwards auth/email options to `authRoutes()`, and
+  exports `mailerTransport()` from `workbench` and `workbench/server` for use
+  with `emailSeam()`. Override credentials/config through the local mailer
+  config or `MAILER_*` env vars; see `docs/email.md`.
 - Grant-checked grouped aggregate reads: `compileQueryAggregate(input, entity)`
   and `executeQueryAggregate(db, entity, principal, compiled)` over one compiled
   Entity — the aggregate variant of the query-scoped-read contract (ADR-0009).

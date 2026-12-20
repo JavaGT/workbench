@@ -309,6 +309,15 @@ mkdirSync(join(coreStage, 'src'), { recursive: true });
   if (Array.isArray(manifest.sideEffects)) {
     manifest.sideEffects = manifest.sideEffects.filter((e) => !String(e).includes('annotated'));
   }
+  // Local path dependencies (file:…) cannot resolve from a consumer tarball
+  // unpacked elsewhere. Ship them as optional peers and load lazily so the
+  // core package still imports when the local dep is not installed.
+  for (const [name, spec] of Object.entries(manifest.dependencies ?? {})) {
+    if (typeof spec !== 'string' || !spec.startsWith('file:')) continue;
+    delete manifest.dependencies[name];
+    manifest.peerDependencies = { ...(manifest.peerDependencies ?? {}), [name]: '*' };
+    manifest.peerDependenciesMeta = { ...(manifest.peerDependenciesMeta ?? {}), [name]: { optional: true } };
+  }
   writeFileSync(join(coreStage, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
 }
 copyFileSync(join(root, 'README.md'), join(coreStage, 'README.md'));

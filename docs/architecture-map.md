@@ -115,7 +115,8 @@ authorization (`authz.mjs`, `scope-sql`, `row-grant`) stays outside this folder.
 | Module | Role |
 | --- | --- |
 | `auth/entities.mjs` / `auth/routes.mjs` / `auth/session.mjs` | User, Session, login routes, cookie principal |
-| `auth/passkey.mjs` / `auth/totp.mjs` / `auth/invitation.mjs` | Auth product |
+| `auth/passkey.mjs` / `auth/totp.mjs` / `auth/invitation.mjs` / `auth/email-delivery.mjs` | Auth product |
+| `mailer-transport.mjs` | `@javagt/mailer` transport behind `emailSeam` and auth emails |
 | `auth/membership.mjs` | Two-plane membership sugar |
 | `job-queue.mjs` | Worker claim/lease board |
 | `post-commit-effects.mjs` (runner) | Fenced app-owned claim/complete/fail for declared external work; never executes I/O |

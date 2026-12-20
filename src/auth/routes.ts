@@ -22,6 +22,15 @@ import { router } from '../router-factory.ts';
 import { allowAnonymous, requireUser } from '../route-gate.ts';
 import { createInvitationApi, rowAdminAuthority } from './invitation.ts';
 import {
+  createAuthEmailDelivery,
+  notifyInvitationEmail,
+  type AuthEmailDeliveryOptions,
+  type AuthEmailSeamLike,
+  type InvitationEmailContext,
+  type PasswordResetEmailContext,
+} from './email-delivery.ts';
+import type { MailerLike, MailerTransportOptions } from '../mailer-transport.ts';
+import {
   sessionCookie,
   sessionTokenOf,
   hashSessionToken,
@@ -58,17 +67,8 @@ import type { Principal } from '../principal.ts';
 // principal; entity facades stay `any` (untyped compiled bindings), the
 // request surface is pinned here.
 
-export interface AuthEmailSeamLike {
-  send?: (app: any, payload: { to: string; subject: string; body: string }) => void;
-  transport?: (payload: { to: string; subject: string; body: string }) => unknown;
-}
-
-export interface PasswordResetEmailContext {
-  user: { id: string; username: string | null; email: string | null };
-  to: string;
-  token: string;
-  expiresAt: number;
-}
+export type { AuthEmailSeamLike, PasswordResetEmailContext, InvitationEmailContext };
+export type { AuthEmailDeliveryOptions };
 
 export interface AuthRoutesOptions {
   secure?: boolean;
@@ -83,12 +83,16 @@ export interface AuthRoutesOptions {
   requireUserVerification?: boolean;
   /** Optional custom pending-login challenge store. */
   loginChallengeStore?: LoginChallengeStore;
-  /** Optional email seam used to deliver password-reset tokens. */
+  /** Optional email seam used to deliver password-reset and invitation emails. */
   emailSeam?: AuthEmailSeamLike;
   /** Optional app handle passed to `emailSeam.send(app, ...)` when jobs are configured. */
   app?: any;
   /** Optional callback invoked to deliver password-reset tokens. */
   sendPasswordResetEmail?: (ctx: PasswordResetEmailContext) => unknown | Promise<unknown>;
+  /** Optional callback invoked to deliver direct-invitation emails. */
+  sendInvitationEmail?: (ctx: InvitationEmailContext) => unknown | Promise<unknown>;
+  /** Options forwarded to @javagt/mailer for the default auth email delivery. */
+  mailer?: MailerLike | MailerTransportOptions;
   /** Password-reset token lifetime in milliseconds. Defaults to 1 hour. */
   passwordResetTtlMs?: number;
   /** Optional server-configured policy authorizing scoped/role-bearing API keys. */
@@ -236,6 +240,8 @@ export function authRoutes({
   emailSeam,
   app: emailApp,
   sendPasswordResetEmail,
+  sendInvitationEmail,
+  mailer,
   passwordResetTtlMs = DEFAULT_PASSWORD_RESET_TTL_MS,
   authorizeApiKey,
   entities,
@@ -260,6 +266,13 @@ export function authRoutes({
   }
   const { User, Session, Credential, Invitation, ApiKey, TwoFactor } = entities;
   const { createInvitation, acceptInvitation, rejectInvitation, listInvitationsForUser } = createInvitationApi({ Invitation });
+  const emailDelivery = createAuthEmailDelivery({
+    emailSeam,
+    app: emailApp,
+    mailer,
+    sendPasswordResetEmail,
+    sendInvitationEmail,
+  });
   const passkeyStore: ChallengeStore = defaultPasskeyChallengeStore;
   const activeLoginChallengeStore = suppliedLoginStore ?? defaultLoginChallengeStore;
   const s = router();
@@ -771,35 +784,12 @@ export function authRoutes({
       ).run(randomUUID(), String(user.id), tokenHash, expiresAt, now);
 
       const to = String(user.email || user.username || identifier);
-      const emailPayload = {
+      emailDelivery.sendPasswordReset({
+        user: { id: String(user.id), username: user.username ?? null, email: user.email ?? null },
         to,
-        subject: 'Password reset',
-        body: `Use this single-use token to reset your password: ${plainToken}`,
-      };
-      // Detached delivery: awaiting transport made known-account latency
-      // measurably exceed unknown (timing enumeration despite identical 200).
-      const deliver = async () => {
-        if (emailSeam) {
-          try {
-            if (emailApp?.jobs && typeof emailSeam.send === 'function') {
-              emailSeam.send(emailApp, emailPayload);
-            } else if (typeof emailSeam.transport === 'function') {
-              await emailSeam.transport(emailPayload);
-            }
-          } catch { /* best-effort; never leak delivery failures */ }
-        }
-        if (typeof sendPasswordResetEmail === 'function') {
-          try {
-            await sendPasswordResetEmail({
-              user: { id: String(user.id), username: user.username ?? null, email: user.email ?? null },
-              to,
-              token: plainToken,
-              expiresAt,
-            });
-          } catch { /* best-effort; never leak failures */ }
-        }
-      };
-      void deliver().catch(() => {});
+        token: plainToken,
+        expiresAt,
+      });
     } else {
       // Dummy mint+hash: unknown identities pay the known path's CPU shape.
       hashSessionToken(randomBytes(32).toString('base64url'));
@@ -1059,6 +1049,7 @@ export function authRoutes({
         expiresAt,
         principal: req.principal,
       });
+      notifyInvitationEmail(emailDelivery, User, invitation, String(req.principal.id));
       res.status(201).json(invitationResponse(invitation));
     } catch (err) {
       const e = err as { status?: unknown; message?: string };

@@ -981,6 +981,69 @@ export interface EmailMessage {
 
 export type EmailTransport = (msg: EmailMessage) => Promise<void>;
 
+export interface MailerTransportOptions {
+  configPath?: string;
+  to?: string;
+  fromAddr?: string;
+  fromName?: string;
+  ehloName?: string;
+  dkimDomain?: string;
+  dkimSelector?: string;
+  dkimPrivateKeyPath?: string;
+  dkimPrivateKey?: string;
+  smtpUrl?: string;
+}
+
+export interface MailerLike {
+  send(message: { to: string; subject: string; text: string }): Promise<unknown>;
+}
+
+export interface AuthEmailSeamLike {
+  send?: (app: any, payload: EmailMessage) => void;
+  transport?: (payload: EmailMessage) => unknown;
+}
+
+export interface PasswordResetEmailContext {
+  user: { id: string; username: string | null; email: string | null };
+  to: string;
+  token: string;
+  expiresAt: number;
+}
+
+export interface InvitationEmailContext {
+  invitation: {
+    id: string;
+    token: string;
+    targetEntity: string;
+    targetId: string;
+    role: string;
+    targetUser: string | null;
+    expiresAt: number | null;
+    createdBy: string;
+  };
+  user: { id: string; username: string | null; email: string | null };
+  to: string;
+}
+
+export interface AuthOptions {
+  identifyBy?: readonly string[];
+  minimumPasswordLength?: number;
+  sessionDurationMs?: number;
+  totpIssuer?: string;
+  requireUserVerification?: boolean;
+  loginChallengeStore?: unknown;
+  emailSeam?: AuthEmailSeamLike;
+  sendPasswordResetEmail?: (ctx: PasswordResetEmailContext) => unknown | Promise<unknown>;
+  sendInvitationEmail?: (ctx: InvitationEmailContext) => unknown | Promise<unknown>;
+  passwordResetTtlMs?: number;
+  mailer?: MailerLike | MailerTransportOptions;
+  authorizeApiKey?: (ctx: {
+    principal: Principal;
+    entityName: string | null;
+    role: string | null;
+  }) => boolean | Promise<boolean>;
+}
+
 export interface EmailSeam {
   install(app: { _emailConsumer?: unknown }): void;
   consumer(
@@ -1688,6 +1751,8 @@ export function emailSeam(options?: {
 }): EmailSeam;
 
 export const noopTransport: EmailTransport;
+
+export function mailerTransport(mailerOrOptions?: MailerLike | MailerTransportOptions): EmailTransport;
 
 // ---------------------------------------------------------------------------
 // History-read façade

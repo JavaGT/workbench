@@ -460,3 +460,13 @@ const stringifyTrigger = (h: unknown) =>
   typeof h === 'string' ? h
   : typeof h === 'symbol' ? h.toString()
   : (h as { toString?: () => string } | null | undefined)?.toString?.() ?? String(h);
+
+// The app's effects registry, with the boot validation pass over its entities
+// and the framework's own.
+export function buildValidatedEffectsRegistry(entities: Map<string, any>, framework: readonly any[]): Map<string, RegistryEffectEntry[]> {
+  const effectsRegistry = buildEffectsRegistry([...entities.values()]);
+  if (effectsRegistry.size > 0) {
+    validateEffects([...entities.values(), ...framework.filter((fe) => fe && !entities.has(fe.name))]);
+  }
+  return effectsRegistry;
+}

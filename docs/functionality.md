@@ -227,6 +227,13 @@ The tier vocabulary also exports `isDataTier`, `isEntityTier`, `DATA_TIERS`,
 | `owner()` / `owner.only` | `ref('User', { role: 'owner', readonly: true })` / grant sugar — owner gets [read, write, subscribe, admin] |
 | `now` | Deferred “commit-time now” token for schedules/handlers |
 
+`ephemeral(cells, { ttlMs })` expires presence. Each non-empty `.set` is a
+heartbeat for that client's entry on that row. After `ttlMs` without one, the
+entry is deleted and subscribers receive an ordinary `.set` with empty cells
+(`{}`), re-authorised like any other update. An empty `.set` leaves at once.
+Entries still stored after a restart get one fresh `ttlMs`. Timers live in one
+process. Without `ttlMs`, entries never expire.
+
 Options commonly include `required`, `default`, `readonly`, `validate`, `indexed: 'fts'`.
 
 ### Annotated text

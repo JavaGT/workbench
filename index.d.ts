@@ -1402,6 +1402,8 @@ export function log<Entry extends Record<string, FieldDescriptor> = Record<strin
 ): FieldDescriptor<unknown[]>;
 export function ephemeral<Cells extends Record<string, FieldDescriptor | boolean> = Record<string, never>>(
   cells?: Cells,
+  /** `ttlMs`: an entry with no `.set` for this long is cleared and subscribers receive empty cells. */
+  options?: { ttlMs?: number },
 ): FieldDescriptor<unknown>;
 export interface StateFieldFactory {
   <const Options extends { values?: readonly unknown[]; transitions?: Record<string, unknown>; effects?: Record<string, unknown>; auto?: unknown }>(options?: Options): FieldDescriptor<StateValueOf<Options>, 'required'>;

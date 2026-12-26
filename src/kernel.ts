@@ -8,7 +8,7 @@ import {
 } from './schedule-runtime.ts';
 import { createServer, durableMutationVariant, liveMutationVariant, HANDLER_POLICY, type HandlerPolicy } from './pipeline.ts';
 import type { DataTier } from './live-tier.ts';
-import { buildEffectsRegistry, validateEffects, executeEffectsForEvent } from './effect-compiler.ts';
+import { buildValidatedEffectsRegistry, executeEffectsForEvent } from './effect-compiler.ts';
 import {
   admitInvitationCreationViaPlugin,
   admitsInvitationAcceptanceViaPlugin,
@@ -210,18 +210,6 @@ function collectAppEntities(app: any) {
     }
   }
   return { handlers, projections, entities, cursorPolicy, historyActions, compoundPolicies };
-}
-
-function buildEffects(entities: Map<string, any>) {
-  const effectsRegistry = buildEffectsRegistry([...entities.values()]);
-  if (effectsRegistry.size > 0) {
-    const forValidation = [...entities.values()];
-    for (const fe of frameworkEntities()) {
-      if (fe && !entities.has(fe.name)) forValidation.push(fe);
-    }
-    validateEffects(forValidation);
-  }
-  return effectsRegistry;
 }
 
 function buildDurableAdmission(app: any, annotatedKernel: any) {
@@ -492,7 +480,7 @@ export function buildKernel(app: any) {
   installRemovalCascades(entities);
   app.entities = entities;
 
-  const effectsRegistry = buildEffects(entities);
+  const effectsRegistry = buildValidatedEffectsRegistry(entities, frameworkEntities());
   const durableEffectsRegistry = buildDurableEffectsRegistry([...entities.values()]);
   const { blobAdapter, blobFinalizeConsumer, census, reconcileBlobFinalize } = createBlobLifecycle({
     blobs: app.blobs,

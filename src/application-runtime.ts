@@ -6,7 +6,7 @@ import type { createEphemeralExpiry } from './ephemeral-expiry.ts';
 import { randomUUID } from 'node:crypto';
 
 import { buildKernel } from './kernel.ts';
-import { installGracefulShutdown } from './lifecycle.ts';
+import { installRuntimeShutdown } from './lifecycle.ts';
 import {
   pruneInactiveScheduleReceipts,
   startClockTriggers,
@@ -154,15 +154,6 @@ interface RuntimeApp {
    * database fails closed instead of serving a broken committed log.
    */
   probeRecovery?(): RuntimeRecoveryProbeResult | Promise<RuntimeRecoveryProbeResult>;
-}
-
-function installRuntimeShutdown(app: RuntimeApp): void {
-  if (app._runtimeShutdownInstalled) return;
-  installGracefulShutdown(app as never);
-  app._runtimeShutdownInstalled = true;
-  app.onShutdown('job queue', () => void app.jobs?.stop?.(), { timeoutMs: 1000 });
-  app.onShutdown('ephemeral expiry', () => void app.ephemeralExpiry?.stop(), { timeoutMs: 1000 });
-  app.onShutdown('clock', () => void app.clock?.stop?.(), { timeoutMs: 1000 });
 }
 
 function wireMutationSurface(app: RuntimeApp): (args: unknown) => unknown {
@@ -479,7 +470,7 @@ export function startApplication(app: RuntimeApp): Promise<RuntimeApp> {
   if (app._startPromise) return app._startPromise;
 
   app._startupMode = app._transportAttached ? 'http' : 'headless';
-  installRuntimeShutdown(app);
+  installRuntimeShutdown(app as never);
   app._startPromise = (withLog(app.log, () => bootApplication(app)) as Promise<RuntimeApp>).catch(async (err) => {
     app._startFailed = true;
     if (!app._shutdownStarted) await app._shutdownFromStartFailure?.();

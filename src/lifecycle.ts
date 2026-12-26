@@ -220,3 +220,19 @@ export function installGracefulShutdown(app: AppLike): void {
   liveApps.add(app);
   installProcessTraps();
 }
+
+// The application runtime's own shutdown hooks, installed once per app.
+export function installRuntimeShutdown(app: AppLike & {
+  _runtimeShutdownInstalled?: boolean;
+  onShutdown(name: string, hook: () => void, options?: { timeoutMs?: number }): void;
+  jobs?: { stop?(): unknown };
+  clock?: { stop?(): unknown };
+  ephemeralExpiry?: { stop(): void } | null;
+}): void {
+  if (app._runtimeShutdownInstalled) return;
+  installGracefulShutdown(app);
+  app._runtimeShutdownInstalled = true;
+  app.onShutdown('job queue', () => void app.jobs?.stop?.(), { timeoutMs: 1000 });
+  app.onShutdown('ephemeral expiry', () => app.ephemeralExpiry?.stop(), { timeoutMs: 1000 });
+  app.onShutdown('clock', () => void app.clock?.stop?.(), { timeoutMs: 1000 });
+}

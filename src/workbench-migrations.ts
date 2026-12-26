@@ -24,6 +24,8 @@ import {
 import type { DbHandle } from './driver.ts';
 import { actionReceiptHistoryIndexDDL } from './committed-log.ts';
 import { familyCheckpointCodecViaContribution } from './strategy/index.ts';
+import { addMissingColumns, tableExists } from './workbench-migration-columns.ts';
+import { JOB_QUEUE_MIGRATIONS } from './workbench-migrations-jobs.ts';
 
 // The package version that supplies the lane, recorded per ledger row. Keep in
 // sync with package.json when releasing.
@@ -31,10 +33,6 @@ const WORKBENCH_PACKAGE_VERSION = '0.1.3';
 export const WORKBENCH_SUPPLIED_BY = `workbench@${WORKBENCH_PACKAGE_VERSION}`;
 
 const PREFIX_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-function tableExists(db: DbHandle, name: string) {
-  return Boolean(db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = ?').get(name));
-}
 
 function rebuildAuthoringFamily(db: DbHandle, prefix: string) {
   if (PREFIX_IDENTIFIER.test(prefix) === false) {
@@ -215,13 +213,6 @@ function repairIntermediateMembershipFamily(db: DbHandle, prefix: string) {
       AND range.start_point = membership.start_point
       AND range.end_point = membership.end_point`);
   db.exec(`DROP TABLE ${membership}; ALTER TABLE ${tmp} RENAME TO ${membership}`);
-}
-
-function addMissingColumns(db: DbHandle, table: string, columns: ReadonlyArray<readonly [string, string]>): void {
-  const existing = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name as string));
-  for (const [name, definition] of columns) {
-    if (!existing.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
-  }
 }
 
 function ensureBlobStoreColumns(db: DbHandle): void {
@@ -453,21 +444,7 @@ export const WORKBENCH_MIGRATIONS: readonly Migration[] = Object.freeze([
       ensureBlobStoreColumns(db);
     },
   },
-  {
-    // v8: add dedicated `output` column to `_Job` so completed job results no
-    // longer overwrite the immutable input `payload` (#286). Fresh databases
-    // already include `output` in CREATE TABLE IF NOT EXISTS, so v8 is an
-    // idempotent no-op on fresh DBs and an additive column upgrade on legacy DBs.
-    namespace: 'workbench',
-    name: 'job-output-column',
-    version: 8,
-    up(db) {
-      if (!tableExists(db, '_Job')) return;
-      addMissingColumns(db, '_Job', [
-        ['output', 'TEXT'],
-      ]);
-    },
-  },
+  ...JOB_QUEUE_MIGRATIONS,
 ]);
 
 // The reserved `workbench` lane is internal-only via internal.ts.

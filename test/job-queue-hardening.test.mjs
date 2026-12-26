@@ -344,7 +344,7 @@ test('workbench@8 (job-output-column): idempotently adds output column to legacy
     db.prepare("INSERT INTO _Job (id, kind, payload, status, enqueuedAt) VALUES ('legacy-1', 'k', '{\"a\":1}', 'queued', 1000)").run();
 
     runWorkbenchMigrations(db);
-    assert.equal(appliedWorkbenchVersion(db), 8);
+    assert.equal(appliedWorkbenchVersion(db), 9);
 
     const cols = new Set(db.prepare('PRAGMA table_info(_Job)').all().map((c) => c.name));
     assert.equal(cols.has('output'), true, 'v8 added output column to legacy _Job');
@@ -355,7 +355,7 @@ test('workbench@8 (job-output-column): idempotently adds output column to legacy
 
     // Re-running is an idempotent no-op
     runWorkbenchMigrations(db);
-    assert.equal(appliedWorkbenchVersion(db), 8);
+    assert.equal(appliedWorkbenchVersion(db), 9);
   } finally {
     db.close();
   }

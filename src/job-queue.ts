@@ -1,7 +1,8 @@
 // job-queue.mjs — the job-queue substrate (eng-review spec #5, Walk 2, §3.3).
 //
 // WRITE-COORDINATOR RED-LINE (S1/A5): every state-changing entry point
-// (enqueue/claim/heartbeat/submitResult/updateProgress/cancelJob/reap) routes
+// (enqueue/claim/heartbeat/requeue/submitResult/updateProgress/cancelJob/reap/
+// pauseKind/resumeKind) routes
 // through the platform write coordinator (write-queue.ts) when one is provided
 // — an app passes its single-writer mutex via `createJobQueue({ writeQueue })`,
 // and a nested call (e.g. a post-commit consumer inside a dispatch turn)
@@ -76,10 +77,20 @@ import { rawRow } from './entity/query.ts';
 import { operationCategory } from './operation.ts';
 import { machineAllows, isMachinePrincipal, type MachinePrincipal } from './machine-principal.ts';
 import { principalKeyOf } from './principal.ts';
+import { parseJob, type JobRow, type JobStatus } from './job-queue-row.ts';
+import {
+  isJobKindPaused,
+  normalizeKind,
+  normalizeReason,
+  normalizeRequeue,
+  pauseJobKind,
+  requeueJobRow,
+  resumeJobKind,
+} from './job-queue-control.ts';
+
+export type { JobRow, JobStatus } from './job-queue-row.ts';
 
 const STATES = { QUEUED: 'queued', CLAIMED: 'claimed', RUNNING: 'running', COMPLETED: 'completed', FAILED: 'failed', CANCELLED: 'cancelled' } as const;
-
-type JobStatus = (typeof STATES)[keyof typeof STATES];
 
 const TERMINAL = new Set<JobStatus>([STATES.COMPLETED, STATES.FAILED, STATES.CANCELLED]);
 
@@ -88,36 +99,6 @@ const TERMINAL = new Set<JobStatus>([STATES.COMPLETED, STATES.FAILED, STATES.CAN
 // Distinct from every closed-vocabulary operation name, so it can never be
 // confused with a real ungranted operation in a denial report.
 const ATTRIBUTION_INVALID = '<attribution-invalid>';
-
-export interface JobRow {
-  id: string;
-  kind: string;
-  payload: unknown;
-  output: unknown;
-  status: JobStatus;
-  enqueuedAt: number;
-  workerId: string | null;
-  claimedAt: number | null;
-  leaseUntil: number | null;
-  attempts: number | null;
-  availableAt: number | null;
-  progress: number | null;
-  stage: string | null;
-  scope: string | null;
-  // S5/A5 machine attribution, DURABLE on the _Job row (workbench#75 review
-  // fix): the canonical key of the enqueue-time machine principal and its
-  // normalized allowlist survive restart/worker — a worker process that only
-  // reads the row still enforces the job's own attribution, and the key is
-  // available for audit. Both are null for an unattributed job.
-  principalKey: string | null;
-  operations: readonly string[] | null;
-  // Fail-closed marker: the row claims a machine attribution (principalKey
-  // non-null) but the durable allowlist is malformed/missing (not a valid
-  // non-empty JSON array of operation names). Such a job is DENIED at work()
-  // dispatch — it is never downgraded to "unattributed" (workbench#75 review
-  // fix: a broken attribution must fail closed, not run unenforced).
-  attributionInvalid: boolean;
-}
 
 export interface JobQueueOptions {
   db: DbHandle;
@@ -215,9 +196,6 @@ function normalizeHandlerTimeout(value: number | undefined, context: string): nu
   return value;
 }
 
-// Normalize the opt-in per-kind active cap. Fail closed on a malformed map: a
-// negative, zero, fractional, or non-numeric value would silently under- or
-// over-enforce at claim time, so the whole map is rejected at construction.
 function normalizeMaxActiveByKind(value: Readonly<Record<string, number>> | undefined): ReadonlyMap<string, number> {
   if (value == null) return new Map();
   if (typeof value !== 'object' || Array.isArray(value)) {
@@ -410,59 +388,6 @@ export function createJobQueue({
     };
   }
 
-  function parseJob(row: Record<string, unknown> | undefined): JobRow | null {
-    if (!row) return null;
-    const principalKey = row.principalKey != null ? String(row.principalKey) : null;
-    // Fail closed (workbench#75 review fix): an attributed row (principalKey
-    // non-null) REQUIRES a valid non-empty allowlist. Malformed or missing
-    // operations on an attributed row are an integrity violation — the job is
-    // marked attributionInvalid so dispatch DENIES it; it is never treated as
-    // unattributed (which would run it unenforced in a fresh queue).
-    let operations: readonly string[] | null = null;
-    let attributionInvalid = false;
-    if (principalKey != null) {
-      try {
-        const parsed = row.operations != null ? JSON.parse(row.operations as string) : null;
-        operations = Array.isArray(parsed) && parsed.length > 0 && parsed.every((op) => typeof op === 'string' && op.length > 0)
-          ? parsed
-          : null;
-        if (operations === null) attributionInvalid = true;
-      } catch {
-        operations = null;
-        attributionInvalid = true;
-      }
-    } else if (row.operations != null) {
-      // An unattributed row with a stray operations value: read it leniently
-      // (attribution keys on principalKey only) — it never makes the job
-      // attributed.
-      try {
-        const parsed = JSON.parse(row.operations as string);
-        operations = Array.isArray(parsed) ? parsed : null;
-      } catch {
-        operations = null;
-      }
-    }
-    return {
-      id: String(row.id ?? ''),
-      kind: String(row.kind ?? ''),
-      payload: row.payload != null ? JSON.parse(row.payload as string) : null,
-      output: row.output != null ? JSON.parse(row.output as string) : null,
-      status: row.status as JobStatus,
-      enqueuedAt: row.enqueuedAt as number,
-      workerId: row.workerId as string | null,
-      claimedAt: row.claimedAt as number | null,
-      leaseUntil: row.leaseUntil as number | null,
-      attempts: row.attempts as number | null,
-      availableAt: row.availableAt as number | null,
-      progress: row.progress as number | null,
-      stage: row.stage as string | null,
-      scope: row.scope as string | null,
-      principalKey,
-      operations,
-      attributionInvalid,
-    };
-  }
-
   // Worker registration: shared secret → per-worker bearer token. The secret is
   // compared constant-time; a mismatch returns null (fail-closed). On success a
   // Worker row is inserted with tokenHash = sha256(token) + lastHeartbeat=now.
@@ -570,6 +495,8 @@ export function createJobQueue({
       // in-process workers have no _Worker row so the UPDATE affects zero rows.
       db.prepare('UPDATE _Worker SET lastHeartbeat = ? WHERE id = ?').run(t, workerId);
       const clauses = ['candidate.status = ?', '(candidate.availableAt IS NULL OR candidate.availableAt <= ?)'];
+      // Durable pause by kind: a paused kind is never selected until resumed.
+      clauses.push('NOT EXISTS (SELECT 1 FROM _JobKindPause AS paused WHERE paused.kind = candidate.kind)');
       const params: (string | number)[] = [STATES.QUEUED, t];
       if (kind != null) { clauses.push('candidate.kind = ?'); params.push(kind); }
       if (scope != null) { clauses.push('candidate.scope = ?'); params.push(scope); }
@@ -761,6 +688,27 @@ export function createJobQueue({
     });
   }
 
+  // Requeue a claimed/running job back to queued WITHOUT consuming an attempt.
+  // Worker-fenced: only the owning worker may requeue, and only while the job is
+  // claimed/running. The job becomes claimable again after `delayMs` (defaults
+  // to the queue's retry `backoffMs`); attempts are unchanged. The last reason
+  // is stored durably on the row and included in the 'requeued' live event.
+  // Routed through the write coordinator and wrapped in BEGIN IMMEDIATE.
+  function requeue(jobId: string, workerId: string, { delayMs, reason }: { delayMs?: number; reason?: string | null } = {}): JobRow | null | Promise<JobRow | null> {
+    const normalized = normalizeRequeue(jobId, workerId, { delayMs, reason }, backoffMs);
+    return coordinated(() => runInTxn(() => {
+      const t = now();
+      const job = parseJob(requeueJobRow(db, { jobId, workerId, delayMs: normalized.delayMs, reason: normalized.reason, nowMs: t }));
+      if (job && job.scope != null) {
+        const event = buildEvent(job, 'requeued', t);
+        event.data.reason = normalized.reason;
+        event.data.delayMs = normalized.delayMs;
+        emit(event);
+      }
+      return job;
+    }));
+  }
+
   // Cancel a job. A queued job can be cancelled without owner check (no worker
   // owns it yet); a claimed/running job must be cancelled by its owning worker.
   // Terminal jobs (completed/failed/cancelled) cannot be cancelled. Routed
@@ -842,6 +790,24 @@ export function createJobQueue({
       }
       return summary;
     });
+  }
+
+  // Durable per-kind pause: while a kind has a _JobKindPause row, claim() (and
+  // therefore work()) skips that kind entirely; other kinds keep claiming.
+  // Already-claimed/running jobs are unaffected. Pause and resume are idempotent.
+  function pauseKind(kind: string, { reason = null }: { reason?: string | null } = {}): { kind: string; pausedAt: number; reason: string | null } | Promise<{ kind: string; pausedAt: number; reason: string | null }> {
+    const normalizedKind = normalizeKind(kind, 'pauseKind');
+    const normalizedReason = normalizeReason(reason, 'pauseKind');
+    return coordinated(() => runInTxn(() => pauseJobKind(db, normalizedKind, normalizedReason, now())));
+  }
+
+  function resumeKind(kind: string): boolean | Promise<boolean> {
+    const normalizedKind = normalizeKind(kind, 'resumeKind');
+    return coordinated(() => runInTxn(() => resumeJobKind(db, normalizedKind)));
+  }
+
+  function isKindPaused(kind: string): boolean {
+    return isJobKindPaused(db, normalizeKind(kind, 'isKindPaused'));
   }
 
   // Periodic reaper, owned by the framework (the listen() layer registers the
@@ -1055,5 +1021,5 @@ export function createJobQueue({
     return { once, stop, workerId };
   }
 
-  return { registerWorker, authenticate, touchWorker, enqueue, claim, heartbeat, submitResult, updateProgress, cancelJob, reap, startReaper, stop, work, onEvent, flushEvents, list };
+  return { registerWorker, authenticate, touchWorker, enqueue, claim, heartbeat, submitResult, updateProgress, requeue, cancelJob, pauseKind, resumeKind, isKindPaused, reap, startReaper, stop, work, onEvent, flushEvents, list };
 }

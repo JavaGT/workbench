@@ -112,7 +112,15 @@ export const FRAMEWORK_DDL_BEFORE_CURSORS: readonly string[] = Object.freeze([
   scope TEXT,
   principalKey TEXT,
   operations TEXT,
-  output TEXT
+  output TEXT,
+  requeueReason TEXT
+);`,
+  // Per-kind pause ledger: a row blocks claim()/work() for that kind until
+  // resumeKind() deletes it. Durable across restarts and separate handles.
+  `CREATE TABLE IF NOT EXISTS _JobKindPause (
+  kind TEXT PRIMARY KEY,
+  pausedAt INTEGER NOT NULL,
+  reason TEXT
 );`,
   `CREATE TABLE IF NOT EXISTS _PrivateActionFact (
   originOrder INTEGER PRIMARY KEY AUTOINCREMENT,

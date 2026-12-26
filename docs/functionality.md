@@ -527,6 +527,13 @@ const app = workbench({
 // app.jobs.enqueue({ kind, payload })
 ```
 
+`app.jobs` / `createJobQueue(...)` lifecycle controls:
+
+| API | Purpose |
+| --- | --- |
+| `requeue(jobId, workerId, { delayMs?, reason? })` | Worker-fenced requeue of a claimed/running job back to `queued` without consuming an attempt; claimable again after `delayMs` (default `backoffMs`), reason recorded on the row and in the `requeued` event |
+| `pauseKind(kind, { reason? })`, `resumeKind(kind)`, `isKindPaused(kind)` | Durable per-kind pause: `claim()` and `work()` skip paused kinds until resumed |
+
 ### Blobs
 
 ```js

@@ -2,6 +2,7 @@
 // and HTTP applications: declaration/schema finalization, Kernel assembly,
 // recovery, maintenance, clocks, and graceful shutdown registration.
 
+import type { createEphemeralExpiry } from './ephemeral-expiry.ts';
 import { randomUUID } from 'node:crypto';
 
 import { buildKernel } from './kernel.ts';
@@ -119,6 +120,7 @@ interface RuntimeApp {
   resolveRoutes(): Promise<unknown>;
   clock: RuntimeClock;
   jobs?: { stop?(): unknown; startReaper?(): unknown };
+  ephemeralExpiry?: ReturnType<typeof createEphemeralExpiry>;
   blobs?: { reap(options: BlobReapOptions): unknown };
   blobCensus?: BlobCensus;
   pendingBlobLifecycle?: { reap(): unknown; reconcile(): unknown };
@@ -159,6 +161,7 @@ function installRuntimeShutdown(app: RuntimeApp): void {
   installGracefulShutdown(app as never);
   app._runtimeShutdownInstalled = true;
   app.onShutdown('job queue', () => void app.jobs?.stop?.(), { timeoutMs: 1000 });
+  app.onShutdown('ephemeral expiry', () => void app.ephemeralExpiry?.stop(), { timeoutMs: 1000 });
   app.onShutdown('clock', () => void app.clock?.stop?.(), { timeoutMs: 1000 });
 }
 
@@ -456,6 +459,9 @@ async function bootApplication(app: RuntimeApp): Promise<RuntimeApp> {
 
   engageMaintenance(app, log);
   app.jobs?.startReaper?.();
+  app.ephemeralExpiry?.start((action, stillDue) => withLog(app.log, () => app.writeQueue.run(
+    () => (stillDue() ? app.kernel.dispatch(bindAnnotatedTextScope(app, action as never)) : null),
+  )) as Promise<unknown>);
   app.clock._schedule();
   log.info('system', app.httpServer
     ? `server listening on port ${app.httpServer.address()?.port}`

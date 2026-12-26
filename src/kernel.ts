@@ -1,4 +1,5 @@
 import { admitRowTransition } from './field-admission.ts';
+import { createEphemeralExpiry } from './ephemeral-expiry.ts';
 import { CASCADE_PREAUTHORIZED } from './entity/removal-cascade.ts';
 import {
   admitSystemMutation,
@@ -427,6 +428,7 @@ export const POST_COMMIT_CONSUMER_KINDS = Object.freeze([
 // paths must route that work through a history-tier entity instead.
 const LIVE_LANE_CONSUMER_NAMES = new Set([
   'blob.finalize',
+  'ephemeral.expiry',
   'live',
   'projected.async',
   'search-staleness',
@@ -437,6 +439,7 @@ function engagedPostCommitConsumerDescriptors(app: any, entities: any, { blobFin
     { name: 'blob.finalize', kind: 'durable-projection-consumer', consumer: blobFinalizeConsumer },
     { name: 'pending-blob.finalize', kind: 'durable-projection-consumer', consumer: pendingBlobConsumer },
     { name: 'live', kind: 'live-delivery-consumer', consumer: app._applicationLiveDelivery?.consumer ?? app.live?.createConsumer?.(app) },
+    { name: 'ephemeral.expiry', kind: 'best-effort-external-consumer', consumer: app.ephemeralExpiry?.consumer },
     { name: 'projected.async', kind: 'durable-projection-consumer', consumer: createProjectedAsyncConsumer({ entities }) },
     { name: 'effect.durable', kind: 'durable-projection-consumer', consumer: createDurableEffectsConsumer({ durableEffectsRegistry, jobs: app.jobs }) },
     { name: 'email', kind: 'durable-projection-consumer', consumer: app._emailConsumer },
@@ -524,6 +527,8 @@ export function buildKernel(app: any) {
   } as any);
   operational.engage(app.db);
   app.reconcileOperationalConsumers = () => operational.reconcile(app.db);
+
+  app.ephemeralExpiry = createEphemeralExpiry({ entities, db: app.db });
 
   const postCommitConsumerDescriptors = engagedPostCommitConsumerDescriptors(app, entities, {
     blobFinalizeConsumer,

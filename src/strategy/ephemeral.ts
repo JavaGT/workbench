@@ -65,11 +65,17 @@ function ephemeralMutateHandlers(entityName: string, fieldEntries: FieldEntries)
 }
 
 function ephemeralProjectionApply({ entityName, fieldEntries, handle, event, db }: SideTableProjectionInput): boolean {
-  for (const [ephField] of fieldEntries) {
+  for (const [ephField, descriptor] of fieldEntries) {
     if (handle.kind !== eventHandles.EventKind.fieldSet) continue;
     if (handle.field !== ephField) continue;
     const sideTable = membershipTable(entityName, ephField);
     const ownerCol = membershipOwnerCol(entityName);
+    // On a ttl field an empty set is leaving (or expiring): drop the entry.
+    if (descriptor.ttlMs !== undefined && Object.keys(event.data?.cells ?? {}).length === 0) {
+      db.prepare(`DELETE FROM ${sideTable} WHERE ${ownerCol} = :owner AND client_id = :client`)
+        .run({ owner: String(event.data?.owner), client: String(event.data?.client) });
+      return true;
+    }
     upsert(db, {
       table: sideTable,
       keyColumns: [ownerCol, 'client_id'],

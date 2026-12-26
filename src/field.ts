@@ -386,17 +386,22 @@ export const projected = {
 // absent seam IS the ephemerality. A side-table MAY hold per-connection cells
 // (that is NOT the "persistence seam" — that's STRATEGIES/_Log); it's allowed.
 //
+//   - ttlMs — optional heartbeat expiry (ephemeral-expiry.ts).
 //   - cells — the declared live sub-cells; the shape is config, frozen so a later
 //             layer cannot mutate the declared set.
 //
 // Import-surface scope: this constructor delivers the descriptor the entity
 // compiler accepts. The per-connection broadcast and volatile coalescing are
 // the ephemeral kind's deferred live behavior.
-export function ephemeral(cells: Record<string, unknown> = {}): FieldDescriptor {
+export function ephemeral(cells: Record<string, unknown> = {}, { ttlMs }: { ttlMs?: number } = {}): FieldDescriptor {
+  if (ttlMs !== undefined && !(Number.isSafeInteger(ttlMs) && ttlMs > 0 && ttlMs <= 2_147_483_647)) {
+    throw new Error('ephemeral({ ... }, { ttlMs }) requires a positive whole number of milliseconds');
+  }
   return makeDescriptor({
     kind: 'ephemeral',
     type: 'ephemeral',
     cells: Object.freeze({ ...cells }),
+    ...(ttlMs === undefined ? {} : { ttlMs }),
   });
 }
 

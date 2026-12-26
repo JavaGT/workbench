@@ -145,11 +145,11 @@ function openRawWS(port, userId) {
 // `gate.allowed` flips the row grant for every principal: the revoke-at-flush
 // test turns it off between buffer and flush. The ephemeral field itself is
 // owner-readable only (alice), so bob/carol can never read its cells.
-async function boot(t) {
+async function boot(t, { ttlMs } = {}) {
   const gate = { allowed: true };
   const Canvas = entity('Canvas', {
     title: text(),
-    activeStroke: ephemeral({ points: true, color: true }).can(async ({ is }) =>
+    activeStroke: ephemeral({ points: true, color: true }, { ttlMs }).can(async ({ is }) =>
       (await is.owner()) ? grant(read, write, subscribe) : grant(subscribe)),
     owner: ref('User', { role: 'owner', readonly: true }),
     grant: () => [scope(() => everyone()).can(async () =>
@@ -426,4 +426,20 @@ test('no-spec one-shot catchup still resyncs ephemeral seqs (the reconnect contr
     assert.equal(envelope.type, 'resync', `no-spec catchup resyncs (got ${JSON.stringify(envelope)})`);
   }
   assert.equal(JSON.stringify(result.envelopes).includes('catchup-red'), false, 'cells never ride a no-spec replay');
+});
+
+test('ttl expiry: the subscriber is told with empty cells through the same delivery', async (t) => {
+  const { writerRow, setSeqs, subscribeWS } = await boot(t, { ttlMs: 200 });
+  const ws = await subscribeWS('alice', {
+    fields: { activeStroke: true }, pace: { profile: 'pass-through' },
+  });
+  try {
+    await writerRow().activeStroke.set({ points: [{ x: 1, y: 1 }], color: 'soon-gone' });
+    const [first] = setSeqs();
+    const frames = await ws.collectUntilSeq(first + 1);
+    assert.equal(frames.length, 2, 'the set, then its expiry');
+    assert.deepEqual(frames[1].event.data, { id: 'c1', client: 'alice', activeStroke: {} });
+  } finally {
+    ws.close();
+  }
 });

@@ -80,7 +80,6 @@ const BASELINE_LIMITS = Object.freeze({
   'src/sqlite-schema.ts': 1170,
   'src/vector-plugin.ts': 1076,
   'src/vector.ts': 522,
-  'src/workbench-migrations.ts': 501,
 });
 
 // Physical lines: a trailing newline terminates the last line rather than

@@ -594,6 +594,8 @@ export interface JobRow {
   // separate worker processes.
   principalKey: string | null;
   operations: readonly string[] | null;
+  /** Last non-consuming requeue reason recorded on the row, or null. */
+  requeueReason: string | null;
 }
 
 export type SubmitResultOk =
@@ -1429,6 +1431,17 @@ export interface JobQueue {
     progress: number;
     stage?: string;
   }): JobRow | null;
+  requeue(
+    jobId: string,
+    workerId: string,
+    options?: { delayMs?: number; reason?: string | null },
+  ): JobRow | null;
+  pauseKind(
+    kind: string,
+    options?: { reason?: string | null },
+  ): { kind: string; pausedAt: number; reason: string | null };
+  resumeKind(kind: string): boolean;
+  isKindPaused(kind: string): boolean;
   cancelJob(options: { jobId: string; workerId?: string }): CancelJobResult;
   reap(options?: { now?: () => number }): {
     reassigned: number;
@@ -1487,6 +1500,8 @@ export function createJobQueue(options: {
   maxAttempts?: number;
   backoffMs?: number;
   pollIntervalMs?: number;
+  maxActiveByKind?: Readonly<Record<string, number>>;
+  handlerTimeoutMs?: number;
   now?: () => number;
   clock?: Clock;
 }): JobQueue;

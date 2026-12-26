@@ -24,6 +24,7 @@ test('frameworkTableNames is a frozen, sorted, duplicate-free array of persisten
     '_HistoryOrderCounter',
     '_InvalidationLedger',
     '_Job',
+    '_JobKindPause',
     '_LiveRevision',
     '_Log',
     '_NoHistoryReceipt',

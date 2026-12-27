@@ -55,6 +55,7 @@ export { machinePrincipal, isMachinePrincipal, machineAllows, machineOperations 
 export { membership } from './auth/membership.ts';
 export { snapshot, object, one, keyed, select, include, orderBy, count, related, user, tombstones } from './snapshot.ts';
 export { createInvitationApi } from './auth/invitation.ts';
+export { adoptAuthData } from './auth/adoption.ts';
 export { emailSeam, noopTransport } from './email-seam.ts';
 export { defineOperationalEvent, operationalConsumer } from './operational-consumer.ts';
 export { principalSnapshot, projectionSource, projectionSourcePhysical } from './principal-snapshot-declaration.ts';

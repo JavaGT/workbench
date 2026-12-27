@@ -1023,7 +1023,7 @@ export function sessionTokenOf(req: {
 
 export function sessionPrincipalOf(
   db: WorkbenchDatabase,
-  options?: { durationMs?: number; now?: () => number },
+  options?: { now?: () => number },
 ): (req: { headers?: { cookie?: string } }) => Principal;
 
 export function apiKeyPrincipalOf(
@@ -1036,7 +1036,7 @@ export function apiKeyPrincipalOf(
 
 export interface Invitation {
   id: string;
-  token: string;
+  email: string | null;
   targetEntity: string;
   targetId: string;
   role: string;
@@ -1048,6 +1048,12 @@ export interface Invitation {
   createdAt: unknown;
 }
 
+// The result of createInvitation. `token` is the one-time code: it is shown
+// here once, is never stored, and is never listed again.
+export interface CreatedInvitation extends Invitation {
+  token: string;
+}
+
 export interface InvitationApi {
   createInvitation(params: {
     targetEntity: string;
@@ -1057,13 +1063,14 @@ export interface InvitationApi {
     targetUser?: string;
     maxUses?: number;
     expiresAt?: number;
-  }): Promise<Invitation>;
-  acceptInvitation(token: string, user: UserPrincipal): Promise<{
+    email?: string;
+  }): Promise<CreatedInvitation>;
+  acceptInvitation(ref: string, user: UserPrincipal): Promise<{
     targetEntity: string;
     targetId: string;
     role: string;
   }>;
-  rejectInvitation(token: string, user: UserPrincipal): Promise<void>;
+  rejectInvitation(ref: string, user: UserPrincipal): Promise<void>;
   listInvitationsForUser(user: UserPrincipal): Invitation[];
 }
 
@@ -1071,6 +1078,78 @@ export function createInvitationApi(options: {
   db?: WorkbenchDatabase;
   Invitation: BoundWorkbenchEntity<Invitation>;
 }): InvitationApi;
+
+// ---------------------------------------------------------------------------
+// Auth adoption: move an app's existing accounts, sessions, invitations and
+// memberships into Workbench. Each record keeps its stored value. Password
+// hashes must be formats Workbench can verify (argon2id, native scrypt, or the
+// legacy hex form). Session and invitation codes are SHA-256 hex digests.
+// A rerun changes nothing. A conflict writes nothing and rejects with status 409.
+// ---------------------------------------------------------------------------
+
+export interface AdoptedUser {
+  id: string;
+  username: string;
+  password: string;
+  email?: string | null;
+  displayName?: string | null;
+  name?: string | null;
+  image?: string | null;
+  phone?: string | null;
+  bio?: string | null;
+  /** App metadata (avatar, colour, blocks, locale, ...) stored as JSON. */
+  profile?: Record<string, unknown> | null;
+}
+
+export interface AdoptedSession {
+  tokenHash: string;
+  userId: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface AdoptedInvitation {
+  id: string;
+  tokenHash: string;
+  email?: string | null;
+  targetEntity: string;
+  targetId: string;
+  role: string;
+  targetUser?: string | null;
+  maxUses?: number | null;
+  useCount?: number;
+  expiresAt?: number | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface AdoptedMembership {
+  entity: string;
+  field: string;
+  owner: string;
+  userId: string;
+  role: string;
+}
+
+export interface AuthAdoptionData {
+  users?: AdoptedUser[];
+  sessions?: AdoptedSession[];
+  invitations?: AdoptedInvitation[];
+  memberships?: AdoptedMembership[];
+}
+
+export interface AuthAdoptionResult {
+  added: { users: number; sessions: number; invitations: number; memberships: number };
+  unchanged: number;
+}
+
+/** The app parts adoption uses: a database and the shared write queue. */
+export interface AuthAdoptionTarget {
+  readonly db?: WorkbenchDatabase;
+  readonly writeQueue: { run<T>(fn: () => T): Promise<T> };
+}
+
+export function adoptAuthData(app: AuthAdoptionTarget, data: AuthAdoptionData): Promise<AuthAdoptionResult>;
 
 // ---------------------------------------------------------------------------
 // SQLite schema declaration

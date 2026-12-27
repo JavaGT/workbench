@@ -16,6 +16,7 @@ export {
 export {
   createInvitationApi,
 } from './auth/invitation.ts';
+export { adoptAuthData } from './auth/adoption.ts';
 export { emailSeam, noopTransport } from './email-seam.ts';
 export {
   frameworkTableNames,

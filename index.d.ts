@@ -2734,7 +2734,21 @@ export interface WorkbenchApp extends RouteBuilder {
   /** Register a search plugin before the app starts; returns this app for chaining. */
   registerSearchPlugin(plugin: SearchPlugin): this;
   register(...declarations: readonly (WorkbenchEntity | readonly WorkbenchEntity[])[]): this;
-  auth(options?: { identifyBy?: readonly string[]; minimumPasswordLength?: number }): this;
+  auth(options?: {
+    identifyBy?: readonly string[];
+    minimumPasswordLength?: number;
+    /** Allow sign-up without an invitation code. Defaults to false (invite-only). */
+    openRegistration?: boolean;
+    /** Attempt limits for sign-in, sign-up and reset requests. Windows are per client address, per identity and per account. */
+    rateLimit?: {
+      windowMs?: number;
+      maxPerIp?: number;
+      maxPerIdentity?: number;
+      maxPerAccount?: number;
+      /** Proxies in front of the app whose X-Forwarded-For entries are trusted. Defaults to 0. */
+      trustedProxyHops?: number;
+    };
+  }): this;
   static(prefix: string, directory: string, options?: import('./src/server.js').ServeStaticOptions): this;
   /** The schema report captured by the last completed `prepareSchema`, or null before it runs. */
   schemaReport(): SchemaReport | null;
@@ -2857,6 +2871,7 @@ export const TwoFactor: WorkbenchEntity;
 // paths describe the same public API.
 export {
   SESSION_COOKIE,
+  adoptAuthData,
   apiKeyPrincipalOf,
   createInvitationApi,
   emailSeam,
@@ -2869,6 +2884,14 @@ export {
   sessionTokenOf,
 } from './src/server.js';
 export type {
+  AdoptedInvitation,
+  AdoptedMembership,
+  AdoptedSession,
+  AdoptedUser,
+  AuthAdoptionData,
+  AuthAdoptionResult,
+  AuthAdoptionTarget,
+  CreatedInvitation,
   EmailMessage,
   EmailSeam,
   EmailTransport,

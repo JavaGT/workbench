@@ -37,7 +37,7 @@ interface InvitationDb {
   prepare(sql: string): StatementLike;
 }
 
-interface InvitationTargetEntity {
+export interface InvitationTargetEntity {
   name: string;
   fields: Record<string, InvitationFieldDescriptor>;
   findById(id: unknown): unknown;
@@ -173,7 +173,7 @@ function authorizeAcceptance(
   }
 }
 
-function invitationTargetFor(runtime: InvitationRuntime, name: string, role: string): {
+export function invitationTargetFor(runtime: Pick<InvitationRuntime, 'entityOf'>, name: string, role: string): {
   entity: InvitationTargetEntity;
   fieldName: string;
   table: string;

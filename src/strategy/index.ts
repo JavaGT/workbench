@@ -109,6 +109,8 @@ export interface SideTableProjectionInput {
 // The input a strategy's generated mutate handler receives.
 export type MutateHandlerInput = {
   payload: Record<string, unknown> | null | undefined;
+  // The dispatch transaction's database. Guards that read current rows use it.
+  db?: DbHandle;
 };
 
 // The one shape every side-table strategy implements. Matches decides whether a

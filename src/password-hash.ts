@@ -15,6 +15,17 @@
 import { scrypt, scryptSync, timingSafeEqual, type ScryptOptions } from 'node:crypto';
 import { tryBetterAuthHash } from './hash-compat.ts';
 
+// The slice of Bun's password API this module uses (Workbench runs on Bun).
+// Declared here because the project does not install @types/bun.
+declare const Bun: {
+  password: {
+    hash(plaintext: string, options: object): Promise<string>;
+    hashSync(plaintext: string, options: object): string;
+    verify(plaintext: string, hash: string): Promise<boolean>;
+    verifySync(plaintext: string, hash: string): boolean;
+  };
+};
+
 const ARGON2ID_PREFIX = '$argon2id$';
 const ARGON2ID_OPTIONS = Object.freeze({ algorithm: 'argon2id' as const, memoryCost: 65536, timeCost: 2 });
 const NATIVE_SCRYPT_PREFIX = 'scrypt:';
@@ -140,3 +151,13 @@ export async function verifyHashAsync(candidate: unknown, stored: unknown): Prom
 }
 
 export const verifyAsync = verifyHashAsync;
+
+// Format check only: true when verifyHash can read the stored value. It never
+// checks a password. Adoption uses it to refuse unreadable hashes before writing.
+const ARGON2ID_PHC_RE = /^\$argon2id\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$/;
+export function isRecognizedPasswordHash(stored: unknown): boolean {
+  if (typeof stored !== 'string') return false;
+  if (stored.startsWith(ARGON2ID_PREFIX)) return ARGON2ID_PHC_RE.test(stored);
+  if (stored.startsWith(NATIVE_SCRYPT_PREFIX)) return parsePrefixedNativeHash(stored) !== null;
+  return parseLegacyHexHash(stored) !== null;
+}

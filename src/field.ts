@@ -260,15 +260,28 @@ export function blob<const Options extends FieldOptions>(options: Options = {} a
 // `.toArray()` against the `<Entity>_<field>` side-table (entity.mjs
 // makeMapHandle). Map mutation events are entity-specific native event handles
 // (`native('Doc', 'collaborators', 'added')`), not generic descriptor properties.
-export function map(of: unknown, { role, default: fallback }: { role?: readonly unknown[]; default?: unknown } = {}): FieldDescriptor {
+// keepAtLeast: { [role]: minimum } — the last-holder guard. A change that would
+// leave fewer than `minimum` members with `role` is refused (409). Each key must
+// be one of the declared roles.
+export function map(
+  of: unknown,
+  { role, default: fallback, keepAtLeast }: { role?: readonly unknown[]; default?: unknown; keepAtLeast?: Record<string, number> } = {},
+): FieldDescriptor {
+  const roles = Object.freeze([...(role ?? [])]);
+  const floors = Object.freeze({ ...(keepAtLeast ?? {}) });
+  for (const [guardRole, minimum] of Object.entries(floors)) {
+    if (!roles.includes(guardRole)) throw new Error(`map keepAtLeast names '${guardRole}', which is not a declared role`);
+    if (!Number.isInteger(minimum) || minimum < 1) throw new Error(`map keepAtLeast '${guardRole}' must be a positive integer`);
+  }
   return makeDescriptor({
     kind: 'store',
     type: 'map',
     of,
     // role names are declared config (the membership's role domain), never a
     // per-row column — frozen so a later layer cannot mutate the declared set.
-    roles: Object.freeze([...(role ?? [])]),
+    roles,
     default: fallback,
+    ...(Object.keys(floors).length > 0 ? { keepAtLeast: floors } : {}),
   });
 }
 

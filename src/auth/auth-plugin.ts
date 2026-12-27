@@ -28,6 +28,7 @@ registerAuthPlugin({
       identifyBy: options.identifyBy,
       minimumPasswordLength: options.minimumPasswordLength,
       openRegistration: options.openRegistration === true,
+      rateLimit: options.rateLimit,
       sessionDurationMs: app.config.sessionDurationMs,
       entities: authEntities,
       db: app.db,

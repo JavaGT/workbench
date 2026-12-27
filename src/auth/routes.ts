@@ -21,7 +21,9 @@ import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { router } from '../router-factory.ts';
 import { allowAnonymous, requireUser } from '../route-gate.ts';
 import { createInvitationApi, rowAdminAuthority } from './invitation.ts';
+import { invitationRoutes } from './invitation-routes.ts';
 import { registerAccount, type RegistrationDeps } from './registration.ts';
+import { createAuthRateLimiter, type AuthRateLimitOptions } from './auth-rate-limit.ts';
 import {
   sessionCookie,
   sessionTokenOf,
@@ -51,7 +53,6 @@ import {
   type ChallengeStore,
 } from './passkey.ts';
 
-import type { ResponseFacade } from '../http-response-factory.ts';
 import type { Principal } from '../principal.ts';
 
 // ---- Structural types --------------------------------------------------------
@@ -76,6 +77,10 @@ export interface AuthRoutesOptions {
   identifyBy?: string[];
   /** Reject a registration, password change, or password reset shorter than this many characters. Defaults to 8. */
   minimumPasswordLength?: number;
+  /** Allow sign-up without an invitation code. Defaults to false (invite-only). */
+  openRegistration?: boolean;
+  /** Attempt limits for sign-in, sign-up and reset requests. See auth-rate-limit.ts. */
+  rateLimit?: AuthRateLimitOptions;
   /** Session lifetime in milliseconds, also emitted as cookie `Max-Age`. */
   sessionDurationMs?: number;
   /** TOTP issuer embedded in `otpauth://` enrollment URIs. Defaults to `'workbench'`. */
@@ -186,16 +191,7 @@ async function authorizeScopedApiKey({
 // same mutex the kernel's BEGIN IMMEDIATE transactions use.
 type WriteCoordinatorLike = { run<T>(fn: () => T): Promise<T> };
 
-interface AuthRequest {
-  body: Record<string, unknown> | null | undefined;
-  params: Record<string, string>;
-  query: Record<string, string>;
-  principal: Principal;
-  headers: { cookie?: string; authorization?: string };
-}
-
-type AuthResponse = ResponseFacade;
-type AuthNext = (err?: unknown) => void;
+import type { AuthRequest, AuthResponse, AuthNext } from './route-types.ts';
 
 // Scrypt of a never-stored random password: login verifies misses against it
 // so unknown identities cost the same as a known wrong password. The
@@ -230,6 +226,7 @@ export function authRoutes({
   identifyBy = ['username'],
   minimumPasswordLength,
   openRegistration = false,
+  rateLimit,
   sessionDurationMs = DEFAULT_SESSION_DURATION_MS,
   totpIssuer = 'workbench',
   requireUserVerification = true,
@@ -260,7 +257,8 @@ export function authRoutes({
     return coordinator ? coordinator.run(fn) : fn();
   }
   const { User, Session, Credential, Invitation, ApiKey, TwoFactor } = entities;
-  const { createInvitation, acceptInvitation, rejectInvitation, listInvitationsForUser } = createInvitationApi({ Invitation });
+  const invitationApi = createInvitationApi({ Invitation });
+  const { acceptInvitation } = invitationApi;
   const passkeyStore: ChallengeStore = defaultPasskeyChallengeStore;
   const activeLoginChallengeStore = suppliedLoginStore ?? defaultLoginChallengeStore;
   const s = router();
@@ -320,12 +318,6 @@ export function authRoutes({
     return null;
   }
 
-  // Invitation response builder — shared by create and list routes.
-  // The stored row never carries the code. Create adds `token` once; lists omit it.
-  const INVITATION_FIELDS = ['id', 'email', 'targetEntity', 'targetId', 'role', 'targetUser', 'maxUses', 'useCount', 'expiresAt', 'createdBy', 'createdAt'];
-  function invitationResponse(inv: { [key: string]: unknown }) {
-    return Object.fromEntries(INVITATION_FIELDS.map(f => [f, inv[f]]));
-  }
 
   // Bounded TOTP replay guard: tracks `(userId, secret, counter)` entries for
   // 120s (> 90s ±1 window) in memory alongside the persistent `lastTotpCounter`
@@ -563,6 +555,7 @@ export function authRoutes({
 
   // Registration and login are distinct principal-minting intents. Registration
   // creates exactly one identity (see registration.ts); login never creates one.
+  const authLimiter = createAuthRateLimiter(rateLimit);
   const registration: RegistrationDeps = {
     db,
     identityField: identityFields[0],
@@ -573,6 +566,8 @@ export function authRoutes({
     loadUser: (id) => User.getOrFail(id),
   };
   s.post('/register', allowAnonymous(), async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
+    const refusal = authLimiter.admit(req, req.body?.username);
+    if (refusal) return next(refusal);
     try {
       createSessionResponse(await registerAccount(registration, req.body ?? {}), res);
     } catch (err) {
@@ -586,9 +581,15 @@ export function authRoutes({
     if (!username || !password) {
       return next({ status: 400, message: 'username and password are required' });
     }
+    const refusal = authLimiter.admit(req, username);
+    if (refusal) return next(refusal);
     const found = findIdentity(username, next);
     if (found.failed) return;
     const user = found.user;
+    if (user) {
+      const accountRefusal = authLimiter.admitAccount(String(user.id));
+      if (accountRefusal) return next(accountRefusal);
+    }
     if (!user) {
       // An unknown identity and a known one with a wrong password must be the
       // SAME answer, byte for byte and in the time it takes to arrive — the
@@ -615,6 +616,7 @@ export function authRoutes({
       // Successful login: reset lockout counter.
       db.prepare('UPDATE User SET failedLoginAttempts = 0, lockedUntil = NULL WHERE id = ?')
         .run(user.id);
+      authLimiter.forgive(req, username, String(user.id));
     }
     // Two-factor check: if the user has an enabled TOTP enrollment, do NOT mint a
     // session yet. Issue a pending-login challenge bound server-side to this user
@@ -747,6 +749,8 @@ export function authRoutes({
     if (typeof identifier !== 'string' || identifier.trim().length === 0) {
       return next({ status: 400, message: 'email or username is required' });
     }
+    const refusal = authLimiter.admit(req, identifier);
+    if (refusal) return next(refusal);
     ensurePasswordResetTable();
     const found = findIdentity(identifier, next);
     if (found.failed) return;
@@ -1037,77 +1041,7 @@ export function authRoutes({
       }, (err: unknown) => next({ status: 500, message: (err as { message?: string }).message }));
   });
 
-  // ---- Invitation routes ---------------------------------------------------
-
-  // POST /auth/invitation/create — create an invitation.
-  // requireUser: only an authenticated user may invite. The creator is the
-  // requesting principal. Body: { targetEntity, targetId, role, targetUser?,
-  // maxUses?, expiresAt?, email? }. Returns the invitation plus its one-time `token`.
-  s.post('/invitation/create', requireUser(), async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
-    const { targetEntity, targetId, role, targetUser, maxUses, expiresAt, email } = req.body ?? {};
-    if (!targetEntity || !targetId || !role) {
-      return next({ status: 400, message: 'targetEntity, targetId, and role are required' });
-    }
-    try {
-      const invitation = await createInvitation({
-        targetEntity,
-        targetId,
-        role,
-        targetUser,
-        maxUses,
-        expiresAt,
-        email,
-        principal: req.principal,
-      });
-      res.status(201).json({ ...invitationResponse(invitation), token: invitation.token });
-    } catch (err) {
-      const e = err as { status?: unknown; message?: string };
-      return next({ status: e.status ?? 500, message: e.message });
-    }
-  });
-
-  // POST /auth/invitation/:invitation/accept — accept by one-time code, or by id
-  // for a direct invitation addressed to the caller. requireUser: an anonymous
-  // caller cannot accept. Grants membership on the target entity.
-  // Returns { targetEntity, targetId, role }.
-  s.post('/invitation/:invitation/accept', requireUser(), async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
-    const { invitation } = req.params;
-    try {
-      const result = await acceptInvitation(invitation, req.principal);
-      res.json(result);
-    } catch (err) {
-      const e = err as { status?: unknown; message?: string };
-      return next({ status: e.status ?? 500, message: e.message });
-    }
-  });
-
-  // POST /auth/invitation/:invitation/reject — reject a direct invitation, by id
-  // or code. requireUser: an anonymous caller cannot reject. Removes the direct
-  // invitation row if the rejecting user matches the target.
-  s.post('/invitation/:invitation/reject', requireUser(), async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
-    const { invitation } = req.params;
-    try {
-      await rejectInvitation(invitation, req.principal);
-      res.sendStatus(204);
-    } catch (err) {
-      const e = err as { status?: unknown; message?: string };
-      return next({ status: e.status ?? 500, message: e.message });
-    }
-  });
-
-  // GET /auth/invitation — list pending invitations for the current user.
-  // Codes are bearer secrets and are never listed. Direct invitations are
-  // accepted by their id from this list.
-  s.get('/invitation', requireUser(), (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
-    try {
-      const invitations = listInvitationsForUser(req.principal);
-      res.json(invitations.map((inv) => invitationResponse(inv)));
-    } catch (err) {
-      const e = err as { status?: unknown; message?: string };
-      return next({ status: e.status ?? 500, message: e.message });
-    }
-  });
-
+  invitationRoutes(s, invitationApi);
   // ---- API Key routes -------------------------------------------------------
 
   // POST /auth/api-key/create — mint a new API key. The plain token is returned

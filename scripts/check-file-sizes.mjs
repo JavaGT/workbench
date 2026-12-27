@@ -39,7 +39,7 @@ const BASELINE_LIMITS = Object.freeze({
   'src/application-action-http.ts': 511,
   'src/application-runtime.ts': 547,
   'src/auth/passkey.ts': 1031,
-  'src/auth/routes.ts': 1537,
+  'src/auth/routes.ts': 1470,
   'src/authorization-adapter.ts': 640,
   'src/authorized-blob-read.ts': 568,
   'src/backup.ts': 710,

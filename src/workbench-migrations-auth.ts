@@ -1,4 +1,4 @@
-// Auth coat package migrations (v10 session expiry, v11 invitation code digests).
+// Auth coat package migrations (v10 session expiry, v11 invitation code digests, v12 user profile).
 
 import { createHash } from 'node:crypto';
 import type { Migration } from './migration-ledger.ts';
@@ -44,6 +44,17 @@ export const AUTH_MIGRATIONS: readonly Migration[] = Object.freeze([
       for (const row of legacy) {
         digest.run({ tokenHash: createHash('sha256').update(row.token).digest('hex'), id: row.id });
       }
+    },
+  },
+  {
+    // v12: User.profile holds app metadata as JSON text (avatar, colour, blocks,
+    // locale). NULL means the account has none. Fresh databases already have it.
+    namespace: 'workbench',
+    name: 'auth-user-profile',
+    version: 12,
+    up(db: DbHandle) {
+      if (!tableExists(db, 'User')) return;
+      addMissingColumns(db, 'User', [['profile', 'TEXT']]);
     },
   },
 ]);

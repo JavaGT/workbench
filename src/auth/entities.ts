@@ -59,6 +59,9 @@ export const User = entity('User', {
   image: text({ optional: true }),
   phone: text({ optional: true }),
   bio: text({ optional: true }),
+  // App metadata as JSON (avatar, colour, blocks, locale, ...). The framework stores
+  // it and never reads its keys; adoption writes it.
+  profile: text({ optional: true }),
 
   // Account lockout: `failedLoginAttempts` and `lockedUntil` (epoch ms, null when
   // not locked) are a framework-maintained rate-limit fence on the login route.

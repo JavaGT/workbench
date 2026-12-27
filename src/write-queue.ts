@@ -46,7 +46,7 @@ export type WriteQueueOptions = {
 };
 
 export type WriteQueue = {
-  run<T>(fn: () => T): Promise<T>;
+  run<T>(fn: () => T | Promise<T>): Promise<T>;
   close(options?: { timeoutMs?: number } | number): Promise<unknown>;
   readonly depth: number;
   readonly running: boolean;
@@ -104,7 +104,7 @@ export function createWriteQueue({
       });
   }
 
-  function run<T>(fn: () => T): Promise<T> {
+  function run<T>(fn: () => T | Promise<T>): Promise<T> {
     // Ownership is resolved first: the turn already in flight holds the mutex,
     // so its nested calls join it even after close. Refusing them would fail a
     // write mid-transaction during shutdown instead of letting it finish.

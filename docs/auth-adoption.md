@@ -49,6 +49,12 @@ exclusive transaction on the write queue.
 The result is `{ added: { users, sessions, invitations, memberships }, unchanged }`.
 A rerun of the same data returns zero in `added`.
 
+Access request history also keeps its source status. `pending`, `approved`, and
+`declined` are preserved with their decision metadata. `resolved` means the
+request is no longer actionable, such as when the user already has membership;
+it carries no resolver or decision time because the source may not record them.
+Replaying the same resolved row is unchanged, and a later request uses a new id.
+
 ## Sign-up
 
 Sign-up needs an invitation code by default. An app opts out with

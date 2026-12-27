@@ -55,6 +55,12 @@ request is no longer actionable, such as when the user already has membership;
 it carries no resolver or decision time because the source may not record them.
 Replaying the same resolved row is unchanged, and a later request uses a new id.
 
+Access request decisions require `id`, `targetEntity`, and `targetId`. The
+server matches all three before it checks the request status or administrator
+authority. Listing requests is read-only. A new membership grant through the
+map storage path resolves matching pending requests in the same write, so
+removing that membership later cannot make an old request actionable again.
+
 ## Sign-up
 
 Sign-up needs an invitation code by default. An app opts out with

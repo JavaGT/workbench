@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { txn } from "../driver.ts";
+import { readSnapshotTxn, txn } from "../driver.ts";
 import { writeQueueForDatabase } from "../pipeline.ts";
 import { MEMBER_COLUMN } from "../scope-sql.ts";
 import { rowCapabilities } from "../row-grant.ts";
@@ -44,8 +44,18 @@ export interface AccessRequestApi {
     targetId: string;
     principal: Principal;
   }): Promise<RequestRow[]>;
-  approveAccessRequest(id: string, principal: Principal): Promise<void>;
-  declineAccessRequest(id: string, principal: Principal): Promise<void>;
+  approveAccessRequest(params: {
+    id: string;
+    targetEntity: string;
+    targetId: string;
+    principal: Principal;
+  }): Promise<void>;
+  declineAccessRequest(params: {
+    id: string;
+    targetEntity: string;
+    targetId: string;
+    principal: Principal;
+  }): Promise<void>;
 }
 
 export function createAccessRequestApi({
@@ -181,28 +191,26 @@ export function createAccessRequestApi({
       return result.request;
     },
     async listAccessRequests({ targetEntity, targetId, principal }) {
-      return transact(async () => {
+      return (await readSnapshotTxn(db as never, async () => {
         const target = targetFor(targetEntity, targetId, "");
         await requireAdmin(target, principal);
-        db.prepare(
-          `UPDATE AccessRequest SET status = 'resolved' WHERE targetEntity = ? AND targetId = ? AND status = 'pending'
-            AND userId IN (SELECT ${MEMBER_COLUMN} FROM ${target.table} WHERE ${target.ownerColumn} = ?)`,
-        ).run(targetEntity, targetId, targetId);
         return db
           .prepare(
             `SELECT * FROM AccessRequest WHERE targetEntity = ? AND targetId = ? AND status = 'pending'
-              AND userId NOT IN (SELECT ${MEMBER_COLUMN} FROM ${target.table} WHERE ${target.ownerColumn} = ?)
+              AND NOT EXISTS (SELECT 1 FROM ${target.table} WHERE ${target.ownerColumn} = ? AND ${MEMBER_COLUMN} = AccessRequest.userId)
               ORDER BY createdAt, id`,
           )
           .all(targetEntity, targetId, targetId) as RequestRow[];
-      });
+      })) as RequestRow[];
     },
-    async approveAccessRequest(id, principal) {
+    async approveAccessRequest({ id, targetEntity, targetId, principal }) {
       requireUser(principal);
       const result = await transact(async () => {
         const current = db
-          .prepare("SELECT * FROM AccessRequest WHERE id = ?")
-          .get(id) as RequestRow | undefined;
+          .prepare(
+            "SELECT * FROM AccessRequest WHERE id = ? AND targetEntity = ? AND targetId = ?",
+          )
+          .get(id, targetEntity, targetId) as RequestRow | undefined;
         if (!current) throw httpError(404, "access request not found");
         if (current.status !== "pending")
           throw httpError(409, `access request is already ${current.status}`);
@@ -248,12 +256,14 @@ export function createAccessRequestApi({
       if (result.conflict)
         throw httpError(409, "user already has a different role on this target");
     },
-    async declineAccessRequest(id, principal) {
+    async declineAccessRequest({ id, targetEntity, targetId, principal }) {
       requireUser(principal);
       return transact(async () => {
         const current = db
-          .prepare("SELECT * FROM AccessRequest WHERE id = ?")
-          .get(id) as RequestRow | undefined;
+          .prepare(
+            "SELECT * FROM AccessRequest WHERE id = ? AND targetEntity = ? AND targetId = ?",
+          )
+          .get(id, targetEntity, targetId) as RequestRow | undefined;
         if (!current) throw httpError(404, "access request not found");
         if (current.status !== "pending")
           throw httpError(409, `access request is already ${current.status}`);

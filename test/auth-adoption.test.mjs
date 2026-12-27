@@ -19,6 +19,7 @@ import { adoptAuthData } from '../build/auth/adoption.mjs';
 
 const PASSWORD = 'correct-horse-battery-1';
 const digest = (code) => createHash('sha256').update(code).digest('hex');
+const projectTarget = { targetEntity: 'Project', targetId: 'p1' };
 
 async function post(origin, path, body, cookie, extraHeaders = {}) {
   const res = await fetch(`${origin}${path}`, {
@@ -43,6 +44,7 @@ async function boot(t, auth = {}, restrictedAdmin = false) {
     title: text(),
     owner: ref('User', { role: 'owner', readonly: true }),
     members: map(ref('User'), { role: ['member', 'reviewer', 'editor'], default: {} }),
+    watchers: map(ref('User'), { role: ['watcher'], default: {} }),
   });
   membership(Project, {
     member: { can: [read] },
@@ -169,9 +171,9 @@ test('access requests are idempotent, private to target admins, and approve atom
   assert.equal(listed.status, 200);
   assert.deepEqual(listed.body.map((row) => row.id), [first.body.id]);
 
-  const approved = await post(origin, `/auth/access-request/${first.body.id}/approve`, {}, ownerCookie);
+  const approved = await post(origin, `/auth/access-request/${first.body.id}/approve`, projectTarget, ownerCookie);
   assert.equal(approved.status, 204);
-  assert.equal((await post(origin, `/auth/access-request/${first.body.id}/approve`, {}, ownerCookie)).status, 409);
+  assert.equal((await post(origin, `/auth/access-request/${first.body.id}/approve`, projectTarget, ownerCookie)).status, 409);
   assert.equal(db.prepare('SELECT role FROM Project_members WHERE Project_id = ? AND member_id = ?').get('p1', 'requester-id').role, 'member');
   assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(first.body.id).status, 'approved');
 });
@@ -186,16 +188,16 @@ test('declined requests keep history, can reopen, and reconcile an independently
 
   const first = await create();
   assert.equal(first.status, 201);
-  assert.equal((await post(origin, `/auth/access-request/${first.body.id}/decline`, {}, requesterCookie)).status, 403);
-  assert.equal((await post(origin, `/auth/access-request/${first.body.id}/decline`, {}, ownerCookie)).status, 204);
-  assert.equal((await post(origin, `/auth/access-request/${first.body.id}/decline`, {}, ownerCookie)).status, 409);
+  assert.equal((await post(origin, `/auth/access-request/${first.body.id}/decline`, projectTarget, requesterCookie)).status, 403);
+  assert.equal((await post(origin, `/auth/access-request/${first.body.id}/decline`, projectTarget, ownerCookie)).status, 204);
+  assert.equal((await post(origin, `/auth/access-request/${first.body.id}/decline`, projectTarget, ownerCookie)).status, 409);
   const reopened = await create();
   assert.equal(reopened.status, 201);
   assert.notEqual(reopened.body.id, first.body.id);
   assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(first.body.id).status, 'declined');
 
   db.prepare('INSERT INTO Project_members (Project_id, member_id, role) VALUES (?, ?, ?)').run('p1', requesterId, 'reviewer');
-  assert.equal((await post(origin, `/auth/access-request/${reopened.body.id}/approve`, {}, ownerCookie)).status, 204);
+  assert.equal((await post(origin, `/auth/access-request/${reopened.body.id}/approve`, projectTarget, ownerCookie)).status, 204);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM Project_members WHERE Project_id = ? AND member_id = ?').get('p1', requesterId).n, 1);
   assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(reopened.body.id).status, 'approved');
 });
@@ -208,7 +210,7 @@ test('approval resolves a different existing role without overwriting it', async
     targetEntity: 'Project', targetId: 'p1', role: 'member',
   }, requesterCookie);
   db.prepare('INSERT INTO Project_members (Project_id, member_id, role) VALUES (?, ?, ?)').run('p1', requesterId, 'reviewer');
-  assert.equal((await post(origin, `/auth/access-request/${created.body.id}/approve`, {}, ownerCookie)).status, 409);
+  assert.equal((await post(origin, `/auth/access-request/${created.body.id}/approve`, projectTarget, ownerCookie)).status, 409);
   assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(created.body.id).status, 'resolved');
   assert.equal(db.prepare('SELECT role FROM Project_members WHERE Project_id = ? AND member_id = ?').get('p1', requesterId).role, 'reviewer');
   db.prepare('DELETE FROM Project_members WHERE Project_id = ? AND member_id = ?').run('p1', requesterId);
@@ -220,21 +222,61 @@ test('approval resolves a different existing role without overwriting it', async
   assert.notEqual(fresh.body.id, created.body.id);
 });
 
-test('listing reconciles an independent grant before membership can be removed', async (t) => {
+test('membership grant reconciles a pending request before membership can be removed', async (t) => {
   const { db, origin, ownerCookie, addUser, signIn } = await boot(t);
-  const requesterId = await addUser('list-reconcile-requester');
-  const requesterCookie = await signIn('list-reconcile-requester');
+  const requesterId = await addUser('grant-reconcile-requester');
+  const requesterCookie = await signIn('grant-reconcile-requester');
   const created = await post(origin, '/auth/access-request/create', {
     targetEntity: 'Project', targetId: 'p1', role: 'member',
   }, requesterCookie);
-  db.prepare('INSERT INTO Project_members (Project_id, member_id, role) VALUES (?, ?, ?)').run('p1', requesterId, 'reviewer');
-
-  const listed = await get(origin, '/auth/access-request?targetEntity=Project&targetId=p1', ownerCookie);
-  assert.deepEqual(listed.body, []);
+  const invitation = await post(origin, '/auth/invitation/create', {
+    ...projectTarget, role: 'reviewer', targetUser: requesterId,
+  }, ownerCookie);
+  assert.equal(invitation.status, 201);
+  assert.equal((await post(origin, `/auth/invitation/${invitation.body.id}/accept`, {}, requesterCookie)).status, 200);
   assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(created.body.id).status, 'resolved');
 
   db.prepare('DELETE FROM Project_members WHERE Project_id = ? AND member_id = ?').run('p1', requesterId);
   assert.deepEqual((await get(origin, '/auth/access-request?targetEntity=Project&targetId=p1', ownerCookie)).body, []);
+  const reopened = await post(origin, '/auth/access-request/create', {
+    targetEntity: 'Project', targetId: 'p1', role: 'member',
+  }, requesterCookie);
+  assert.equal(reopened.status, 201);
+  assert.notEqual(reopened.body.id, created.body.id);
+});
+
+test('an unrelated User map cannot resolve a request for another membership role', async (t) => {
+  const { app, db, origin, addUser, signIn } = await boot(t);
+  const requesterId = await addUser('unrelated-map-requester');
+  const requesterCookie = await signIn('unrelated-map-requester');
+  const created = await post(origin, '/auth/access-request/create', {
+    ...projectTarget, role: 'member',
+  }, requesterCookie);
+
+  const grant = await app.dispatch({
+    type: 'Project.watchers.add',
+    payload: { owner: 'p1', member: requesterId, role: 'watcher' },
+    actionId: 'unrelated-watchers-grant',
+    principal: { type: 'user', id: 'owner-id' },
+  });
+  assert.equal(grant.ok, true);
+  assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(created.body.id).status, 'pending');
+});
+
+test('listing hides stale membership requests without changing their history', async (t) => {
+  const { db, origin, ownerCookie, addUser, signIn } = await boot(t);
+  const requesterId = await addUser('stale-list-requester');
+  const requesterCookie = await signIn('stale-list-requester');
+  const created = await post(origin, '/auth/access-request/create', {
+    ...projectTarget, role: 'member',
+  }, requesterCookie);
+  db.prepare('INSERT INTO Project_members (Project_id, member_id, role) VALUES (?, ?, ?)').run('p1', requesterId, 'reviewer');
+
+  db.exec('PRAGMA query_only = ON');
+  const listed = await get(origin, '/auth/access-request?targetEntity=Project&targetId=p1', ownerCookie);
+  db.exec('PRAGMA query_only = OFF');
+  assert.deepEqual(listed.body, []);
+  assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(created.body.id).status, 'pending');
 });
 
 test('only current target admins can decide access requests', async (t) => {
@@ -246,8 +288,25 @@ test('only current target admins can decide access requests', async (t) => {
   const created = await post(origin, '/auth/access-request/create', {
     targetEntity: 'Project', targetId: 'p1', role: 'member',
   }, requesterCookie);
-  assert.equal((await post(origin, `/auth/access-request/${created.body.id}/approve`, {}, limitedCookie)).status, 403);
-  assert.equal((await post(origin, `/auth/access-request/${created.body.id}/decline`, {}, limitedCookie)).status, 403);
+  assert.equal((await post(origin, `/auth/access-request/${created.body.id}/approve`, projectTarget, limitedCookie)).status, 403);
+  assert.equal((await post(origin, `/auth/access-request/${created.body.id}/decline`, projectTarget, limitedCookie)).status, 403);
+});
+
+test('decisions return 404 when the supplied target does not match the request', async (t) => {
+  const { db, origin, ownerCookie, addUser, signIn } = await boot(t);
+  const requesterId = await addUser('wrong-target-requester');
+  const requesterCookie = await signIn('wrong-target-requester');
+  db.prepare('INSERT INTO Project (id, title, owner) VALUES (?, ?, ?)').run('p2', 'Project two', 'owner-id');
+  const created = await post(origin, '/auth/access-request/create', {
+    targetEntity: 'Project', targetId: 'p2', role: 'member',
+  }, requesterCookie);
+  assert.equal(created.status, 201);
+
+  assert.equal((await post(origin, `/auth/access-request/${created.body.id}/approve`, projectTarget, ownerCookie)).status, 404);
+  assert.equal((await post(origin, `/auth/access-request/${created.body.id}/decline`, projectTarget, ownerCookie)).status, 404);
+  assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(created.body.id).status, 'pending');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM Project_members WHERE Project_id = ? AND member_id = ?').get('p1', requesterId).n, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM Project_members WHERE Project_id = ? AND member_id = ?').get('p2', requesterId).n, 0);
 });
 
 test('approval cannot grant capabilities the approving admin does not hold', async (t) => {
@@ -261,7 +320,7 @@ test('approval cannot grant capabilities the approving admin does not hold', asy
     targetEntity: 'Project', targetId: 'p1', role: 'editor',
   }, requesterCookie);
 
-  assert.equal((await post(origin, `/auth/access-request/${created.body.id}/approve`, {}, adminCookie)).status, 403);
+  assert.equal((await post(origin, `/auth/access-request/${created.body.id}/approve`, projectTarget, adminCookie)).status, 403);
   assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(created.body.id).status, 'pending');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM Project_members WHERE Project_id = ? AND member_id = ?').get('p1', requesterId).n, 0);
 });
@@ -284,7 +343,7 @@ test('approval rechecks target authority after waiting in the write queue', asyn
     await blocked;
   });
   await started;
-  const approval = post(origin, `/auth/access-request/${created.body.id}/approve`, {}, ownerCookie);
+  const approval = post(origin, `/auth/access-request/${created.body.id}/approve`, projectTarget, ownerCookie);
   db.prepare('UPDATE Project SET owner = ? WHERE id = ?').run(newOwnerId, 'p1');
   release();
   await holder;
@@ -445,6 +504,20 @@ test('adoption keeps access request identity and history, and rolls back mismatc
   assert.equal((await adoptAuthData(app, { accessRequests: [row] })).unchanged, 1);
   await assert.rejects(adoptAuthData(app, { accessRequests: [{ ...row, id: 'ar-invalid', userId: 'missing' }] }), (error) => error.status === 400);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM AccessRequest').get().n, 1);
+});
+
+test('adoption resolves a pending request when the same batch grants membership', async (t) => {
+  const { app, db } = await boot(t);
+  await adoptAuthData(app, {
+    users: [{ id: 'u-adopt-member', username: 'adopt-member', password: await argon2('adopt-member-password') }],
+    memberships: [{ entity: 'Project', field: 'members', owner: 'p1', userId: 'u-adopt-member', role: 'reviewer' }],
+    accessRequests: [{
+      id: 'ar-adopt-member', targetEntity: 'Project', targetId: 'p1', userId: 'u-adopt-member', role: 'member',
+      status: 'pending', createdAt: '2026-01-01T00:00:00.000Z', resolvedAt: null, resolvedBy: null,
+    }],
+  });
+  const stored = db.prepare('SELECT status, resolvedAt, resolvedBy FROM AccessRequest WHERE id = ?').get('ar-adopt-member');
+  assert.deepEqual({ ...stored }, { status: 'resolved', resolvedAt: null, resolvedBy: null });
 });
 
 test('adoption accepts and replays neutral resolved history without resolver metadata', async (t) => {

@@ -1216,8 +1216,8 @@ export const AccessRequest: WorkbenchEntity;
 export interface AccessRequestApi {
   createAccessRequest(params: { targetEntity: string; targetId: string; role: string; principal: UserPrincipal }): Promise<AccessRequestRecord>;
   listAccessRequests(params: { targetEntity: string; targetId: string; principal: UserPrincipal }): Promise<AccessRequestRecord[]>;
-  approveAccessRequest(id: string, principal: UserPrincipal): Promise<void>;
-  declineAccessRequest(id: string, principal: UserPrincipal): Promise<void>;
+  approveAccessRequest(params: { id: string; targetEntity: string; targetId: string; principal: UserPrincipal }): Promise<void>;
+  declineAccessRequest(params: { id: string; targetEntity: string; targetId: string; principal: UserPrincipal }): Promise<void>;
 }
 export function createAccessRequestApi(options: { AccessRequest: BoundWorkbenchEntity<AccessRequestRecord> }): AccessRequestApi;
 

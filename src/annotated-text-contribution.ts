@@ -33,7 +33,8 @@ import { isDeleteFact, parseDeleteFact } from './annotated-text-delete-history.t
 import { isNativeCompensationFact, isNativeTextHistoryFact, parseNativeCompensationFact, parseNativeTextHistoryFact } from './entity/annotated-text-native-history.ts';
 import { parseAnnotationTransition } from './annotated-text-transition.ts';
 import type { AnnotatedTextFieldDeclaration } from './annotated-text-field-types.ts';
-import { annotatedTextAuthoringStreamDDL, annotatedTextDDL, annotatedTextHistorySession, getAnnotatedTextCompiledMetadata, hasAnnotatedField, resolveAnnotatedTextOwningScope, validateAnnotatedTextDeclaration, validateAnnotatedTextEntityActions } from './annotated-text-field.ts';
+import { annotatedTextAuthoringStreamDDL, annotatedTextDDL } from './annotated-text-ddl.ts';
+import { annotatedTextHistorySession, getAnnotatedTextCompiledMetadata, hasAnnotatedField, resolveAnnotatedTextOwningScope, validateAnnotatedTextDeclaration, validateAnnotatedTextEntityActions } from './annotated-text-field.ts';
 import { markAnnotatedEntityProjection } from './annotated-text-history.ts';
 import { annotatedTextDeniedPlaceholder } from './field-admission.ts';
 import * as eventHandles from './event-handle.ts';

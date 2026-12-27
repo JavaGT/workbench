@@ -4,7 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { annotatedText, annotatedTextClientHandle, text, number, ref, annotation, protectingAnnotation, measurement, annotationAction, grant, read } from '../build/index.mjs';
 import { entity, generateDDL } from '../build/internal.mjs';
-import { validateAnnotatedTextDeclaration, annotatedTextDDL, getAnnotatedTextCompiledMetadata, registerAnnotatedTextContract, registerAnnotatedTextStructuralExtension, resolveDeclarationMeasurementExtension } from '../build/annotated-text-field.mjs';
+import { validateAnnotatedTextDeclaration, getAnnotatedTextCompiledMetadata, registerAnnotatedTextContract, registerAnnotatedTextStructuralExtension, resolveDeclarationMeasurementExtension } from '../build/annotated-text-field.mjs';
+import { annotatedTextDDL } from '../build/annotated-text-ddl.mjs';
 
 // Register test contracts and structural adapters for T8 measurement adapter validation
 registerAnnotatedTextContract('testFieldExt', Object.freeze({ kind: 'measurement' }));

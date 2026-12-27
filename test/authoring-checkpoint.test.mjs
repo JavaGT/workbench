@@ -11,7 +11,7 @@ import {
   issuePositionFrame,
   resolvePosition,
 } from '../build/annotated-text-authoring-stream.mjs';
-import { annotatedTextAuthoringStreamDDL } from '../build/annotated-text-field.mjs';
+import { annotatedTextAuthoringStreamDDL } from '../build/annotated-text-ddl.mjs';
 import { runWorkbenchMigrations, appliedWorkbenchVersion, ensureWorkbenchMigrationTable, WORKBENCH_MIGRATIONS } from '../build/workbench-migrations.mjs';
 import { checksumOf } from '../build/migrations.mjs';
 import { applyTextOp, createTextState, textCheckpoint } from '../build/annotated-text.mjs';

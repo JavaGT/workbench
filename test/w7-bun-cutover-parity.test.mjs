@@ -285,7 +285,7 @@ test('the retired fan-out emit loop does not return (deletion pin)', () => {
 test('membership and map-role checks fail closed when Statement.get() returns null on miss (bun:sqlite)', async () => {
   const rawDb = openSqliteDatabase(':memory:');
   const db = new Proxy(rawDb, {
-    get(target, prop, receiver) {
+    get(target, prop) {
       if (prop === 'prepare') {
         return (sql) => {
           const stmt = target.prepare(sql);
@@ -303,7 +303,9 @@ test('membership and map-role checks fail closed when Statement.get() returns nu
           });
         };
       }
-      const v = Reflect.get(target, prop, receiver);
+      // Read through the real handle: a native getter such as isTransaction
+      // reads private fields, which fail when `this` is the proxy.
+      const v = Reflect.get(target, prop);
       return typeof v === 'function' ? v.bind(target) : v;
     },
   });

@@ -42,7 +42,7 @@ function countingCoordinator() {
 // ---- 1. single-writer SQLite holes ----------------------------------------
 
 test('auth route write transactions enter the attached write coordinator', async (t) => {
-  const app = workbench({ db: ':memory:' }).auth();
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true });
   app.listen(0);
   await app.ready;
   t.after(async () => {

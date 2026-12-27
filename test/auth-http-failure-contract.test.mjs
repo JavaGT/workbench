@@ -22,7 +22,7 @@ async function postLogin(origin, body) {
 }
 
 test('auth validation uses the canonical invalid-input failure', async (t) => {
-  const origin = await serve(t, workbench({ db: ':memory:' }).auth());
+  const origin = await serve(t, workbench({ db: ':memory:' }).auth({ openRegistration: true }));
 
   assert.deepEqual(await postLogin(origin, {}), {
     status: 400,
@@ -37,7 +37,7 @@ test('auth validation uses the canonical invalid-input failure', async (t) => {
 });
 
 test('bad credentials use the canonical denied failure', async (t) => {
-  const origin = await serve(t, workbench({ db: ':memory:' }).auth());
+  const origin = await serve(t, workbench({ db: ':memory:' }).auth({ openRegistration: true }));
   await postLogin(origin, { username: 'alice', password: 'right' });
 
   assert.deepEqual(await postLogin(origin, { username: 'alice', password: 'wrong' }), {

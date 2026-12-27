@@ -115,7 +115,7 @@ test('workbench({ env, viewsDir, session }) threads through to app.config', () =
 // --- session expiry is stored per row, not configured as a schedule override ---
 
 test('a non-default session duration installs no schedule override', () => {
-  const app = workbench({ db: ':memory:', session: { durationMs: 60_000 } }).auth();
+  const app = workbench({ db: ':memory:', session: { durationMs: 60_000 } }).auth({ openRegistration: true });
   assert.equal(app._sessionSchedule, undefined);
   app.db.close();
 });
@@ -123,7 +123,7 @@ test('a non-default session duration installs no schedule override', () => {
 test('the canonical Session schedule fires at each row\'s stored expiresAt', async () => {
   const app = workbench({ db: ':memory:', session: { durationMs: 90_000 } })
     .mount('/notes', makeNote())
-    .auth()
+    .auth({ openRegistration: true })
     .listen(0);
   await app.ready;
   const entity = app.entities.get('Session');

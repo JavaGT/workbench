@@ -50,7 +50,7 @@ function makeTargetEntity() {
 async function boot(t) {
   const Target = makeTargetEntity();
   const app = workbench({ db: ':memory:' })
-    .auth()
+    .auth({ openRegistration: true })
     .mount('/projects', Target);
   app.listen(0);
   await app.ready;

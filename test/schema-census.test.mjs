@@ -78,7 +78,7 @@ test('census covers the full declaration set with exactly one owner per object',
   // auth entities are framework-owned even when mounted as entities
   assert.equal(byKey('table', 'User').kind, 'framework');
   assert.equal(byKey('table', 'Session').kind, 'framework');
-  assert.equal(byKey('index', 'idx_Session_schedule_createdAt').kind, 'framework');
+  assert.equal(byKey('index', 'idx_Session_schedule_expiresAt').kind, 'framework');
   // entities: main table + generated side table + generated index
   assert.deepEqual(byKey('table', 'Note'), { kind: 'entity', owner: 'Note', objectKind: 'table', name: 'Note' });
   assert.equal(byKey('table', 'Comment').kind, 'entity');
@@ -498,8 +498,8 @@ test('reserved registry exports: without-auth-compile is a subset of the full re
     assert.ok(frameworkReservedNames.has(name), `full registry must include ${name}`);
   }
   // The full registry additionally knows auth-entity generated objects.
-  assert.ok(frameworkReservedNames.has('idx_session_schedule_createdat'));
-  assert.ok(frameworkObjects.some((object) => object.kind === 'index' && object.name === 'idx_Session_schedule_createdAt' && object.fromAuthEntity === 'Session'));
+  assert.ok(frameworkReservedNames.has('idx_session_schedule_expiresat'));
+  assert.ok(frameworkObjects.some((object) => object.kind === 'index' && object.name === 'idx_Session_schedule_expiresAt' && object.fromAuthEntity === 'Session'));
   // The lazily materialized operational ledgers are declared centrally and are
   // framework-owned from the first boot (declaring != creating).
   for (const ledger of ['_SearchStaleness', '_DerivedResource', '_SchemaMaintenance']) {

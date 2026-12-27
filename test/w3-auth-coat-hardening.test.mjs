@@ -161,7 +161,7 @@ test('session duration default is one shared value', () => {
 });
 
 async function bootAuthApp(t, opts = {}) {
-  const app = workbench({ db: ':memory:' }).auth();
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true });
   let basePath = '/auth';
   if (Object.keys(opts).length > 0) {
     const entities = Object.fromEntries(
@@ -169,7 +169,7 @@ async function bootAuthApp(t, opts = {}) {
         .map((decl) => [decl.name, app.entity(decl)]),
     );
     basePath = '/auth-w3';
-    app.mount(basePath, authRoutes({ entities, db: app.db, ...opts }));
+    app.mount(basePath, authRoutes({ openRegistration: true, entities, db: app.db, ...opts }));
   }
   app.listen(0);
   await app.ready;

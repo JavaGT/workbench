@@ -21,6 +21,7 @@ import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { router } from '../router-factory.ts';
 import { allowAnonymous, requireUser } from '../route-gate.ts';
 import { createInvitationApi, rowAdminAuthority } from './invitation.ts';
+import { registerAccount, type RegistrationDeps } from './registration.ts';
 import {
   sessionCookie,
   sessionTokenOf,
@@ -218,7 +219,6 @@ const DEFAULT_MIN_PASSWORD_LENGTH = 8;
 const DEFAULT_PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
 const TOTP_REPLAY_TTL_MS = 120_000; // > 90s (±1 step) window
 const TOTP_REPLAY_MAX_ENTRIES = 10_000;
-const SAFE_SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 // Build the `/auth` router (mounted at `/auth` by `app.auth()`; paths below
 // are suffixes). `secure` follows app env (true only in production).
@@ -229,6 +229,7 @@ export function authRoutes({
   secure = config.env === 'production',
   identifyBy = ['username'],
   minimumPasswordLength,
+  openRegistration = false,
   sessionDurationMs = DEFAULT_SESSION_DURATION_MS,
   totpIssuer = 'workbench',
   requireUserVerification = true,
@@ -283,6 +284,7 @@ export function authRoutes({
       'CREATE INDEX IF NOT EXISTS idx_Session_token ON Session (token)',
       'CREATE INDEX IF NOT EXISTS idx_Session_principal ON Session (principalType, principalId)',
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_Credential_credentialId ON Credential (credentialId)',
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_Invitation_tokenHash ON Invitation (tokenHash)',
     ];
     for (const sql of statements) {
       try {
@@ -319,7 +321,8 @@ export function authRoutes({
   }
 
   // Invitation response builder — shared by create and list routes.
-  const INVITATION_FIELDS = ['token', 'targetEntity', 'targetId', 'role', 'targetUser', 'maxUses', 'useCount', 'expiresAt', 'createdBy', 'createdAt'];
+  // The stored row never carries the code. Create adds `token` once; lists omit it.
+  const INVITATION_FIELDS = ['id', 'email', 'targetEntity', 'targetId', 'role', 'targetUser', 'maxUses', 'useCount', 'expiresAt', 'createdBy', 'createdAt'];
   function invitationResponse(inv: { [key: string]: unknown }) {
     return Object.fromEntries(INVITATION_FIELDS.map(f => [f, inv[f]]));
   }
@@ -559,27 +562,23 @@ export function authRoutes({
   }
 
   // Registration and login are distinct principal-minting intents. Registration
-  // creates exactly one identity; login never creates an unknown identity.
+  // creates exactly one identity (see registration.ts); login never creates one.
+  const registration: RegistrationDeps = {
+    db,
+    identityField: identityFields[0],
+    openRegistration,
+    isTaken: (identity) => findIdentity(identity, (e) => { throw e; }).user != null,
+    checkPassword: passwordRefusal,
+    invitations: { acceptInvitation },
+    loadUser: (id) => User.getOrFail(id),
+  };
   s.post('/register', allowAnonymous(), async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
-    const { username, password } = req.body ?? {};
-    if (!username || !password) {
-      return next({ status: 400, message: 'username and password are required' });
+    try {
+      createSessionResponse(await registerAccount(registration, req.body ?? {}), res);
+    } catch (err) {
+      const e = err as { status?: unknown; message?: string };
+      return next({ status: e.status ?? 500, message: e.message });
     }
-    const passwordProblem = passwordRefusal(password);
-    if (passwordProblem) return next(passwordProblem);
-    const found = findIdentity(username, next);
-    if (found.failed) return;
-    if (found.user) return next({ status: 409, message: 'account already exists' });
-    const primaryField = identityFields[0];
-    if (!SAFE_SQL_IDENT_RE.test(primaryField) || !User[primaryField]) {
-      return next({ status: 500, message: `identifyBy references unknown User field '${primaryField}'` });
-    }
-    const hashedPassword = await hashPasswordAsync(password as string);
-    const id = randomUUID();
-    db.prepare(`INSERT INTO User (id, ${primaryField}, password) VALUES (?, ?, ?)`)
-      .run(id, String(username), hashedPassword);
-    const user = User.getOrFail(id);
-    createSessionResponse(user, res);
   });
 
   s.post('/login', allowAnonymous(), async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
@@ -1043,9 +1042,9 @@ export function authRoutes({
   // POST /auth/invitation/create — create an invitation.
   // requireUser: only an authenticated user may invite. The creator is the
   // requesting principal. Body: { targetEntity, targetId, role, targetUser?,
-  // maxUses?, expiresAt? }. Returns the invitation with its token.
+  // maxUses?, expiresAt?, email? }. Returns the invitation plus its one-time `token`.
   s.post('/invitation/create', requireUser(), async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
-    const { targetEntity, targetId, role, targetUser, maxUses, expiresAt } = req.body ?? {};
+    const { targetEntity, targetId, role, targetUser, maxUses, expiresAt, email } = req.body ?? {};
     if (!targetEntity || !targetId || !role) {
       return next({ status: 400, message: 'targetEntity, targetId, and role are required' });
     }
@@ -1057,22 +1056,24 @@ export function authRoutes({
         targetUser,
         maxUses,
         expiresAt,
+        email,
         principal: req.principal,
       });
-      res.status(201).json(invitationResponse(invitation));
+      res.status(201).json({ ...invitationResponse(invitation), token: invitation.token });
     } catch (err) {
       const e = err as { status?: unknown; message?: string };
       return next({ status: e.status ?? 500, message: e.message });
     }
   });
 
-  // POST /auth/invitation/:token/accept — accept an invitation by token.
-  // requireUser: an anonymous caller cannot accept. Validates the token,
-  // grants membership on the target entity. Returns { targetEntity, targetId, role }.
-  s.post('/invitation/:token/accept', requireUser(), async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
-    const { token } = req.params;
+  // POST /auth/invitation/:invitation/accept — accept by one-time code, or by id
+  // for a direct invitation addressed to the caller. requireUser: an anonymous
+  // caller cannot accept. Grants membership on the target entity.
+  // Returns { targetEntity, targetId, role }.
+  s.post('/invitation/:invitation/accept', requireUser(), async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
+    const { invitation } = req.params;
     try {
-      const result = await acceptInvitation(token, req.principal);
+      const result = await acceptInvitation(invitation, req.principal);
       res.json(result);
     } catch (err) {
       const e = err as { status?: unknown; message?: string };
@@ -1080,13 +1081,13 @@ export function authRoutes({
     }
   });
 
-  // POST /auth/invitation/:token/reject — reject a direct invitation.
-  // requireUser: an anonymous caller cannot reject. Removes the direct
+  // POST /auth/invitation/:invitation/reject — reject a direct invitation, by id
+  // or code. requireUser: an anonymous caller cannot reject. Removes the direct
   // invitation row if the rejecting user matches the target.
-  s.post('/invitation/:token/reject', requireUser(), async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
-    const { token } = req.params;
+  s.post('/invitation/:invitation/reject', requireUser(), async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
+    const { invitation } = req.params;
     try {
-      await rejectInvitation(token, req.principal);
+      await rejectInvitation(invitation, req.principal);
       res.sendStatus(204);
     } catch (err) {
       const e = err as { status?: unknown; message?: string };
@@ -1095,7 +1096,8 @@ export function authRoutes({
   });
 
   // GET /auth/invitation — list pending invitations for the current user.
-  // Open link tokens are bearer secrets and are never disclosed by this list.
+  // Codes are bearer secrets and are never listed. Direct invitations are
+  // accepted by their id from this list.
   s.get('/invitation', requireUser(), (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
     try {
       const invitations = listInvitationsForUser(req.principal);

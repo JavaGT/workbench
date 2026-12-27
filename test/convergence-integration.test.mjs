@@ -39,7 +39,7 @@ async function bootAuthApp(t) {
     grant: () => [scope(({ is }) => is.owner()).can(async ({ is }) => (await is.owner()) ? grant(read, write, subscribe) : deny('not owner'))],
     routes: (r) => { r.resource(); },
   });
-  const app = workbench({ db: ':memory:' }).auth().mount('/notes', Note);
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true }).mount('/notes', Note);
   app.listen(0);
   await app.ready;
   const { port } = app.httpServer.address();

@@ -185,7 +185,7 @@ test('v9 migration adds _Job.requeueReason and _JobKindPause to a legacy databas
     )`);
     db.prepare("INSERT INTO _Job (id, kind, status, enqueuedAt, attempts) VALUES ('legacy-1', 'k', 'queued', 1000, 2)").run();
     runWorkbenchMigrations(db);
-    assert.equal(appliedWorkbenchVersion(db), 9);
+    assert.equal(appliedWorkbenchVersion(db), 11);
     const cols = new Set(db.prepare('PRAGMA table_info(_Job)').all().map((c) => c.name));
     assert.equal(cols.has('requeueReason'), true, 'v9 added requeueReason');
     const pauseCols = new Set(db.prepare('PRAGMA table_info(_JobKindPause)').all().map((c) => c.name));
@@ -195,7 +195,7 @@ test('v9 migration adds _Job.requeueReason and _JobKindPause to a legacy databas
     assert.equal(row.requeueReason, null);
 
     runWorkbenchMigrations(db);
-    assert.equal(appliedWorkbenchVersion(db), 9, 're-run is idempotent');
+    assert.equal(appliedWorkbenchVersion(db), 11, 're-run is idempotent');
   } finally {
     db.close();
   }

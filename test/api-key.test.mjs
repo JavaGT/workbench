@@ -73,7 +73,7 @@ function ownedNote() {
 
 // Boot an app with .auth() enabled on an ephemeral port, for HTTP integration tests.
 async function bootHttp(t) {
-  const app = workbench({ db: ':memory:' }).auth().mount('/notes', ownedNote());
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true }).mount('/notes', ownedNote());
   app.listen(0);
   await app.ready;
   const { port } = app.httpServer.address();

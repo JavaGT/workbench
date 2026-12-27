@@ -39,7 +39,7 @@ function ownedNote() {
 // No explicit principalOf → session hydration (sessionPrincipalOf) is the
 // default principal source, exactly the path the cookie fixes.
 async function boot(t) {
-  const app = workbench({ db: ':memory:' }).auth().mount('/notes', ownedNote());
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true }).mount('/notes', ownedNote());
   app.listen(0);
   await app.ready;
   const { port } = app.httpServer.address();
@@ -577,7 +577,7 @@ test('/auth/change-password returns 400 with missing body fields', async (t) => 
 
 async function bootWithEmail(t) {
   const app = workbench({ db: ':memory:' })
-    .auth({ identifyBy: ['email', 'username'] })
+    .auth({ openRegistration: true, identifyBy: ['email', 'username'] })
     .mount('/notes', ownedNote());
   app.listen(0);
   await app.ready;
@@ -656,7 +656,7 @@ test('identifyBy: a credential matching no email falls through to username', asy
 });
 
 test('identifyBy: an unknown field fails closed with a 500 at first login', async (t) => {
-  const app = workbench({ db: ':memory:' }).auth({ identifyBy: ['nope'] }).mount('/notes', ownedNote());
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true, identifyBy: ['nope'] }).mount('/notes', ownedNote());
   app.listen(0);
   await app.ready;
   const { port } = app.httpServer.address();
@@ -720,7 +720,7 @@ test('identifyBy: registration rejects a case-variant of an existing email', asy
 
 test('auth: minimumPasswordLength refuses a short registration and accepts the floor', async (t) => {
   const app = workbench({ db: ':memory:' })
-    .auth({ identifyBy: ['email', 'username'], minimumPasswordLength: 8 })
+    .auth({ openRegistration: true, identifyBy: ['email', 'username'], minimumPasswordLength: 8 })
     .mount('/notes', ownedNote());
   app.listen(0);
   await app.ready;
@@ -745,7 +745,7 @@ test('auth: minimumPasswordLength refuses a short registration and accepts the f
 });
 
 test('password changes enforce the same configured floor', async (t) => {
-  const app = workbench({ db: ':memory:' }).auth({ minimumPasswordLength: 8 });
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true, minimumPasswordLength: 8 });
   app.listen(0);
   await app.ready;
   const { port } = app.httpServer.address();

@@ -27,6 +27,7 @@ registerAuthPlugin({
       secure: app.config.env === 'production',
       identifyBy: options.identifyBy,
       minimumPasswordLength: options.minimumPasswordLength,
+      openRegistration: options.openRegistration === true,
       sessionDurationMs: app.config.sessionDurationMs,
       entities: authEntities,
       db: app.db,

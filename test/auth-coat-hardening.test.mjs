@@ -64,7 +64,7 @@ function sidFromSetCookie(header) {
 }
 
 async function bootApp(t, authOpts = {}) {
-  const app = workbench({ db: ':memory:' }).auth();
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true });
   let authBasePath = '/auth';
   if (Object.keys(authOpts).length > 0) {
     const authEntities = Object.fromEntries(
@@ -72,8 +72,7 @@ async function bootApp(t, authOpts = {}) {
         .map((decl) => [decl.name, app.entity(decl)]),
     );
     authBasePath = '/auth2';
-    app.mount(authBasePath, authRoutes({
-      entities: authEntities,
+    app.mount(authBasePath, authRoutes({ openRegistration: true,      entities: authEntities,
       db: app.db,
       ...authOpts,
     }));
@@ -789,7 +788,7 @@ test('invitation createdAt is stored as ISO string (#247) and expiresAt validate
   });
   membership(Project, { member: { can: [read] } });
 
-  const app = workbench({ db: ':memory:', entities: [Project] }).auth().mount('/projects', Project);
+  const app = workbench({ db: ':memory:', entities: [Project] }).auth({ openRegistration: true }).mount('/projects', Project);
   app.listen(0);
   await app.ready;
   const { port } = app.httpServer.address();

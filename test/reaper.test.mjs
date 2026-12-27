@@ -381,7 +381,7 @@ test('e2e: while-fails — row with mismatched status stays unchanged (DENIED)',
 });
 
 // ============================================================
-// Session expiry: schedule.at(expiresAt) → remove
+// Session expiry: schedule.after(expiresAt, 7d) → remove
 // ============================================================
 test('Session: startClockTriggers fires remove for expired sessions', () => {
   const db = frameworkDb();
@@ -389,10 +389,13 @@ test('Session: startClockTriggers fires remove for expired sessions', () => {
   const now = Date.now();
   db.prepare(
     'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run('s1', 'tok1', 'user', 'alice', now - 8 * 86_400_000, now - 1000);
+  ).run('s1', 'tok1', 'user', 'alice', now - 15 * 86_400_000, now - 8 * 86_400_000);
   db.prepare(
     'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
   ).run('s2', 'tok2', 'user', 'bob', now, now + 86_400_000);
+  db.prepare(
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('s3', 'tok3', 'user', 'carol', now - 86_400_000, now - 1000);
 
   const calls = [];
   const clock = startClockTriggers({
@@ -400,7 +403,7 @@ test('Session: startClockTriggers fires remove for expired sessions', () => {
   });
   clock.stop();
   const sessionCalls = calls.filter((c) => c.type.startsWith('Session.'));
-  assert.equal(sessionCalls.length, 1, 'only the expired session fires');
+  assert.equal(sessionCalls.length, 1, 'only the session past its retention week fires');
   assert.equal(sessionCalls[0].payload.id, 's1');
   assert.equal(sessionCalls[0].type, 'Session.remove');
 });
@@ -413,7 +416,7 @@ test('e2e: expired session is deleted by clock-dispatch', async (t) => {
   const now = Date.now();
   db.prepare(
     'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run('s1', 'tok-expired', 'user', 'alice', now - 8 * 86_400_000, now - 1000);
+  ).run('s1', 'tok-expired', 'user', 'alice', now - 15 * 86_400_000, now - 8 * 86_400_000);
   db.prepare(
     'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
   ).run('s2', 'tok-fresh', 'user', 'bob', now, now + 86_400_000);
@@ -463,7 +466,7 @@ test('Session expiry scheduler allowance remains bound to its declared source an
   const now = Date.now();
   db.prepare(
     'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run('expired', 'tok-expired', 'user', 'alice', now - 8 * 86_400_000, now - 1000);
+  ).run('expired', 'tok-expired', 'user', 'alice', now - 15 * 86_400_000, now - 8 * 86_400_000);
   db.prepare(
     'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
   ).run('fresh', 'tok-fresh', 'user', 'bob', now, now + 86_400_000);

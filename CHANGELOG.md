@@ -17,6 +17,10 @@ and tag are assigned at the next release.
 
 ### Changed
 
+- **Expired sessions are kept for a week** before the reaper removes them, so
+  `resolveSession` can still answer `expired`. They are denied at request time
+  as before.
+
 - Package split (breaking for tarball consumers): `workbench/client` is now
   `@workbench/client` and `workbench/annotated-text*` are now
   `@workbench/annotated-text` (+ `/annotated-text-coords`,
@@ -27,6 +31,12 @@ and tag are assigned at the next release.
   (see `docs/package-split.md`). In-repo imports are unaffected.
 
 ### Added
+
+- **Identity writes that join your transaction**: `createAuthIdentityApi(db).writes`
+  has synchronous `createAccount` (keeps the caller's id), `setPasswordHash`,
+  `deleteAccount`, `createSession`, `extendSession`, `endSession` and
+  `revokeSessions`. `verifyPassword` checks a password at the same cost for an
+  unknown account, and an active `resolveSession` result carries `expiresAt`.
 
 - Grant-checked grouped aggregate reads: `compileQueryAggregate(input, entity)`
   and `executeQueryAggregate(db, entity, principal, compiled)` over one compiled

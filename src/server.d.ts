@@ -922,8 +922,71 @@ export type BlobFieldDeclaration = Readonly<{
 export function compileBlobCensus(input: BlobCensusInput): BlobCensus;
 export const EMPTY_BLOB_CENSUS: BlobCensus;
 
+/** Upload limits for blobs (src/blob-quota.ts). An unset byte or count limit is not enforced. */
+export interface BlobQuotaLimits {
+  /** Largest single file in bytes. Defaults to the store's maxBytes (50 MiB). */
+  maxFileBytes?: number;
+  /** Bytes all owners and scopes may hold together. */
+  maxTotalBytes?: number;
+  /** Bytes one scope (for example one project) may hold. */
+  maxScopeBytes?: number;
+  /** Bytes one owner may hold across all scopes. */
+  maxOwnerBytes?: number;
+  /** Upload sessions and single-request uploads one owner may run at once. */
+  maxConcurrentUploads?: number;
+  /** Milliseconds an open upload session may wait for finalize or abort. Defaults to 24 hours. */
+  sessionTtlMs?: number;
+}
+
+/** A resumable upload session as its owner sees it. */
+export interface UploadSessionView {
+  id: string;
+  ownerId: string;
+  scope: string | null;
+  filename: string;
+  contentType: string;
+  expectedSize: number;
+  receivedBytes: number;
+  expectedSha256: string | null;
+  status: 'open' | 'finalized' | 'aborted' | 'expired';
+  blobId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface CreateUploadSessionInput {
+  ownerId: string;
+  scope?: string | null;
+  filename: string;
+  contentType?: string;
+  expectedSize: number;
+  expectedSha256?: string | null;
+}
+
+export interface AppendUploadChunkInput {
+  id: string;
+  ownerId: string;
+  /** Byte position where this chunk starts. Must equal the session's receivedBytes. */
+  offset: number;
+  bytes: Buffer;
+}
+
+export interface UploadSessionOptions {
+  coordinate?: <T>(fn: () => T | Promise<T>) => Promise<T>;
+}
+
 export interface BlobStore {
   safeId(id: unknown): void;
+  /** Byte and concurrency limits for uploads (blob quotas). */
+  readonly quota: { readonly limits: Readonly<BlobQuotaLimits> };
+  createUploadSession(input: CreateUploadSessionInput, options?: UploadSessionOptions): Promise<UploadSessionView>;
+  /** Reads a session the owner made. Any other owner gets the same 404 as a missing session. */
+  getUploadSession(id: string, ownerId: string): UploadSessionView;
+  appendUploadChunk(input: AppendUploadChunkInput, options?: UploadSessionOptions): Promise<UploadSessionView>;
+  finalizeUploadSession(id: string, ownerId: string, options?: UploadSessionOptions): Promise<{ id: string; md5: string; sha256: string; size: number; mime: string | null }>;
+  abortUploadSession(id: string, ownerId: string, options?: UploadSessionOptions): Promise<UploadSessionView>;
+  reapExpiredUploadSessions(options?: UploadSessionOptions): Promise<{ expired: number; removedFiles: number }>;
   upload(options?: {
     bytes: string | Uint8Array;
     mime?: string;
@@ -1684,6 +1747,8 @@ export function createBlobStore(options: {
    * declare free space refuses uploads.
    */
   lowDiskHeadroomBytes?: number;
+  /** Upload limits (blob quotas). `maxFileBytes` replaces `maxBytes` when set. */
+  quotas?: BlobQuotaLimits;
 }): BlobStore;
 
 // ---------------------------------------------------------------------------

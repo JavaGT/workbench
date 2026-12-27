@@ -27,6 +27,7 @@ import { familyCheckpointCodecViaContribution } from './strategy/index.ts';
 import { addMissingColumns, tableExists } from './workbench-migration-columns.ts';
 import { JOB_ATTEMPT_MIGRATIONS, JOB_QUEUE_MIGRATIONS } from './workbench-migrations-jobs.ts';
 import { AUTH_MIGRATIONS } from './workbench-migrations-auth.ts';
+import { BLOB_UPLOAD_MIGRATIONS } from './workbench-migrations-blobs.ts';
 
 // The package version that supplies the lane, recorded per ledger row. Keep in
 // sync with package.json when releasing.
@@ -448,6 +449,8 @@ export const WORKBENCH_MIGRATIONS: readonly Migration[] = Object.freeze([
   ...JOB_QUEUE_MIGRATIONS,
   ...AUTH_MIGRATIONS,
   ...JOB_ATTEMPT_MIGRATIONS,
+  // Keep last: the newest version (v14) must be the final entry.
+  ...BLOB_UPLOAD_MIGRATIONS,
 ]);
 
 // The reserved `workbench` lane is internal-only via internal.ts.

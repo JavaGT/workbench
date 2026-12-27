@@ -34,6 +34,28 @@ const AUTH_COMPILED_OBJECT_NAMES = ['idx_Session_schedule_expiresAt'] as const;
 // names the package owns derives them from these declarations.
 // ---------------------------------------------------------------------------
 
+// Resumable blob upload sessions (blob-resumable.ts). The migration in
+// workbench-migrations-blobs.ts runs this same text for legacy databases.
+export const BLOB_UPLOAD_SESSION_DDL: readonly string[] = Object.freeze([
+  `CREATE TABLE IF NOT EXISTS _BlobUploadSession (
+  id TEXT PRIMARY KEY,
+  ownerId TEXT NOT NULL,
+  scope TEXT,
+  filename TEXT NOT NULL,
+  contentType TEXT NOT NULL,
+  expectedSize INTEGER NOT NULL,
+  receivedBytes INTEGER NOT NULL DEFAULT 0,
+  expectedSha256 TEXT,
+  status TEXT NOT NULL CHECK (status IN ('open', 'finalized', 'aborted', 'expired')),
+  blobId TEXT,
+  createdAt TEXT NOT NULL,
+  updatedAt TEXT NOT NULL,
+  expiresAt TEXT NOT NULL
+);`,
+  'CREATE INDEX IF NOT EXISTS idx_blob_upload_owner_status ON _BlobUploadSession(ownerId, status);',
+  'CREATE INDEX IF NOT EXISTS idx_blob_upload_status_expiry ON _BlobUploadSession(status, expiresAt);',
+]);
+
 export const FRAMEWORK_DDL_BEFORE_CURSORS: readonly string[] = Object.freeze([
   `CREATE TABLE IF NOT EXISTS BlobStore (
   id TEXT PRIMARY KEY,
@@ -46,9 +68,12 @@ export const FRAMEWORK_DDL_BEFORE_CURSORS: readonly string[] = Object.freeze([
   replacedBy TEXT,
   replacedAt TEXT,
   cleanupError TEXT,
-  cleanupAttempts INTEGER NOT NULL DEFAULT 0
+  cleanupAttempts INTEGER NOT NULL DEFAULT 0,
+  ownerId TEXT,
+  scope TEXT
 );`,
   'CREATE INDEX IF NOT EXISTS idx_blob_status ON BlobStore(status);',
+  ...BLOB_UPLOAD_SESSION_DDL,
   `CREATE TABLE IF NOT EXISTS _OperationalConsumerDeclaration (
   name TEXT PRIMARY KEY,
   declarationFingerprint TEXT NOT NULL

@@ -2298,7 +2298,7 @@ export interface WorkbenchOptions {
     up(db: WorkbenchDatabase): void;
   }>[];
   jobs?: Readonly<Record<string, unknown>>;
-  blobs?: Readonly<Record<string, unknown>>;
+  blobs?: Readonly<Record<string, unknown>> & { quotas?: BlobQuotaLimits };
   log?: Readonly<Record<string, unknown>>;
   /** Pending-blob sweep cadence in milliseconds; must be finite and > 0. */
   blobReapIntervalMs?: number;
@@ -3304,3 +3304,57 @@ export function queryFamilyChangedSince(
 ): QueryInvalidationSignal;
 
 export default function workbench(options?: WorkbenchOptions): WorkbenchApp;
+
+/** Upload limits for blobs (src/blob-quota.ts). An unset byte or count limit is not enforced. */
+export interface BlobQuotaLimits {
+  /** Largest single file in bytes. Defaults to the store's maxBytes (50 MiB). */
+  maxFileBytes?: number;
+  /** Bytes all owners and scopes may hold together. */
+  maxTotalBytes?: number;
+  /** Bytes one scope (for example one project) may hold. */
+  maxScopeBytes?: number;
+  /** Bytes one owner may hold across all scopes. */
+  maxOwnerBytes?: number;
+  /** Upload sessions and single-request uploads one owner may run at once. */
+  maxConcurrentUploads?: number;
+  /** Milliseconds an open upload session may wait for finalize or abort. Defaults to 24 hours. */
+  sessionTtlMs?: number;
+}
+
+/** A resumable upload session as its owner sees it. */
+export interface UploadSessionView {
+  id: string;
+  ownerId: string;
+  scope: string | null;
+  filename: string;
+  contentType: string;
+  expectedSize: number;
+  receivedBytes: number;
+  expectedSha256: string | null;
+  status: 'open' | 'finalized' | 'aborted' | 'expired';
+  blobId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface CreateUploadSessionInput {
+  ownerId: string;
+  scope?: string | null;
+  filename: string;
+  contentType?: string;
+  expectedSize: number;
+  expectedSha256?: string | null;
+}
+
+export interface AppendUploadChunkInput {
+  id: string;
+  ownerId: string;
+  /** Byte position where this chunk starts. Must equal the session's receivedBytes. */
+  offset: number;
+  bytes: Buffer;
+}
+
+export interface UploadSessionOptions {
+  coordinate?: <T>(fn: () => T | Promise<T>) => Promise<T>;
+}

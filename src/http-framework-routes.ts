@@ -12,7 +12,7 @@
 export type { FrameworkApp, FrameworkRequest } from './http-routes-shared.ts';
 export type { BlobUploadRouteOptions } from './http-routes-blobs.ts';
 export { handleResyncRoute } from './http-routes-resync.ts';
-export { handleBlobUploadRoute, handleBlobReadRoute } from './http-routes-blobs.ts';
+export { handleBlobUploadRoute, handleBlobRoute, handleBlobReadRoute } from './http-routes-blobs.ts';
 export { workerMachinePrincipal, handleJobRoute } from './http-routes-jobs.ts';
 export { handleClientSdkRoute } from './http-routes-sdk.ts';
 export {

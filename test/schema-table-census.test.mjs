@@ -13,6 +13,7 @@ test('frameworkTableNames is a frozen, sorted, duplicate-free array of persisten
 
   const expected = [
     '_ActionReceipt',
+    '_BlobUploadSession',
     '_CommittedRevision',
     '_CompositeChange',
     '_CompositeChangeCursor',

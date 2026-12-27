@@ -1,62 +1,32 @@
-// blob-store.mjs — durable blob storage with pending/adopted lifecycle.
+// blob-store.ts: durable blob storage with a pending → adopted → final lifecycle.
 //
-// WRITE-COORDINATOR RED-LINE (S1/A5): blob METADATA writes enter through the
-// platform write coordinator (write-queue.ts) via the CALLER'S coordinated
-// transaction — never a transaction this module opens itself. `adopt` takes a
-// db/txn handle and runs its UPDATE in that (already coordinated) transaction;
-// `upload` is invoked from callers inside a coordinator turn (the /blobs HTTP
-// route wraps it in .run; the pending-blob staged write is already inside
-// .run), and `discard`/`discardPending`/`reap` are likewise called only from
-// coordinated framework paths (pending-blob lifecycle, the blob reaper sweep).
-// This module issues no BEGIN/COMMIT/ROLLBACK and owns no transaction control
-// of its own.
+// Metadata lives in the BlobStore table. Bytes live in an injected byte store
+// (fsBlobs by default; any object that fits the ByteStore interface works).
+// Metadata writes go through the platform write coordinator. Callers run
+// `upload`, `recordPending`, `adopt`, `discard`, and `reap` inside their own
+// coordinated turn. This module opens no transaction of its own.
 //
-// Upload writes atomically to a pending slot with computed hashes, then records
-// a 'pending' row. Caller adopts in their txn (status → 'adopted'), then
-// finalizes out-of-band (promote pending → final) via the cursor-backed
-// blob-finalize consumer (blob-lifecycle.mjs) — crash recovery for a missed
-// finalize replays from committed events, not from a reaper scan. The reaper
-// here sweeps orphans/danglers and row-less torn pending files (#132): bytes
-// with no committed-event trail to replay from (an abandoned upload, or bytes
-// a removed row no longer references).
+// An upload lands as a 'pending' row with its bytes in the pending slot. The
+// caller adopts it in its transaction (status 'adopted'). The blob-finalize
+// consumer then promotes the bytes to the final slot after commit. `reap`
+// removes orphans, danglers and torn pending slots, and routes replaced or
+// dangling generations through the recycle seam first.
 //
-// This module fuses METADATA (the BlobStore table) + LIFECYCLE (the
-// pending→adopt→finalize state machine, the reaper's orphan/dangler sweep).
-// The BYTE storage — where the bytes physically live — is delegated to an
-// injected byte store (`bytes`), defaulting to fsBlobs (seam-review §2.2). Only
-// the byte half is swappable; lifecycle + metadata are framework invariants.
-//
-// S6/A5 (workbench#94) adds: GENERATION REPLACEMENT (replace stages new bytes,
-// switchReplacement atomically switches the owning reference inside the
-// caller's coordinated turn, a failed switch leaves the old generation readable
-// and authoritative, and the reaper reclaims a replaced generation only once it
-// is unreferenced AND the named 'replaced-generation' retention elapsed);
-// DURABLE CLEANUP STATE (a failed byte deletion is recorded on the row —
-// cleanupError/cleanupAttempts — retried by the next sweep, and never reported
-// complete until the pending slot, final slot, and metadata row are verified
-// gone); RECYCLE ROUTING (replaced and dangling generations are binned through
-// the S1/A6 recycle seam BEFORE live bytes are removed, so retained backups
-// move their copies into the recoverable bin); and the LOW-DISK GUARD (new
-// uploads are refused below a configurable free-disk headroom, fail closed).
-//
-// `workbench({ blobs: { root } })` constructs fsBlobs internally (back-compat —
-// an explicit root, refused on overlap with the owned directory);
-// `workbench({ blobs: byteStore })` accepts any conforming byte-store object
-// (the deployment reality for a photos app is S3-compatible storage — a future
-// `s3Blobs({...})` implements the same interface). With NO blobs config, a
-// file-mode app's byte store roots under the owned directory's managed
-// `blobs/` + `staging/` pair (S6/A2 relocation — inside the owned directory
-// when one exists, beside the db file otherwise; a relative database path
-// makes the owned directory cwd-relative, so the root can be cwd-relative in
-// that case). A memory database uses the in-memory fake store (S6/A1).
+// Quotas and resumable uploads: blob-quota.ts counts owner, scope and total
+// bytes. blob-resumable.ts runs upload sessions. Both are exposed on the store.
+// A failed byte removal is recorded on the row (cleanupError) and retried.
+// New uploads are refused below the free-disk headroom (fail closed).
 
 import { createHash, randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
+import { join } from 'node:path';
 import { BlobSlotNotFoundError, fsBlobs, hasPathFor, type ByteStore, type ByteStoreCapabilities, type PendingSlotEntry } from './fs-blobs.ts';
 import type { BlobCensus } from './blob-census.ts';
 import type { DbHandle } from './driver.ts';
 import { isReferenced, prepareReferenceQueries } from './blob-reference-queries.ts';
 import { getLog } from './log.ts';
+import { createBlobQuota, type BlobQuota, type BlobQuotaLimits } from './blob-quota.ts';
+import { createResumableUploads, RESUMABLE_UPLOAD_DIRECTORY, type ResumableUploads } from './blob-resumable.ts';
 
 /** Default maximum upload size in bytes for streaming uploads (50 MiB). */
 export const DEFAULT_BLOB_MAX_BYTES = 50 * 1024 * 1024;
@@ -130,8 +100,10 @@ export interface BlobReapOptions {
   recycle?: BlobRecycleSeam;
 }
 
-export interface BlobStore {
+export interface BlobStore extends ResumableUploads {
   safeId(id: unknown): void;
+  /** Byte and concurrency limits for uploads, and the in-flight single-upload holds. */
+  readonly quota: BlobQuota;
   upload(options?: BlobUploadOptions): UploadedBlob;
   adopt(dbOrTxn: Pick<DbHandle, 'prepare'>, id: string): { adopted: number };
   finalize(id: string): string;
@@ -189,7 +161,7 @@ export interface BlobStore {
   recordPending(
     id: string,
     attested: { byteLength: number; sha256: string; md5: string },
-    options?: { mime?: string | null },
+    options?: { mime?: string | null; ownerId?: string | null; scope?: string | null },
   ): UploadedBlob;
   /**
    * Remove ONLY the pending byte-store slot (no SQLite mutation). Used to
@@ -300,6 +272,8 @@ export interface BlobStoreOptions {
    * mid-stream by stagePendingStream / writePendingStream and POST /blobs.
    */
   maxBytes?: number;
+  /** Upload limits (blob-quota.ts). `maxFileBytes` replaces `maxBytes` when set. */
+  quotas?: BlobQuotaLimits;
 }
 
 // The failure a durable byte store throws when free space is below (or
@@ -311,7 +285,7 @@ function lowDiskError(): Error & { code: string } {
   return Object.assign(new Error(BLOB_STORAGE_UNDER_DISK_LIMIT), { code: BLOB_STORAGE_UNDER_DISK_LIMIT });
 }
 
-export function createBlobStore({ root, stagingRoot, db, bytes, lowDiskHeadroomBytes = 0, maxBytes }: BlobStoreOptions): BlobStore {
+export function createBlobStore({ root, stagingRoot, db, bytes, lowDiskHeadroomBytes = 0, maxBytes, quotas }: BlobStoreOptions): BlobStore {
   // The byte store owns where bytes live (node:fs by default; S3 later). It is
   // the ONLY seam for byte storage — every read/write/remove/finalize goes
   // through it. `root` is accepted for back-compat (`blobs: { root }`): when no
@@ -319,7 +293,7 @@ export function createBlobStore({ root, stagingRoot, db, bytes, lowDiskHeadroomB
   // be passed directly as `root`'s replacement once a caller hands a store in.
   const store: ByteStore = bytes
     ?? fsBlobs(stagingRoot ? { root: root as string, stagingRoot } : { root: root as string });
-  const configuredMaxBytes = maxBytes ?? store.maxBytes ?? DEFAULT_BLOB_MAX_BYTES;
+  const configuredMaxBytes = quotas?.maxFileBytes ?? maxBytes ?? store.maxBytes ?? DEFAULT_BLOB_MAX_BYTES;
   if (!Number.isFinite(configuredMaxBytes) || configuredMaxBytes < 0) {
     throw new Error('invalid maxBytes');
   }
@@ -342,10 +316,10 @@ export function createBlobStore({ root, stagingRoot, db, bytes, lowDiskHeadroomB
 
   // The metadata half shared by both upload paths: one 'pending' BlobStore row
   // for bytes that already landed (or, for upload, were just written).
-  function recordPendingRow(blobId: string, attested: { byteLength: number; md5: string; sha256: string }, mime: string | null): void {
+  function recordPendingRow(blobId: string, attested: { byteLength: number; md5: string; sha256: string }, mime: string | null, ownerId: string | null, scope: string | null): void {
     db.prepare(
-      'INSERT INTO BlobStore (id, status, md5, sha256, size, mime, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    ).run(blobId, 'pending', attested.md5, attested.sha256, attested.byteLength, mime, new Date().toISOString());
+      'INSERT INTO BlobStore (id, status, md5, sha256, size, mime, createdAt, ownerId, scope) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(blobId, 'pending', attested.md5, attested.sha256, attested.byteLength, mime, new Date().toISOString(), ownerId, scope);
   }
 
   function upload({ bytes: uploadBytes, mime, id }: BlobUploadOptions = { bytes: undefined as never }) {
@@ -366,7 +340,7 @@ export function createBlobStore({ root, stagingRoot, db, bytes, lowDiskHeadroomB
 
     writePending(blobId, uploadBytes);
     try {
-      recordPendingRow(blobId, { byteLength: uploadBytes.length, md5, sha256 }, mime ?? null);
+      recordPendingRow(blobId, { byteLength: uploadBytes.length, md5, sha256 }, mime ?? null, null, null);
     } catch (error) {
       // This invocation created the slot, so remove only its uncommitted bytes.
       try { if (exists(blobId, { pending: true })) remove(blobId, { pending: true }); } catch {}
@@ -443,11 +417,11 @@ export function createBlobStore({ root, stagingRoot, db, bytes, lowDiskHeadroomB
   function recordPending(
     id: string,
     attested: { byteLength: number; sha256: string; md5: string },
-    { mime = null }: { mime?: string | null } = {},
+    { mime = null, ownerId = null, scope = null }: { mime?: string | null; ownerId?: string | null; scope?: string | null } = {},
   ): UploadedBlob {
     safeId(id);
     const normalizedMime = mime ?? null;
-    recordPendingRow(id, attested, normalizedMime);
+    recordPendingRow(id, attested, normalizedMime, ownerId, scope);
     return { id, md5: attested.md5, sha256: attested.sha256, size: attested.byteLength, mime: normalizedMime };
   }
 
@@ -648,6 +622,7 @@ export function createBlobStore({ root, stagingRoot, db, bytes, lowDiskHeadroomB
   }
 
   async function reap({ ttl, census, replacedRetentionMs, recycle }: BlobReapOptions): Promise<{ orphans: number; danglers: number }> {
+    await uploads.reapExpiredUploadSessions();
     const now = Date.now();
     let orphans = 0;
     let danglers = 0;
@@ -810,9 +785,18 @@ export function createBlobStore({ root, stagingRoot, db, bytes, lowDiskHeadroomB
   const internalHandle: BlobStoreInternalHandle = {};
   if (hasPathFor(store)) internalHandle._pathFor = store.pathFor;
 
+  const quota = createBlobQuota({ db, limits: quotas ?? {}, defaultMaxFileBytes: configuredMaxBytes });
+  const uploads = createResumableUploads({
+    db,
+    stagingDir: root ? join(root, RESUMABLE_UPLOAD_DIRECTORY) : null,
+    quota,
+    blobs: { stagePendingStream: stagePendingStreamBytes, recordPending, removePendingSlot, discardPending, stat },
+  });
   return {
     safeId,
     upload,
+    quota,
+    ...uploads,
     adopt,
     finalize,
     readRange: readRangeBytes,

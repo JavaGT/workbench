@@ -9,7 +9,6 @@ import { rawRow } from './entity/query.ts';
 import type { CrudEntity } from './http-crud-dispatch.ts';
 import { BodyError, readRawBody } from './http-body.ts';
 import { collapseForAdmission, anonymous, type Principal } from './principal.ts';
-import { requireUser } from './route-gate.ts';
 import {
   createAuthorizationAdapter,
   type AuthorizationAdapter,
@@ -18,6 +17,7 @@ import {
 } from './authorization-adapter.ts';
 import { mayReadField } from './field-admission.ts';
 import { BlobTooLargeError } from './fs-blobs.ts';
+import { admitBlobCaller, handleBlobUploadSessionRoute, rejectBlobUploadError } from './http-routes-blob-uploads.ts';
 import { DEFAULT_BLOB_MAX_BYTES, type UploadedBlob } from './blob-store.ts';
 import { sendOpaqueBlobDenial, serveAuthorizedBlob } from './authorized-blob-read.ts';
 import {
@@ -27,8 +27,6 @@ import {
   routeAuthorization,
   firstHeaderString,
   requestBodyAsyncIterable,
-  DEFAULT_QUERY_AUTHORIZATION,
-  admitQueryGate,
 } from './http-routes-shared.ts';
 
 // Framework-owned blob upload endpoint (spec #2, eng-review Walk 1b, #287). NOT
@@ -64,25 +62,24 @@ export async function handleBlobUploadRoute(
   options?: BlobUploadRouteOptions,
 ): Promise<boolean> {
   const url = new URL(req.url ?? '/', 'http://localhost');
+  if (url.pathname.startsWith('/blobs/uploads')) return handleBlobUploadSessionRoute(app, req, res, principal);
   if (url.pathname !== '/blobs' || req.method !== 'POST') return false;
   if (!app || !app.blobs) return false;
-  // Route gate (requireUser) through the ONE authorization engine. A custom app
-  // adapter owns route admission here exactly as it owns REST/query admission;
-  // the identity check alone let an adapter-denied principal upload bytes. Keep
-  // the id-less-shape refusal as gate INPUT validation (a malformed pre-#79
-  // principal must never count as a user), then let the adapter decide.
-  if (!principal || principal.id == null) {
-    reject(res, 401, 'unauthorized');
-    return true;
-  }
-  const uploadPrincipal = collapseForAdmission(principal);
-  const uploadAuthorization = routeAuthorization(app) ?? DEFAULT_QUERY_AUTHORIZATION;
-  if (!await admitQueryGate(uploadAuthorization, requireUser(), uploadPrincipal)) {
-    reject(res, 401, 'unauthorized');
-    return true;
-  }
+  const caller = await admitBlobCaller(app, principal, res);
+  if (!caller) return true;
+  const owner = { ownerId: String(caller.id), scope: url.searchParams.get('scope') || null };
+  return storeDirectBlob(app, req, res, owner, resolveBlobUploadMaxBytes(app, options));
+}
 
-  const maxBytes = resolveBlobUploadMaxBytes(app, options);
+// Single-request upload (POST /blobs). The upload holds its bytes in the quotas
+// before it reads the body, and releases the hold once it settles (blob-quota.ts).
+async function storeDirectBlob(
+  app: FrameworkApp,
+  req: FrameworkRequest,
+  res: HttpResponseLike,
+  owner: { ownerId: string; scope: string | null },
+  maxBytes: number,
+): Promise<boolean> {
   const rawReq = req.raw ?? req;
   const declaredLengthHeader = firstHeaderString(rawReq.headers['content-length']);
   const declaredLength = declaredLengthHeader ? Number(declaredLengthHeader) : NaN;
@@ -91,12 +88,35 @@ export async function handleBlobUploadRoute(
     reject(res, 413, `blob exceeds ${maxBytes} bytes`);
     return true;
   }
+  const blobs = app.blobs!;
+  let releaseHold: () => void = () => {};
+  try {
+    releaseHold = blobs.quota?.reserveDirectUpload({
+      ...owner,
+      bytes: Number.isSafeInteger(declaredLength) ? declaredLength : maxBytes,
+    }) ?? releaseHold;
+  } catch (error) {
+    return rejectBlobUploadError(res, error);
+  }
+  try {
+    return await streamDirectBlob(req, res, blobs, app.writeCoordinator, owner, maxBytes);
+  } finally {
+    releaseHold();
+  }
+}
 
+async function streamDirectBlob(
+  req: FrameworkRequest,
+  res: HttpResponseLike,
+  blobs: NonNullable<FrameworkApp['blobs']>,
+  coordinator: FrameworkApp['writeCoordinator'],
+  owner: { ownerId: string; scope: string | null },
+  maxBytes: number,
+): Promise<boolean> {
+  const rawReq = req.raw ?? req;
   const mime = (firstHeaderString(rawReq.headers['content-type']) || 'application/octet-stream')
     .split(';')[0]
     .trim() || 'application/octet-stream';
-  const coordinator = app.writeCoordinator;
-  const blobs = app.blobs;
 
   // Streaming upload path (#287): stream chunks directly to disk + hash
   // OUTSIDE app.writeCoordinator.run(...), then acquire the coordinator ONLY
@@ -121,7 +141,7 @@ export async function handleBlobUploadRoute(
     }
     let meta: UploadedBlob;
     try {
-      const register = () => blobs.recordPending!(blobId, attested, { mime });
+      const register = () => blobs.recordPending!(blobId, attested, { mime, ...owner });
       meta = coordinator ? await coordinator.run(register) : register();
     } catch (err) {
       try { blobs.removePendingSlot?.(blobId); } catch {}
@@ -180,6 +200,20 @@ export async function handleBlobUploadRoute(
     : blobs.upload({ bytes, mime });
   sendJson(res, 201, meta);
   return true;
+}
+
+// One entry point for GET, HEAD, PATCH and DELETE under /blobs/. The reserved
+// `uploads` segment belongs to resumable upload sessions; every other path is an
+// authorized blob read.
+export function handleBlobRoute(
+  app: FrameworkApp | null | undefined,
+  req: FrameworkRequest,
+  res: HttpResponseLike,
+  principal: Principal | null | undefined,
+): Promise<boolean> {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  if (url.pathname.startsWith('/blobs/uploads')) return handleBlobUploadSessionRoute(app, req, res, principal);
+  return handleBlobReadRoute(app, req, res, principal);
 }
 
 // Per-app cache of the compiled SQL scopeFilter AuthorizationAdapter used by

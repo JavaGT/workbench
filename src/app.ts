@@ -81,6 +81,7 @@ import { makeMountable } from './router.ts';
 import { router } from './router-factory.ts';
 export { router };
 import './auth/auth-plugin.ts';
+import type { BlobQuotaLimits } from './blob-quota.ts';
 
 /**
  * The minimal registry `POST /search` executes (issue #312). The framework's
@@ -115,7 +116,7 @@ interface WorkbenchOptions {
    * `app.search(registry)` overrides it after construction.
    */
   search?: SearchRegistry;
-  blobs?: ByteStore | { root?: string };
+  blobs?: ByteStore | { root?: string; quotas?: BlobQuotaLimits };
   requireEnv?: readonly string[];
   migrations?: readonly Migration[];
   maintenanceSteps?: readonly SchemaMaintenanceStep[];
@@ -569,7 +570,7 @@ export default function workbench({
       // S6/A5 #5: the app's low-disk headroom travels with the store so the
       // /blobs upload route and the pending-blob stage both refuse new uploads
       // below the threshold (fail closed on an undeclaring durable backend).
-      const blobStoreOptions = { lowDiskHeadroomBytes: app._maintenance.blobLowDiskHeadroomBytes };
+      const blobStoreOptions = { lowDiskHeadroomBytes: app._maintenance.blobLowDiskHeadroomBytes, quotas: blobOpts && !isByteStore(blobOpts) ? blobOpts.quotas : undefined };
       if (blobOpts && isByteStore(blobOpts)) {
         app.blobs = createBlobStore({ db: handle, bytes: blobOpts, ...blobStoreOptions });
       } else if (blobRoot) {

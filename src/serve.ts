@@ -51,7 +51,7 @@ import { createResponseFacade } from './http-response-factory.ts';
 import { dispatchCrud } from './http-crud-dispatch.ts';
 import { failure } from './outcome.ts';
 import { sendFailure, type SendJson } from './http-failure.ts';
-import { handleResyncRoute, handleBlobUploadRoute, handleBlobReadRoute, handleJobRoute, handleClientSdkRoute, handleQueryRoute, handleQueryFamilyRoute, handleSearchRoute, handleQueryInvalidationRoute } from './http-framework-routes.ts';
+import { handleResyncRoute, handleBlobUploadRoute, handleBlobRoute, handleJobRoute, handleClientSdkRoute, handleQueryRoute, handleQueryFamilyRoute, handleSearchRoute, handleQueryInvalidationRoute } from './http-framework-routes.ts';
 import { handleApplicationActionHttp } from './application-action-http.ts';
 
 // sendJson's strict Http response param is wider than the transport's loose
@@ -344,11 +344,11 @@ export function makeRequestHandler(source: any, { principalOf = anonymousPrincip
         return handled || responseHasStarted(res);
       },
     },
-    // Authorized blob read: GET/HEAD /blobs/:entity/:id/:field (#287)
+    // Authorized blob read (GET/HEAD /blobs/:entity/:id/:field, #287) and resumable upload sessions (#478)
     {
-      match: (req: any, url: URL) => isApp && (req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/blobs/'),
+      match: (req: any, url: URL) => isApp && ['GET', 'HEAD', 'PATCH', 'DELETE'].includes(req.method) && url.pathname.startsWith('/blobs/'),
       handle: async (req: any, res: any) => {
-        const handled = await handleBlobReadRoute(source, req, res, principalOfAdmitted(req));
+        const handled = await handleBlobRoute(source, req, res, principalOfAdmitted(req));
         return handled || responseHasStarted(res);
       },
     },

@@ -3,6 +3,7 @@
 // owns its import validation, v9 authoring operations, history compensation,
 // retirement erasure, and declaration-derived annotation actions.
 
+import { declaresGeometryKind } from './annotated-text-anchor.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   ValidationError,
@@ -611,7 +612,7 @@ export function assertAnnotatedTextImportPayload(name: string, fieldName: string
     try { assertWellFormedText(block.text); } catch (error: any) {
       throw new ValidationError(`${name}.${fieldName} annotated-text import blocks[${i}].text ${error.message}`);
     }
-    if (block.text.length === 0) {
+    if (block.text.length === 0 && !declaresGeometryKind(descriptor.annotations ?? [])) {
       throw new ValidationError(`${name}.${fieldName} annotated-text import has an empty text block`);
     }
     if (block.fields !== undefined) {
@@ -677,7 +678,7 @@ export function assertAnnotatedTextImportPayload(name: string, fieldName: string
     canonicalBlocks.push(Object.freeze({
       id: randomUUID(),
       text: block.text,
-      fields: Object.freeze(fields),
+      fields: block.text.length === 0 && Object.keys(fields).length === 0 ? null : Object.freeze(fields),
       measurements: Object.freeze(measurements),
     }));
   }

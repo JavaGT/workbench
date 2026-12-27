@@ -31,6 +31,7 @@ import {
   utf8ByteLength,
 } from './annotated-text-region-limits.ts';
 import { isObjectRecord } from './object-record.ts';
+import { parseGeometryAnchor, type AnnotatedTextGeometryAnchor } from './annotated-text-anchor.ts';
 
 export const OPERATED_FACT_KEYS = [
   'actorId',
@@ -295,6 +296,8 @@ const RANGE_KEYS = ['end', 'start'] as const;
 const RANGE_SET_KEYS = ['annotationId', 'kind', 'ranges'] as const;
 const REMOVE_KEYS = ['annotationId', 'kind'] as const;
 const CREATE_KEYS = ['annotation', 'kind', 'ranges'] as const;
+const CREATE_WITH_ANCHOR_KEYS = ['anchor', 'annotation', 'kind', 'ranges'] as const;
+const ANCHOR_SET_KEYS = ['anchor', 'annotationId', 'kind'] as const;
 const CREATE_ANNOTATION_KEYS = ['family', 'fields', 'id', 'protectedTargetIds'] as const;
 
 function parseV16Range(value: unknown, entity: string, field: string): Readonly<{ start: number; end: number }> {
@@ -377,13 +380,33 @@ function parseV16Transition(value: unknown, entity: string, field: string, seenI
     return Object.freeze({ kind: 'remove', annotationId });
   }
   if (kind === 'create') {
-    if (!exactKeys(value, CREATE_KEYS)) invalidEnvelope(entity, field, 16);
+    const withAnchor = Object.hasOwn(value, 'anchor');
+    if (!exactKeys(value, withAnchor ? CREATE_WITH_ANCHOR_KEYS : CREATE_KEYS)) invalidEnvelope(entity, field, 16);
     const annotation = parseV16CreateAnnotation(value.annotation, entity, field);
     if (seenIds.has(annotation.id)) invalidEnvelope(entity, field, 16);
     seenIds.add(annotation.id);
-    return Object.freeze({ kind: 'create', annotation, ranges: parseV16Ranges(value.ranges, entity, field) });
+    const ranges = parseV16Ranges(value.ranges, entity, field);
+    if (!withAnchor) return Object.freeze({ kind: 'create', annotation, ranges });
+    if (ranges.length > 0) invalidEnvelope(entity, field, 16);
+    return Object.freeze({ kind: 'create', annotation, ranges, anchor: parseV16Anchor(value.anchor, entity, field) });
+  }
+  if (kind === 'anchor.set') {
+    if (!exactKeys(value, ANCHOR_SET_KEYS)) invalidEnvelope(entity, field, 16);
+    const annotationId = value.annotationId;
+    if (typeof annotationId !== 'string' || annotationId.length === 0) invalidEnvelope(entity, field, 16);
+    if (seenIds.has(annotationId)) invalidEnvelope(entity, field, 16);
+    seenIds.add(annotationId);
+    return Object.freeze({ kind: 'anchor.set', annotationId, anchor: parseV16Anchor(value.anchor, entity, field) });
   }
   invalidEnvelope(entity, field, 16);
+}
+
+function parseV16Anchor(value: unknown, entity: string, field: string): AnnotatedTextGeometryAnchor {
+  try {
+    return parseGeometryAnchor(value);
+  } catch {
+    return invalidEnvelope(entity, field, 16);
+  }
 }
 
 // V16 closed operation grammar: the v16 region.edit surface plus the complete
@@ -497,7 +520,8 @@ function parseV16Endpoint(value: unknown, entity: string, field: string): unknow
 }
 
 function parseV16WitnessImage(rawImage: unknown, entity: string, field: string, seenIds: Set<string>): RegionAnnotationImage {
-  if (!isObjectRecord(rawImage) || !exactKeys(rawImage, V16_WITNESS_IMAGE_KEYS)) invalidEnvelope(entity, field, 16);
+  const withAnchor = isObjectRecord(rawImage) && Object.hasOwn(rawImage, 'anchor');
+  if (!isObjectRecord(rawImage) || !exactKeys(rawImage, withAnchor ? V16_WITNESS_IMAGE_ANCHOR_KEYS : V16_WITNESS_IMAGE_KEYS)) invalidEnvelope(entity, field, 16);
   const image = rawImage as Record<string, unknown>;
   const { id, family, fields, protectedTargetIds, memberships, orphan, empty, cardinality, prerequisites } = image;
   if (typeof id !== 'string' || id.length === 0 || seenIds.has(id)) invalidEnvelope(entity, field, 16);
@@ -553,6 +577,8 @@ function parseV16WitnessImage(rawImage: unknown, entity: string, field: string, 
     empty,
     cardinality,
     prerequisites: Object.freeze(parsedPrerequisites),
+    // Anchor is always the last key: witness JSON compares key order.
+    ...(withAnchor ? { anchor: parseV16Anchor((rawImage as Record<string, unknown>).anchor, entity, field) } : {}),
   }) as RegionAnnotationImage;
 }
 
@@ -780,6 +806,7 @@ const V16_WITNESS_IMAGE_KEYS = [
   'prerequisites',
   'protectedTargetIds',
 ] as const;
+const V16_WITNESS_IMAGE_ANCHOR_KEYS = [...V16_WITNESS_IMAGE_KEYS, 'anchor'] as const;
 
 /** One complete bounded closure side of a v16 witness. */
 export type RegionWitnessSide = readonly RegionAnnotationImage[];

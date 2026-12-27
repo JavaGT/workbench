@@ -4,6 +4,12 @@
 
 import { compareCodepoints } from './annotated-text.ts';
 import { canonicalEndpointJSON } from './annotated-text-delete-history-shared.ts';
+import {
+  assertAnchorKindAllowed,
+  geometryAnchorJSON,
+  type AnnotatedTextAnchorKind,
+  type AnnotatedTextGeometryAnchor,
+} from './annotated-text-anchor.ts';
 import type { StoredAnnotationImage, StoredMembershipEntry } from './annotated-text-delete-history.ts';
 import {
   materializeText,
@@ -43,6 +49,7 @@ export type RegionAnnotationImage = Readonly<{
   empty: 'delete' | 'orphan';
   cardinality: 'many' | 'one';
   prerequisites: readonly Readonly<{ entity: string; id: string }>[];
+  anchor?: AnnotatedTextGeometryAnchor;
 }>;
 
 export type RegionDeclaration = Readonly<{
@@ -50,6 +57,7 @@ export type RegionDeclaration = Readonly<{
   fields: Readonly<Record<string, unknown>>;
   empty?: string;
   cardinality?: string;
+  appliesTo?: readonly AnnotatedTextAnchorKind[];
   kind?: string;
   protects?: string | null;
   /** Declared restricted placeholder for protecting families (#148 rev 2). */
@@ -99,6 +107,7 @@ function annotationDigestFields(image: RegionAnnotationImage): string[] {
   }
   fields.push(String(image.prerequisites.length));
   for (const prerequisite of image.prerequisites) fields.push(prerequisite.entity, prerequisite.id);
+  if (image.anchor) fields.push('anchor', geometryAnchorJSON(image.anchor));
   return fields;
 }
 
@@ -392,6 +401,12 @@ export function reduceRegionPostimage({
   for (const image of before) {
     const transition = named.get(image.id);
     if (transition?.kind === 'remove') continue;
+    if (image.anchor && transition?.kind !== 'range.set') {
+      if (transition?.kind === 'anchor.set') assertAnchorKindAllowed(declarationOf(declarations, image.family).appliesTo ?? ['text-range'], transition.anchor.kind);
+      next.set(image.id, transition?.kind === 'anchor.set' ? deepFreeze({ ...image, anchor: transition.anchor }) : image);
+      continue;
+    }
+    if (image.anchor || transition?.kind === 'anchor.set') throw new Error(REGION_POSTIMAGE_DISAGREES);
     if (transition?.kind === 'range.set') {
       const declared = declarationOf(declarations, image.family);
       if ((declared.cardinality ?? 'many') !== 'many') throw new Error(REGION_POSTIMAGE_DISAGREES);
@@ -471,6 +486,7 @@ export function reduceRegionPostimage({
     const declaredNames = Object.keys(declared.fields).sort();
     const suppliedNames = Object.keys(transition.annotation.fields).sort();
     if (declaredNames.join('\0') !== suppliedNames.join('\0')) throw new Error(REGION_POSTIMAGE_DISAGREES);
+    assertAnchorKindAllowed(declared.appliesTo ?? ['text-range'], transition.anchor?.kind ?? 'text-range');
     next.set(transition.annotation.id, canonicalImage({
       id: transition.annotation.id,
       family: transition.annotation.family,
@@ -481,6 +497,7 @@ export function reduceRegionPostimage({
       empty: declared.empty === 'orphan' ? 'orphan' : 'delete',
        cardinality,
       prerequisites: Object.freeze([]),
+      ...(transition.anchor ? { anchor: transition.anchor } : {}),
     }, ordering));
   }
 
@@ -506,7 +523,7 @@ export function reduceRegionPostimage({
 
 /** Lift a storage-loaded delete-history image into the region-closure shape. */
 export function regionImageFromStored(
-  image: StoredAnnotationImage & { empty?: string; cardinality?: string; orphan?: RegionOrphanImage | null },
+  image: StoredAnnotationImage & { empty?: string; cardinality?: string; orphan?: RegionOrphanImage | null; anchor?: AnnotatedTextGeometryAnchor },
   declaration?: RegionDeclaration,
   ordering: RegionCanonicalOrdering = 'codepoint',
 ): RegionAnnotationImage {
@@ -520,6 +537,7 @@ export function regionImageFromStored(
     empty: (declaration?.empty ?? image.empty) === 'orphan' ? 'orphan' : 'delete',
     cardinality: (declaration?.cardinality ?? image.cardinality) === 'one' ? 'one' : 'many',
     prerequisites: image.prerequisites,
+    ...(image.anchor ? { anchor: image.anchor } : {}),
   }, ordering);
 }
 
@@ -588,6 +606,7 @@ export function regionDeclarationFingerprint(declarations: readonly RegionDeclar
       placeholder ?? '',
       policy ?? '',
     );
+    if (declaration.appliesTo?.some((kind) => kind !== 'text-range')) fields.push('appliesTo', declaration.appliesTo.join(','));
   }
   return lengthPrefixedUtf8Digest(fields);
 }

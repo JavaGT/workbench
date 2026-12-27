@@ -2,6 +2,8 @@ import type { DbHandle } from './driver.ts';
 import { annotationDeclarationFingerprint } from './annotated-text-delete-history.ts';
 import { canonicalEndpointJSON, membershipDigest } from './annotated-text-delete-history-shared.ts';
 import { assertStructuralEndpoint } from './annotated-text-family.ts';
+import type { AnnotatedTextGeometryAnchor } from './annotated-text-anchor.ts';
+import { loadGeometryAnchors } from './annotated-text-anchor-store.ts';
 export { canonicalEndpointJSON } from './annotated-text-delete-history-shared.ts';
 // A stored annotation-to-range link joined with its immutable range record.
 // Ranges are DOCUMENT-scoped: the UNIQUE(document_id, start_point, end_point)
@@ -108,6 +110,7 @@ export function loadAnnotationImages(db: DbHandle, options: {
     empty?: 'delete' | 'orphan';
     cardinality?: 'many' | 'one';
     orphan?: { savedQuote: string; lastRange: readonly [number, number] | null } | null;
+    anchor?: AnnotatedTextGeometryAnchor;
   }> {
   const { prefix, documentId } = options;
   const familyFilter = options.families === undefined ? null : new Set(options.families);
@@ -136,6 +139,7 @@ export function loadAnnotationImages(db: DbHandle, options: {
     membershipsByAnnotation.set(row.annotation_id, entries);
   }
   const orphanByAnnotation = annotationOrphanStates(db, prefix, documentId);
+  const anchorByAnnotation = loadGeometryAnchors(db, prefix, documentId);
   const fieldsByFamilyByAnnotation = new Map<string, Map<string, Record<string, unknown>>>();
   for (const declared of declarations) {
     const familyRows = db.prepare(
@@ -157,6 +161,8 @@ export function loadAnnotationImages(db: DbHandle, options: {
     empty?: 'delete' | 'orphan';
     cardinality?: 'many' | 'one';
     orphan?: { savedQuote: string; lastRange: readonly [number, number] | null } | null;
+    /** Present only for a geometry anchor; text-range annotations never carry this key. */
+    anchor?: AnnotatedTextGeometryAnchor;
   }>;
   for (const row of rows) {
     const declared = declarations.find((candidate) => candidate.annotationName === row.family);
@@ -185,6 +191,7 @@ export function loadAnnotationImages(db: DbHandle, options: {
       empty: declared.empty === 'orphan' ? 'orphan' : 'delete',
       cardinality: declared.cardinality === 'one' ? 'one' : 'many',
       orphan: orphanByAnnotation.get(row.id) ?? null,
+      ...(anchorByAnnotation.has(row.id) ? { anchor: anchorByAnnotation.get(row.id) } : {}),
     });
   }
   return images;

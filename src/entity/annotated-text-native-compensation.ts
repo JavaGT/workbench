@@ -117,6 +117,9 @@ function currentMatchesSource({
   const currentById = new Map(context.annotations.map((image) => [image.id, image]));
   const capturedById = new Map(origin.deleteFact.contribution.annotations.map((image) => [image.id, image]));
   for (const transition of transitions) {
+    // Native text history never produces geometry-anchor transitions. Refuse them
+    // rather than check a text-only prerequisite that does not cover geometry.
+    if (transition.kind === 'anchor.set' || (transition.kind === 'create' && transition.anchor !== undefined)) return false;
     const id = transition.kind === 'create' ? transition.annotation.id : transition.annotationId;
     const current = currentById.get(id);
     if (transition.kind === 'remove') {

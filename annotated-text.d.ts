@@ -316,7 +316,7 @@ export function annotation<
   Name extends string,
   Actions extends Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>> = Readonly<Record<string, never>>,
 >(name: Name, options?: {
-  appliesTo?: 'text-range';
+  appliesTo?: AnnotatedTextAnchorKind | readonly AnnotatedTextAnchorKind[];
   cardinality?: 'many' | 'one';
   fields?: Record<string, FieldDescriptor<unknown, FieldMode>>;
   actions?: Actions;
@@ -458,11 +458,35 @@ export function annotatedTextReplaceAction(
 /** An annotation on the continuous document (issue #33). Its character extent
  * lives in `AnnotatedTextDocument.ranges`; `owner` is disclosed only to the
  * owning recipient. */
+/** The kinds of anchor an annotation family may hold. `text-range` is the default. */
+export type AnnotatedTextAnchorKind = 'text-range' | 'time-range' | 'time-moment' | 'page-region';
+
+/**
+ * A geometry anchor for a non-text annotation. Stored in its own table, never
+ * in the text stream. Times are integer milliseconds; a time range has
+ * `startMs < endMs`. A page region has one rectangle in normalized page
+ * coordinates (0 to 1, origin at the top left): `x + width <= 1` and
+ * `y + height <= 1`, with `width > 0` and `height > 0`.
+ */
+export type AnnotatedTextGeometryAnchor =
+  | { readonly kind: 'time-range'; readonly startMs: number; readonly endMs: number }
+  | { readonly kind: 'time-moment'; readonly atMs: number }
+  | {
+      readonly kind: 'page-region';
+      readonly pageNo: number;
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    };
+
 export interface AnnotatedTextAnnotation {
   readonly id: string;
   readonly family: string;
   readonly fields: Readonly<Record<string, unknown>>;
   readonly owner?: string;
+  /** Present only for a geometry anchor. Text-range annotations never carry it. */
+  readonly anchor?: AnnotatedTextGeometryAnchor;
 }
 
 /**

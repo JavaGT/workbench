@@ -7,10 +7,10 @@ import { write } from './grant.ts';
 import type { Capability } from './grant.ts';
 import type { FieldDescriptor as WorkbenchFieldDescriptor, FieldMode } from './field.ts';
 import type { FieldDescriptor, FieldKindEntity } from './strategy/index.ts';
+import { ANNOTATED_TEXT_ANCHOR_KINDS, normalizeAppliesTo, type AnnotatedTextAnchorKind } from './annotated-text-anchor.ts';
 const CAPABILITY_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const SCALAR_TYPES = new Set(['text', 'boolean', 'date', 'number', 'json', 'vector', 'ref']);
 const RESERVED_ANNOTATION_COLUMNS = new Set(['annotation_id', 'id', 'document_id', 'project_id', 'owner_id', 'family']);
-const ORPHAN_TABLE_SUFFIX = '_annotation_orphan_state';
 const RESERVED_ANNOTATION_FAMILIES = new Set(['orphan_state']);
 
 import type { AnnotatedTextActionDescriptor, AnnotatedTextAnnotationActionHandle, AnnotatedTextAnnotationDescriptor, AnnotatedTextAnnotationEntityActionDescriptor, AnnotatedTextAnnotationEntityRemoveActionDescriptor, AnnotatedTextAnnotationHandle, AnnotatedTextAnnotationOrProtectingDescriptor, AnnotatedTextCapabilityHandle, AnnotatedTextClientEntityHandle, AnnotatedTextCompiledFieldHandle, AnnotatedTextCompiledMetadata, AnnotatedTextContract,
@@ -177,12 +177,12 @@ function assertName(entity: string, field: string, path: string, name: unknown, 
   }
 }
 
-function targetName(descriptor: unknown): string | undefined {
+export function targetName(descriptor: unknown): string | undefined {
   const target = (descriptor as { readonly target?: unknown }).target;
   return typeof target === 'string' ? target : (target as { readonly name?: string } | null | undefined)?.name;
 }
 
-function targetProjectField(descriptor: unknown): string | undefined {
+export function targetProjectField(descriptor: unknown): string | undefined {
   const target = (descriptor as { readonly target?: { readonly project?: { readonly fieldName?: unknown } | null; readonly fields?: { readonly project?: unknown } } | null } | undefined)?.target;
   if (!target || typeof target !== 'object') return undefined;
   if (typeof target.project === 'object' && typeof (target.project as { readonly fieldName?: unknown }).fieldName === 'string') return (target.project as { readonly fieldName: string }).fieldName;
@@ -325,18 +325,22 @@ function normalizeEditOverlap(owner: string, editOverlap: unknown): AnnotatedTex
   throw new Error(`annotation '${owner}' editOverlap must be 'remove' or { fields }`);
 }
 
-export function annotation(name: string, { appliesTo = 'text-range', cardinality = 'many', fields = {}, actions = {}, empty = 'delete', editOverlap = null, showThrough = 'hideFields' }: { appliesTo?: 'text-range'; cardinality?: 'many' | 'one'; fields?: Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>; actions?: Record<string, AnnotatedTextDeclaredActionDescriptor>; empty?: 'delete' | 'orphan'; editOverlap?: 'remove' | { readonly fields: Readonly<Record<string, unknown>> } | null; showThrough?: AnnotatedTextShowThrough } = {}): AnnotatedTextAnnotationDescriptor {
+export function annotation(name: string, { appliesTo = 'text-range', cardinality = 'many', fields = {}, actions = {}, empty = 'delete', editOverlap = null, showThrough = 'hideFields' }: { appliesTo?: AnnotatedTextAnchorKind | readonly AnnotatedTextAnchorKind[]; cardinality?: 'many' | 'one'; fields?: Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>; actions?: Record<string, AnnotatedTextDeclaredActionDescriptor>; empty?: 'delete' | 'orphan'; editOverlap?: 'remove' | { readonly fields: Readonly<Record<string, unknown>> } | null; showThrough?: AnnotatedTextShowThrough } = {}): AnnotatedTextAnnotationDescriptor {
   if (typeof name !== 'string' || !IDENTIFIER.test(name)) {
     throw new Error(`annotation name '${name}' is not a valid identifier`);
   }
-  if (appliesTo !== 'text-range') {
-    throw new Error(`annotation '${name}' appliesTo must be 'text-range' (issue #33: blocks are removed)`);
+  const kinds = normalizeAppliesTo(appliesTo);
+  if (kinds === null) {
+    throw new Error(`annotation '${name}' appliesTo must be one or more of ${ANNOTATED_TEXT_ANCHOR_KINDS.join(', ')}`);
   }
   if (cardinality !== 'many' && cardinality !== 'one') {
     throw new Error(`annotation '${name}' cardinality must be 'many' or 'one'`);
   }
-  if (cardinality === 'one' && appliesTo !== 'text-range') {
-    throw new Error(`annotation '${name}' cardinality 'one' requires appliesTo 'text-range'`);
+  if (cardinality === 'one' && !kinds.includes('text-range')) {
+    throw new Error(`annotation '${name}' cardinality 'one' requires appliesTo to include 'text-range'`);
+  }
+  if (editOverlap !== null && !kinds.includes('text-range')) {
+    throw new Error(`annotation '${name}' editOverlap applies only to text-range anchors`);
   }
   if (empty !== 'delete' && empty !== 'orphan') {
     throw new Error(`annotation '${name}' empty policy must be 'delete' or 'orphan'`);
@@ -355,7 +359,7 @@ export function annotation(name: string, { appliesTo = 'text-range', cardinality
   }
   const frozenActions = freezeAnnotationActions(actions, name);
   return Object.freeze({
-    kind: 'annotation' as const, annotationName: name, appliesTo, cardinality,
+    kind: 'annotation' as const, annotationName: name, appliesTo: kinds, cardinality,
     fields: Object.freeze(frozenFields), actions: frozenActions, empty,
     editOverlap: editOverlapBehavior, showThrough,
   });
@@ -530,16 +534,19 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     }
     if (ann.kind === 'annotation' && ann.showThrough !== undefined && !['marker', 'hideFields', 'hide'].includes(ann.showThrough)) fail(entity, field, `annotations.${name}.showThrough`, "must be 'marker', 'hideFields', or 'hide'");
     const entry: AnnotatedTextDeclarationEntry = ann;
-    const appliesTo = entry.appliesTo === undefined ? 'text-range' : entry.appliesTo;
-    if (appliesTo !== 'text-range') {
-      fail(entity, field, `annotations.${name}.appliesTo`, "must be 'text-range' (issue #33: blocks are removed)");
+    const appliesTo = normalizeAppliesTo(entry.appliesTo === undefined ? 'text-range' : entry.appliesTo);
+    if (appliesTo === null) {
+      fail(entity, field, `annotations.${name}.appliesTo`, `must be one or more of ${ANNOTATED_TEXT_ANCHOR_KINDS.join(', ')}`);
     }
     const cardinality = entry.cardinality === undefined ? 'many' : entry.cardinality;
     if (cardinality !== 'many' && cardinality !== 'one') {
       fail(entity, field, `annotations.${name}.cardinality`, "must be 'many' or 'one'");
     }
-    if (cardinality === 'one' && appliesTo !== 'text-range') {
-      fail(entity, field, `annotations.${name}.cardinality`, "'one' requires appliesTo 'text-range'");
+    if (cardinality === 'one' && !appliesTo.includes('text-range')) {
+      fail(entity, field, `annotations.${name}.cardinality`, "'one' requires appliesTo to include 'text-range'");
+    }
+    if (entry.editOverlap != null && !appliesTo.includes('text-range')) {
+      fail(entity, field, `annotations.${name}.editOverlap`, 'applies only to text-range anchors');
     }
     if (annotationNames.has(name)) {
       fail(entity, field, `annotations.${name}`, 'duplicate annotation name');
@@ -772,7 +779,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
         })] as unknown as Array<[string, AnnotatedTextAnnotationActionHandle]>);
         const actionHandles = Object.freeze(Object.fromEntries(actionEntries));
         return [n, Object.freeze({
-          family: n, annotationName: n, appliesTo: 'text-range' as const,
+          family: n, annotationName: n, appliesTo: normalizeAppliesTo(annEntry?.appliesTo ?? 'text-range') ?? ['text-range'],
           cardinality: annEntry?.cardinality === undefined ? 'many' : annEntry.cardinality, actions: actionHandles,
           empty: (annConfig && annConfig.empty) || 'delete', editOverlap: (annEntry && annEntry.editOverlap) || null,
         })];
@@ -817,66 +824,6 @@ export function validateAnnotatedTextEntityActions(entities: Iterable<{ readonly
   }
 }
 
-function columnType(descriptor: unknown): string {
-  const type = (descriptor as { readonly type?: unknown }).type;
-  if (type === 'boolean' || type === 'date') return 'INTEGER';
-  if (type === 'number') return 'REAL';
-  return 'TEXT';
-}
-
-function extensionColumns(fields: Readonly<Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>>, names: string[]): string[] {
-  return names.map((name) => `${name} ${columnType(fields[name])}${fields[name].nullable || fields[name].optional ? '' : ' NOT NULL'}`);
-}
-
-export function annotatedTextDDL(entity: string, field: string, descriptor: FieldDescriptor, fields: Readonly<Record<string, FieldDescriptor>>): string[] {
-  const declaration = descriptor as unknown as AnnotatedTextFieldDeclaration;
-  const { families, measurements } = validateAnnotatedTextDeclaration(entity, field, declaration, fields);
-  const prefix = `${entity}_${field}`;
-  const projectTarget = targetName(fields[declaration.project]);
-  const ownerTarget = targetName(fields[declaration.owner]);
-  const annotation = `${prefix}_annotation`;
-  const orphan = `${prefix}${ORPHAN_TABLE_SUFFIX}`;
-  const protectedTarget = `${prefix}_annotation_protected_target`;
-  const range = `${prefix}_range`;
-  const membership = `${prefix}_membership`;
-  const measurement = `${prefix}_measurement`;
-  const state = `${prefix}_state`;
-  const retired = `${prefix}_retired`;
-  const statements = [
-    `CREATE TABLE IF NOT EXISTS ${retired} (\n  document_id TEXT PRIMARY KEY,\n  generation TEXT NOT NULL,\n  retired_at TEXT NOT NULL\n);`,
-    `CREATE TABLE IF NOT EXISTS ${state} (\n  document_id TEXT PRIMARY KEY,\n  structure_version INTEGER NOT NULL CHECK (structure_version >= 0),\n  family_checkpoint TEXT NOT NULL CHECK (json_valid(family_checkpoint)),\n  FOREIGN KEY (document_id) REFERENCES ${entity}(id) ON DELETE CASCADE\n);`,
-    `CREATE TABLE IF NOT EXISTS ${annotation} (\n  id TEXT PRIMARY KEY,\n  document_id TEXT NOT NULL,\n  project_id TEXT NOT NULL,\n  owner_id TEXT NOT NULL,\n  family TEXT NOT NULL CHECK (family IN (${families.map((name) => `'${name}'`).join(', ')})),\n  UNIQUE (id, document_id),\n  FOREIGN KEY (document_id) REFERENCES ${entity}(id) ON DELETE CASCADE,\n  FOREIGN KEY (project_id) REFERENCES ${projectTarget}(id) ON DELETE CASCADE,\n  FOREIGN KEY (owner_id) REFERENCES ${ownerTarget}(id) ON DELETE CASCADE\n);`,
-    `CREATE TABLE IF NOT EXISTS ${protectedTarget} (\n  annotation_id TEXT NOT NULL,\n  target_annotation_id TEXT NOT NULL,\n  PRIMARY KEY (annotation_id, target_annotation_id),\n  FOREIGN KEY (annotation_id) REFERENCES ${annotation}(id) ON DELETE CASCADE,\n  FOREIGN KEY (target_annotation_id) REFERENCES ${annotation}(id) ON DELETE RESTRICT\n);`,
-    `CREATE INDEX IF NOT EXISTS idx_${prefix}_annotation_protected_target_target ON ${protectedTarget} (target_annotation_id, annotation_id);`,
-    `CREATE TABLE IF NOT EXISTS ${orphan} (\n  annotation_id TEXT PRIMARY KEY,\n  saved_quote TEXT NOT NULL,\n  last_range TEXT NOT NULL CHECK (json_valid(last_range)),\n  FOREIGN KEY (annotation_id) REFERENCES ${annotation}(id) ON DELETE CASCADE\n);`,
-  ];
-  for (const family of families) {
-    const annConfig = declaration.annotations.find((a) => a.annotationName === family);
-    const annFields = annConfig ? annConfig.fields : {};
-    const names = Object.keys(annFields).sort();
-     const refs = names.filter((name: string) => annFields[name]?.type === 'ref').map((name: string) => {
-       const target = targetName(annFields[name]);
-       return target ? `,\n  FOREIGN KEY (${name}) REFERENCES ${target}(id) ON DELETE RESTRICT` : '';
-     }).join('');
-     statements.push(`CREATE TABLE IF NOT EXISTS ${prefix}_annotation_${family} (\n  annotation_id TEXT PRIMARY KEY${names.length ? `,\n  ${extensionColumns(annFields, names).join(',\n  ')}` : ''},\n  FOREIGN KEY (annotation_id) REFERENCES ${annotation}(id) ON DELETE CASCADE${refs}\n);`);
-     for (const name of names.filter((candidate: string) => annFields[candidate]?.type === 'ref')) {
-       const target = targetName(annFields[name]);
-       const projectField = targetProjectField(annFields[name]);
-       if (!target || !projectField) continue;
-       const trigger = `${prefix}_annotation_${family}_${name}_project_guard`;
-       statements.push(`CREATE TRIGGER IF NOT EXISTS ${trigger} BEFORE INSERT ON ${prefix}_annotation_${family} BEGIN SELECT CASE WHEN (SELECT ${projectField} FROM ${target} WHERE id = NEW.${name}) != (SELECT project_id FROM ${annotation} WHERE id = NEW.annotation_id) THEN RAISE(ABORT, 'annotation relation project mismatch') END; END;`);
-     }
-  }
-  statements.push(
-    `CREATE TABLE IF NOT EXISTS ${range} (\n  id INTEGER PRIMARY KEY,\n  document_id TEXT NOT NULL,\n  start_point TEXT NOT NULL CHECK (json_valid(start_point)),\n  end_point TEXT NOT NULL CHECK (json_valid(end_point)),\n  UNIQUE (document_id, start_point, end_point),\n  UNIQUE (id, document_id),\n  FOREIGN KEY (document_id) REFERENCES ${entity}(id) ON DELETE CASCADE\n);`,
-    `CREATE TRIGGER IF NOT EXISTS ${prefix}_range_immutable_update BEFORE UPDATE ON ${range} BEGIN SELECT RAISE(ABORT, 'annotated-text ranges are immutable'); END;`,
-    `CREATE TABLE IF NOT EXISTS ${membership} (\n  annotation_id TEXT NOT NULL,\n  range_id INTEGER NOT NULL,\n  document_id TEXT NOT NULL,\n  ordinal INTEGER NOT NULL CHECK (ordinal >= 0),\n  PRIMARY KEY (annotation_id, range_id),\n  UNIQUE (annotation_id, ordinal),\n  FOREIGN KEY (annotation_id, document_id) REFERENCES ${annotation}(id, document_id) ON DELETE CASCADE,\n  FOREIGN KEY (range_id, document_id) REFERENCES ${range}(id, document_id) ON DELETE CASCADE\n);`,
-    `CREATE TABLE IF NOT EXISTS ${measurement} (\n  id TEXT PRIMARY KEY,\n  document_id TEXT NOT NULL,\n  family TEXT NOT NULL CHECK (family IN (${measurements.map((name) => `'${name}'`).join(', ')})),\n  format_version INTEGER NOT NULL CHECK (format_version > 0),\n  payload TEXT NOT NULL CHECK (json_valid(payload)),\n  FOREIGN KEY (document_id) REFERENCES ${entity}(id) ON DELETE CASCADE\n);`,
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_${prefix}_measurement_once ON ${measurement} (document_id, family);`,
-  );
-  return statements;
-}
-
 // -- Field-kind contribution -------------------------------------------------
 //
 // The annotatedText kind's behavior inside the three generic loops is
@@ -887,23 +834,4 @@ export function annotatedTextDDL(entity: string, field: string, descriptor: Fiel
 
 export function hasAnnotatedField(fields: Readonly<Record<string, FieldDescriptor>> | null | undefined): boolean {
   return Object.values(fields ?? {}).some((descriptor) => descriptor?.kind === 'annotatedText');
-}
-
-
-
-export function annotatedTextAuthoringStreamDDL(entity: string, field: string): string[] {
-  const prefix = `${entity}_${field}`;
-  return [
-    `CREATE TABLE IF NOT EXISTS ${prefix}_authoring_stream (\n  id TEXT PRIMARY KEY,\n  document_id TEXT NOT NULL,\n  principal_type TEXT NOT NULL,\n  principal_id TEXT NOT NULL,\n  created_at TEXT NOT NULL,\n  last_used_at TEXT NOT NULL,\n  expires_at TEXT NOT NULL,\n  FOREIGN KEY (document_id) REFERENCES ${entity}(id) ON DELETE CASCADE\n);`,
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_${prefix}_authoring_stream_doc_principal ON ${prefix}_authoring_stream (document_id, principal_type, principal_id);`,
-    `CREATE TABLE IF NOT EXISTS ${prefix}_authoring_lease (\n  id TEXT PRIMARY KEY,\n  stream_id TEXT NOT NULL,\n  client_nonce_hash TEXT NOT NULL,\n  acknowledged_fence INTEGER NOT NULL DEFAULT 0,\n  created_at TEXT NOT NULL,\n  expires_at TEXT NOT NULL,\n  FOREIGN KEY (stream_id) REFERENCES ${prefix}_authoring_stream(id) ON DELETE CASCADE\n);`,
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_${prefix}_authoring_lease_stream_nonce ON ${prefix}_authoring_lease (stream_id, client_nonce_hash);`,
-     `CREATE TABLE IF NOT EXISTS ${prefix}_authoring_checkpoint (\n  id TEXT PRIMARY KEY,\n  lease_id TEXT NOT NULL,\n  family_checkpoint TEXT NOT NULL CHECK (json_valid(family_checkpoint)),\n  created_at TEXT NOT NULL,\n  FOREIGN KEY (lease_id) REFERENCES ${prefix}_authoring_lease(id) ON DELETE CASCADE\n);`,
-     `CREATE TABLE IF NOT EXISTS ${prefix}_authoring_position (\n  token TEXT PRIMARY KEY,\n  lease_id TEXT NOT NULL,\n  issued_fence INTEGER NOT NULL,\n  checkpoint_id TEXT NOT NULL,\n  visible_at_issue INTEGER NOT NULL DEFAULT 1,\n  redactions TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(redactions)),\n  created_at TEXT NOT NULL,\n  FOREIGN KEY (lease_id) REFERENCES ${prefix}_authoring_lease(id) ON DELETE CASCADE,\n  FOREIGN KEY (checkpoint_id) REFERENCES ${prefix}_authoring_checkpoint(id) ON DELETE RESTRICT\n);`,
-    `CREATE INDEX IF NOT EXISTS idx_${prefix}_authoring_position_lease ON ${prefix}_authoring_position (lease_id, issued_fence);`,
-    `CREATE TABLE IF NOT EXISTS ${prefix}_authoring_snapshot (\n  id TEXT PRIMARY KEY,\n  lease_id TEXT NOT NULL,\n  fence INTEGER NOT NULL,\n  issued_at TEXT NOT NULL,\n  acknowledged_at TEXT,\n  FOREIGN KEY (lease_id) REFERENCES ${prefix}_authoring_lease(id) ON DELETE CASCADE\n);`,
-    `CREATE INDEX IF NOT EXISTS idx_${prefix}_authoring_snapshot_lease ON ${prefix}_authoring_snapshot (lease_id, fence);`,
-    `CREATE TABLE IF NOT EXISTS ${prefix}_authoring_snapshot_position (\n  snapshot_id TEXT NOT NULL,\n  position_token TEXT NOT NULL,\n  PRIMARY KEY (snapshot_id, position_token),\n  FOREIGN KEY (snapshot_id) REFERENCES ${prefix}_authoring_snapshot(id) ON DELETE CASCADE,\n  FOREIGN KEY (position_token) REFERENCES ${prefix}_authoring_position(token) ON DELETE CASCADE\n);`,
-    `CREATE INDEX IF NOT EXISTS idx_${prefix}_authoring_snapshot_position_token ON ${prefix}_authoring_snapshot_position (position_token, snapshot_id);`,
-  ];
 }

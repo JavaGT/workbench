@@ -38,6 +38,7 @@ import type {
   AnnotatedTextRecipientSource,
 } from './annotated-text-recipient-projection.ts';
 import { annotationRangeRows } from './annotated-text-storage.ts';
+import { loadGeometryAnchors } from './annotated-text-anchor-store.ts';
 import {
   canonicalToWireIntervals,
   coversWholeDocument,
@@ -247,6 +248,7 @@ function loadAnnotations({ db, prefix, descriptor, documentId }: { db: any; pref
     if (own) own.push(edge.target_annotation_id);
     else targetsByAnnotation.set(edge.annotation_id, [edge.target_annotation_id]);
   }
+  const anchors = loadGeometryAnchors(db, prefix, documentId);
   const storedByFamily = new Map<string, Map<string, any>>();
   for (const { declared, fields } of declarations.values()) {
     if (fields.length === 0) continue;
@@ -264,9 +266,15 @@ function loadAnnotations({ db, prefix, descriptor, documentId }: { db: any; pref
     if (!stored && declaration.fields.length !== 0) fail(`annotation '${row.id}' fields are missing`);
     for (const [name, field] of declaration.fields) fields[name] = deserializeField(field, stored[name]);
     const targetIds = targetsByAnnotation.get(row.id);
-    annotations.push(targetIds
-      ? { id: row.id, family: row.family, fields, owner: row.owner_id, protectedTargetIds: targetIds }
-      : { id: row.id, family: row.family, fields, owner: row.owner_id });
+    const anchor = anchors.get(row.id);
+    annotations.push({
+      id: row.id,
+      family: row.family,
+      fields,
+      owner: row.owner_id,
+      ...(targetIds ? { protectedTargetIds: targetIds } : {}),
+      ...(anchor ? { anchor } : {}),
+    });
   }
   return annotations;
 }
@@ -599,6 +607,7 @@ function loadRecipientProjectionSource({ db, prefix, descriptor, documentId, fam
   started = performance.now();
   const annotations: AnnotatedTextRecipientAnnotation[] = [];
   const annotationById = new Map<string, AnnotatedTextRecipientAnnotation>();
+  const anchors = loadGeometryAnchors(db, prefix, documentId);
   for (const stored of iterateArrayRows(db, annotationQuery, documentId)) {
     const [id, annotationFamily, owner] = stored;
     if (typeof id !== 'string' || typeof annotationFamily !== 'string' || (owner !== null && typeof owner !== 'string')) fail('stored annotation row is malformed');
@@ -607,9 +616,8 @@ function loadRecipientProjectionSource({ db, prefix, descriptor, documentId, fam
     const fields: Record<string, any> = {};
     for (const entry of layout) fields[entry.name] = deserializeField(entry.field, stored[entry.index]);
     const targets = targetsByAnnotation.get(id);
-    const annotation = targets
-      ? { id, family: annotationFamily, fields, owner: owner ?? undefined, protectedTargetIds: targets }
-      : { id, family: annotationFamily, fields, owner: owner ?? undefined };
+    const anchor = anchors.get(id);
+    const annotation = { id, family: annotationFamily, fields, owner: owner ?? undefined, ...(targets ? { protectedTargetIds: targets } : {}), ...(anchor ? { anchor } : {}) };
     if (annotation.owner === undefined) delete annotation.owner;
     annotations.push(annotation);
     annotationById.set(id, annotation);

@@ -9,6 +9,7 @@ import {
   sortAndMergeIntervals,
 } from './annotated-text-ranges.ts';
 import type { OffsetInterval } from './annotated-text-ranges.ts';
+import { assertAnchorKindAllowed, parseGeometryAnchor, type AnnotatedTextGeometryAnchor } from './annotated-text-anchor.ts';
 
 // Snapshot minting needs the canonical intervals to bind an authoring token,
 // but those intervals must never serialize with the recipient.
@@ -94,6 +95,7 @@ export interface AnnotatedTextRecipientAnnotation {
   fields: Record<string, any>;
   owner?: string;
   protectedTargetIds?: string[];
+  anchor?: AnnotatedTextGeometryAnchor;
 }
 
 export interface AnnotatedTextRecipientRange {
@@ -214,11 +216,10 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
   const textLength = canonicalText.length;
   const annotations = new Map<string, AnnotatedTextRecipientAnnotation>();
   for (const annotation of source.annotations) {
-    const keys = annotation?.protectedTargetIds === undefined
-      ? (annotation?.owner === undefined ? ['id', 'family', 'fields'] : ['id', 'family', 'fields', 'owner'])
-      : (annotation?.owner === undefined ? ['id', 'family', 'fields', 'protectedTargetIds'] : ['id', 'family', 'fields', 'owner', 'protectedTargetIds']);
+    const keys = ['id', 'family', 'fields', ...(annotation?.owner === undefined ? [] : ['owner']), ...(annotation?.protectedTargetIds === undefined ? [] : ['protectedTargetIds']), ...(annotation?.anchor === undefined ? [] : ['anchor'])];
     exact(annotation, keys, 'annotation');
     if (typeof annotation.id !== 'string' || annotations.has(annotation.id) || !Object.hasOwn(meta.annotationHandles, annotation.family)) fail('annotation is invalid');
+    if (annotation.anchor !== undefined) assertAnchorKindAllowed(meta.annotationHandles[annotation.family].appliesTo, parseGeometryAnchor(annotation.anchor).kind);
     if (annotation.protectedTargetIds !== undefined && (!Object.hasOwn(meta.protectingFamilies, annotation.family) || !Array.isArray(annotation.protectedTargetIds) || annotation.protectedTargetIds.some((id: unknown, i: number, all: unknown[]) => typeof id !== 'string' || (i > 0 && (typeof all[i - 1] !== 'string' || (all[i - 1] as string) >= id))))) fail('protector targets are invalid');
     annotations.set(annotation.id, annotation);
   }
@@ -414,6 +415,12 @@ export function projectAnnotatedTextRecipient({ source, descriptor, decisions }:
     const family = annotations.get(annotationId)!.family;
     if (Object.hasOwn(meta.protectingFamilies, family)) continue;
     appendRecipientRange(annotationId, range);
+  }
+  // A geometry annotation has no text ranges, so its anchor keeps it retained (unless a denied protector covers it).
+  for (const annotation of annotations.values()) {
+    if (annotation.anchor === undefined || Object.hasOwn(meta.protectingFamilies, annotation.family) || deniedProtectedTargets.has(annotation.id)) continue;
+    retainedAnnotationIds.add(annotation.id);
+    visiblyRetainedAnnotationIds.add(annotation.id);
   }
   const recipientAnnotations: AnnotatedTextRecipientAnnotation[] = [];
   for (const annotation of annotations.values()) {

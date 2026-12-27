@@ -179,6 +179,7 @@ function loadPlanContext(dbInTxn: DbHandle, prefix: string, documentId: string, 
     protectedTargetIds: image.protectedTargetIds,
     memberships: image.memberships,
     prerequisites: image.prerequisites,
+    ...(image.anchor ? { anchor: image.anchor } : {}),
   }));
   const declarationByName = new Map(regionDeclarations.map((entry: any) => [entry.annotationName, entry]));
   const images = storedAsRegion.map((image) => regionImageFromStored(image, declarationByName.get(image.family)));

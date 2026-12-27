@@ -4,7 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { annotatedText, annotatedTextClientHandle, text, number, ref, annotation, protectingAnnotation, measurement, annotationAction, grant, read } from '../build/index.mjs';
 import { entity, generateDDL } from '../build/internal.mjs';
-import { validateAnnotatedTextDeclaration, annotatedTextDDL, getAnnotatedTextCompiledMetadata, registerAnnotatedTextContract, registerAnnotatedTextStructuralExtension, resolveDeclarationMeasurementExtension } from '../build/annotated-text-field.mjs';
+import { validateAnnotatedTextDeclaration, getAnnotatedTextCompiledMetadata, registerAnnotatedTextContract, registerAnnotatedTextStructuralExtension, resolveDeclarationMeasurementExtension } from '../build/annotated-text-field.mjs';
+import { annotatedTextDDL } from '../build/annotated-text-ddl.mjs';
 
 // Register test contracts and structural adapters for T8 measurement adapter validation
 registerAnnotatedTextContract('testFieldExt', Object.freeze({ kind: 'measurement' }));
@@ -577,7 +578,7 @@ test('annotation() returns a frozen descriptor with correct shape', () => {
   assert.deepEqual(Object.keys(a.fields), ['col1']);
   assert.deepEqual(a.actions, {});
   assert.equal(a.empty, 'delete');
-  assert.equal(a.appliesTo, 'text-range');
+  assert.deepEqual(a.appliesTo, ['text-range']);
   assert.equal(a.cardinality, 'many');
 });
 
@@ -589,7 +590,7 @@ test('annotation() compiles text-range one cardinality declarations', () => {
   });
   validateAnnotatedTextDeclaration('Doc', 'body', d, makeFields());
   const handle = getAnnotatedTextCompiledMetadata(d).annotationHandles.groupCode;
-  assert.equal(handle.appliesTo, 'text-range');
+  assert.deepEqual(handle.appliesTo, ['text-range']);
   assert.equal(handle.cardinality, 'one');
 });
 
@@ -601,18 +602,18 @@ test('annotation() accepts and compiles text-range declarations', () => {
   });
   validateAnnotatedTextDeclaration('Doc', 'body', d, makeFields());
   const handle = getAnnotatedTextCompiledMetadata(d).annotationHandles.code;
-  assert.equal(handle.appliesTo, 'text-range');
+  assert.deepEqual(handle.appliesTo, ['text-range']);
   assert.equal(handle.cardinality, 'many');
 });
 
 test('annotation() rejects invalid appliesTo and cardinality declarations', () => {
-  assert.throws(() => annotation('bad', { appliesTo: 'document' }), /appliesTo must be 'text-range'/);
-  assert.throws(() => annotation('bad', { appliesTo: 'block' }), /appliesTo must be 'text-range'/);
+  assert.throws(() => annotation('bad', { appliesTo: 'document' }), /appliesTo must be one or more of text-range, time-range, time-moment, page-region/);
+  assert.throws(() => annotation('bad', { appliesTo: 'block' }), /appliesTo must be one or more of/);
   assert.throws(() => annotation('bad', { cardinality: 'some' }), /cardinality must be 'many' or 'one'/);
 
   for (const [key, value, message] of [
-    ['appliesTo', 'document', /must be 'text-range'/],
-    ['appliesTo', 'block-group', /must be 'text-range'/],
+    ['appliesTo', 'document', /must be one or more of/],
+    ['appliesTo', 'block-group', /must be one or more of/],
     ['cardinality', 'some', /must be 'many' or 'one'/],
   ]) {
     const bad = Object.freeze({ ...annotation('bad'), [key]: value });
@@ -631,7 +632,7 @@ test('declaration validation rejects block-era appliesTo descriptors', () => {
   assert.throws(() => validateAnnotatedTextDeclaration('Doc', 'body', annotatedText({
     project: 'project', owner: 'owner', annotations: [bad],
     measurements: [measurement('m', { extension: 'testFieldExt' })],
-  }), makeFields()), /must be 'text-range'/);
+  }), makeFields()), /must be one or more of/);
 });
 
 test('annotation empty policy is closed and compiled into its static handle', () => {

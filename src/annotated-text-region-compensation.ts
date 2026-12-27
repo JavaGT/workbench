@@ -42,6 +42,7 @@ import {
   type StoredAnnotationImage,
 } from './annotated-text-delete-history.ts';
 import { ANNOTATED_TEXT_STALE, sha256Utf8 } from './annotated-text-region-limits.ts';
+import type { AnnotatedTextGeometryAnchor } from './annotated-text-anchor.ts';
 import {
   computeAffectedClosure,
   digestAffectedClosure,
@@ -144,6 +145,7 @@ export function loadRegionCompensationContext(
       empty: annConfig?.empty ?? 'delete',
       cardinality: meta?.cardinality ?? 'many',
       orphan: image.orphan ?? null,
+      ...(image.anchor ? { anchor: image.anchor } : {}),
     });
   });
   const actor = compensationActor(handle.entity, handle.field, documentId, principal?.id, scope, actionId);
@@ -177,6 +179,7 @@ interface ReversalImage {
   protectedTargetIds: readonly string[];
   /** Window-relative UTF-16 ranges, the grammar of a region transition. */
   ranges: readonly Readonly<{ start: number; end: number }>[];
+  anchor?: AnnotatedTextGeometryAnchor;
 }
 
 function relativeRangesOf(image: AnnotationImage, deletedText: string): { start: number; end: number }[] {
@@ -215,8 +218,12 @@ function capturedReversalImages({
       ranges: relativeRangesOf(image, deletedText),
     });
   }
+  for (const image of target.witnessBefore ?? []) {
+    if (image.anchor) captured.set(image.id, { id: image.id, family: image.family, fields: image.fields, protectedTargetIds: image.protectedTargetIds, ranges: [], anchor: image.anchor });
+  }
   if (target.text.kind === 'none') {
     for (const image of target.witnessBefore ?? []) {
+      if (image.anchor) continue;
       let ranges: ReadonlyArray<Readonly<{ start: number; end: number }>>;
       try {
         ranges = image.memberships.map((membership) => Object.freeze({
@@ -264,7 +271,13 @@ function reverseTransitions(
           protectedTargetIds: image.protectedTargetIds,
         }),
         ranges: image.ranges,
+        ...(image.anchor ? { anchor: image.anchor } : {}),
       }));
+      continue;
+    }
+    if (transition.kind === 'anchor.set') {
+      if (!image?.anchor) return { transitions, noop: `re-anchored annotation '${transition.annotationId}' was not captured by the target contribution` };
+      transitions.push(Object.freeze({ kind: 'anchor.set', annotationId: transition.annotationId, anchor: image.anchor }));
       continue;
     }
     // range.set inverse: restore the ORIGINAL (pre-target) memberships from the

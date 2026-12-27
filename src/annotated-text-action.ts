@@ -1,4 +1,5 @@
 import { assertUtf16Offset, assertWellFormedText } from './annotated-text.ts';
+import { declaresGeometryKind } from './annotated-text-anchor.ts';
 import { resolveDeclarationMeasurementExtension } from './annotated-text-field.ts';
 import type { AnnotatedTextMeasurementExtension } from './annotated-text-field-types.ts';
 import { frozenJsonSnapshot } from './frozen-json.ts';
@@ -89,9 +90,11 @@ export function annotatedTextCreateAction(entity: AnnotatedTextEntity, field: An
   const payload: Record<string, unknown> = { id: input.id, [projectField]: input.projectId, [ownerField]: input.ownerId, ...structuredClone(fields) };
   if (input.source !== undefined) {
     const source = input.source;
+    // A document whose fields hold geometry anchors (media, PDF) may have no text.
+    const mayBeEmpty = declaresGeometryKind(descriptor.annotations ?? []);
     if (!source || typeof source !== 'object' || Array.isArray(source) ||
         Object.keys(source).some((key) => !['text', 'ranges', 'measurements'].includes(key)) ||
-        typeof source.text !== 'string' || source.text.length === 0) {
+        typeof source.text !== 'string' || (source.text.length === 0 && !mayBeEmpty)) {
       throw new Error('annotatedTextCreateAction: source requires non-empty text');
     }
     const text = source.text;

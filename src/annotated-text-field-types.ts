@@ -1,5 +1,6 @@
 import type { Capability } from './grant.ts';
 import type { FieldDescriptor as WorkbenchFieldDescriptor, FieldMode } from './field.ts';
+import type { AnnotatedTextAnchorKind } from './annotated-text-anchor.ts';
 
 // -- Declaration and compiled-handle contracts --
 // These shapes mirror the runtime producers below and their consumers in the
@@ -154,7 +155,8 @@ export type AnnotatedTextShowThrough = 'marker' | 'hideFields' | 'hide';
 export interface AnnotatedTextAnnotationDescriptor {
   readonly kind: 'annotation';
   readonly annotationName: string;
-  readonly appliesTo: 'text-range';
+  /** Anchor kinds this family may hold: a sorted, non-empty list. */
+  readonly appliesTo: readonly AnnotatedTextAnchorKind[];
   readonly cardinality: 'many' | 'one';
   readonly fields: Readonly<Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>>;
   readonly actions: Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>;
@@ -210,7 +212,7 @@ export interface AnnotatedTextAnnotationActionHandle {
 export interface AnnotatedTextAnnotationHandle {
   readonly family: string;
   readonly annotationName: string;
-  readonly appliesTo: 'text-range';
+  readonly appliesTo: readonly AnnotatedTextAnchorKind[];
   readonly cardinality: 'many' | 'one';
   readonly actions: Readonly<Record<string, AnnotatedTextAnnotationActionHandle>>;
   readonly empty: 'delete' | 'orphan';
@@ -292,7 +294,7 @@ export type AnnotatedTextDeclarationEntry = {
   readonly fields: Readonly<Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>>;
   readonly actions: Readonly<Record<string, AnnotatedTextDeclaredActionDescriptor>>;
   readonly empty: string;
-  readonly appliesTo?: string;
+  readonly appliesTo?: string | readonly AnnotatedTextAnchorKind[];
   readonly cardinality?: 'many' | 'one';
   readonly protects?: string | null;
   readonly placeholder?: string;

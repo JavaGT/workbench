@@ -113,7 +113,23 @@ export const FRAMEWORK_DDL_BEFORE_CURSORS: readonly string[] = Object.freeze([
   principalKey TEXT,
   operations TEXT,
   output TEXT,
-  requeueReason TEXT
+  requeueReason TEXT,
+  maxAttempts INTEGER,
+  error TEXT,
+  completedAt INTEGER,
+  updatedAt INTEGER
+);`,
+  // Durable attempt history: one row per claim. A requeue does not consume an
+  // attempt, so a job can have several rows with the same attempt number.
+  `CREATE TABLE IF NOT EXISTS _JobAttempt (
+  id TEXT PRIMARY KEY,
+  jobId TEXT NOT NULL REFERENCES _Job(id) ON DELETE CASCADE,
+  attempt INTEGER NOT NULL CHECK (attempt >= 1),
+  status TEXT NOT NULL CHECK (status IN ('started', 'completed', 'failed', 'cancelled')),
+  workerId TEXT,
+  error TEXT,
+  startedAt INTEGER NOT NULL,
+  finishedAt INTEGER
 );`,
   // Per-kind pause ledger: a row blocks claim()/work() for that kind until
   // resumeKind() deletes it. Durable across restarts and separate handles.
@@ -171,6 +187,7 @@ export const FRAMEWORK_DDL_BEFORE_CURSORS: readonly string[] = Object.freeze([
   'CREATE INDEX IF NOT EXISTS idx__post_commit_effect_key_order ON _PostCommitEffect (exclusionKey, originOrder, ordinal);',
   'CREATE INDEX IF NOT EXISTS idx__job_claim ON _Job (status, enqueuedAt);',
   'CREATE INDEX IF NOT EXISTS idx__job_scope_status ON _Job (scope, status, enqueuedAt);',
+  'CREATE INDEX IF NOT EXISTS idx__job_attempt_job ON _JobAttempt (jobId, attempt, startedAt);',
 ]);
 
 // Cursor tables for post-commit consumer tracking. The declaration is kept as

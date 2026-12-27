@@ -1,7 +1,9 @@
 // Row shape and parser for the job-queue substrate (_Job rows). Kept beside
 // job-queue.ts so the queue stays within its file-size ratchet.
 
-export type JobStatus = 'queued' | 'claimed' | 'running' | 'completed' | 'failed' | 'cancelled';
+export const JOB_STATUSES = ['queued', 'claimed', 'running', 'completed', 'failed', 'cancelled'] as const;
+
+export type JobStatus = (typeof JOB_STATUSES)[number];
 
 export interface JobRow {
   id: string;
@@ -27,6 +29,14 @@ export interface JobRow {
   attributionInvalid: boolean;
   // Last non-consuming requeue reason recorded on the row, or null.
   requeueReason: string | null;
+  // Per-row attempt cap. Null means the queue's own maxAttempts applies.
+  maxAttempts: number | null;
+  // Reason for the most recent failure (worker failure, lease expiry), or null.
+  error: string | null;
+  // ms-epoch when the job reached a terminal state, or null.
+  completedAt: number | null;
+  // ms-epoch of the last change the queue made to this row, or null.
+  updatedAt: number | null;
 }
 
 export function parseJob(row: Record<string, unknown> | undefined): JobRow | null {
@@ -72,5 +82,9 @@ export function parseJob(row: Record<string, unknown> | undefined): JobRow | nul
     operations,
     attributionInvalid,
     requeueReason: row.requeueReason != null ? String(row.requeueReason) : null,
+    maxAttempts: row.maxAttempts as number | null,
+    error: row.error != null ? String(row.error) : null,
+    completedAt: row.completedAt as number | null,
+    updatedAt: row.updatedAt as number | null,
   };
 }

@@ -596,6 +596,14 @@ export interface JobRow {
   operations: readonly string[] | null;
   /** Last non-consuming requeue reason recorded on the row, or null. */
   requeueReason: string | null;
+  /** Per-row attempt cap; null means the queue's maxAttempts applies. */
+  maxAttempts: number | null;
+  /** Reason for the most recent failure (worker failure or lease expiry), or null. */
+  error: string | null;
+  /** ms-epoch when the job reached a terminal state, or null. */
+  completedAt: number | null;
+  /** ms-epoch of the last change the queue made to this row, or null. */
+  updatedAt: number | null;
 }
 
 export type SubmitResultOk =
@@ -604,6 +612,66 @@ export type SubmitResultOk =
   | { accepted: true; deadLettered: true; attempts: number };
 
 export type CancelJobResult = JobRow | { terminal: true } | { forbidden: true } | null;
+
+export type JobAttemptStatus = 'started' | 'completed' | 'failed' | 'cancelled';
+
+/** One claim of a job. A requeue does not consume an attempt, so numbers can repeat. */
+export interface JobAttemptRow {
+  id: string;
+  jobId: string;
+  attempt: number;
+  status: JobAttemptStatus;
+  workerId: string | null;
+  error: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+}
+
+/** One job to import. Field names follow JobRow; see docs/job-import.md for the mapping. */
+export interface JobImportRecord {
+  id: string;
+  kind: string;
+  scope?: string | null;
+  status: JobRow['status'];
+  payload?: unknown;
+  output?: unknown;
+  error?: string | null;
+  progress?: number;
+  stage?: string | null;
+  attempts?: number;
+  maxAttempts?: number | null;
+  workerId?: string | null;
+  leaseUntil?: number | null;
+  enqueuedAt: number;
+  claimedAt?: number | null;
+  completedAt?: number | null;
+  updatedAt?: number | null;
+  availableAt?: number | null;
+  requeueReason?: string | null;
+  principalKey?: string | null;
+  operations?: readonly string[] | null;
+}
+
+export interface JobAttemptImportRecord {
+  id: string;
+  jobId: string;
+  attempt: number;
+  status: JobAttemptStatus;
+  workerId?: string | null;
+  error?: string | null;
+  startedAt: number;
+  finishedAt?: number | null;
+}
+
+export interface JobImportData {
+  jobs?: readonly JobImportRecord[];
+  attempts?: readonly JobAttemptImportRecord[];
+}
+
+export interface JobImportResult {
+  added: { jobs: number; attempts: number };
+  unchanged: number;
+}
 
 // ---------------------------------------------------------------------------
 // Migration
@@ -1568,6 +1636,11 @@ export interface JobQueue {
     status?: string;
     limit?: number;
   }): JobRow[];
+  /** Atomic and idempotent. Rejects with status 400 (malformed) or 409 (conflict) and writes nothing. */
+  importJobs(data: JobImportData): JobImportResult | Promise<JobImportResult>;
+  /** Attempt history for one job, oldest first (attempt, then startedAt). */
+  listAttempts(jobId: string): JobAttemptRow[];
+  latestAttempt(jobId: string): JobAttemptRow | null;
 }
 
 export function createJobQueue(options: {

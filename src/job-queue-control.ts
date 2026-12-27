@@ -38,10 +38,10 @@ export function requeueJobRow(
 ): Record<string, unknown> | undefined {
   return db.prepare(
     `UPDATE _Job
-        SET status = 'queued', workerId = NULL, claimedAt = NULL, leaseUntil = NULL, availableAt = ?, requeueReason = ?
+        SET status = 'queued', workerId = NULL, claimedAt = NULL, leaseUntil = NULL, availableAt = ?, requeueReason = ?, updatedAt = ?
       WHERE id = ? AND workerId = ? AND status IN ('claimed', 'running')
       RETURNING *`,
-  ).get(input.nowMs + input.delayMs, input.reason, input.jobId, input.workerId) as Record<string, unknown> | undefined;
+  ).get(input.nowMs + input.delayMs, input.reason, input.nowMs, input.jobId, input.workerId) as Record<string, unknown> | undefined;
 }
 
 export function pauseJobKind(

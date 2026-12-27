@@ -2890,7 +2890,6 @@ export const TwoFactor: WorkbenchEntity;
 export {
   SESSION_COOKIE,
   adoptAuthData,
-  AccessRequest,
   apiKeyPrincipalOf,
   createInvitationApi,
   createAccessRequestApi,

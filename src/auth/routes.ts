@@ -193,12 +193,12 @@ export function authRoutes({
   }
   const { User, Session, Credential, Invitation, AccessRequest, ApiKey, TwoFactor } = entities;
   const invitationApi = createInvitationApi({ Invitation });
-  const accessRequestApi = createAccessRequestApi({ AccessRequest });
+  const accessRequestApi = AccessRequest ? createAccessRequestApi({ AccessRequest }) : undefined;
   const { acceptInvitation } = invitationApi;
   const passkeyStore: ChallengeStore = defaultPasskeyChallengeStore;
   const activeLoginChallengeStore = suppliedLoginStore ?? defaultLoginChallengeStore;
   const s = router();
-  accessRequestRoutes(s, accessRequestApi);
+  if (accessRequestApi) accessRequestRoutes(s, accessRequestApi);
   const identityFields = Array.isArray(identifyBy) && identifyBy.length > 0 ? identifyBy : ['username'];
   // Password length floor defaults to 8 characters; apps may raise it or pass 0
   // explicitly if they manage their own password policy upstream.

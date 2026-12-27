@@ -78,7 +78,9 @@ const SessionCreatedAt = date();
 // expiresAt is the ONE expiry rule: request-time checks and the reaper both read
 // it. Each row carries its own expiry, so an adopted session keeps its deadline.
 const SessionExpiresAt = number();
-const sessionExpiryTrigger = schedule.at(SessionExpiresAt, { key: 'expiry' });
+// An expired row is already denied at request time. It is kept a week so
+// `resolveSession` can still say "expired" instead of "unknown".
+const sessionExpiryTrigger = schedule.after(SessionExpiresAt, '7d', { key: 'expiry' });
 const sessionExpirySchedulerSource = schedulerSource('Session', 'remove', sessionExpiryTrigger.key!);
 
 // The two session intents are a CLOSED set, each a named whole mapped to the one

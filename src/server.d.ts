@@ -1224,9 +1224,30 @@ export function createAccessRequestApi(options: { AccessRequest: BoundWorkbenchE
 export type SessionResolution =
   | { status: 'unknown' }
   | { status: 'expired'; sessionId: string }
-  | { status: 'active'; sessionId: string; principal: Principal };
+  | { status: 'active'; sessionId: string; principal: Principal; expiresAt: number };
+export interface AuthIdentityAccount { id: string; username: string; email: string | null; displayName: string | null; name: string | null; image: string | null; phone: string | null; bio: string | null; profile: string | null }
+/**
+ * Synchronous writes that join the caller's open transaction, so an app commits
+ * them together with its own rows. Each is atomic on its own when no
+ * transaction is open. An app that runs async transactions on this database
+ * calls these while it holds the write queue.
+ */
+export interface AuthIdentityWrites {
+  /** Keeps the caller's id. `passwordHash` must be a format Workbench can verify. */
+  createAccount(account: { id: string; username: string; passwordHash: string }): AuthIdentityAccount;
+  setPasswordHash(id: string, passwordHash: string): boolean;
+  deleteAccount(id: string): boolean;
+  createSession(userId: string, session: { expiresAt: number }): { id: string; token: string; createdAt: number; expiresAt: number };
+  /** Move a live session's expiry later. It never revives or shortens a session. */
+  extendSession(sessionId: string, expiresAt: number, now?: number): boolean;
+  endSession(token: string): boolean;
+  revokeSessions(userId: string, keep?: { exceptSessionId?: string }): number;
+}
 export interface AuthIdentityApi {
-  findAccount(id: string): { id: string; username: string; email: string | null; displayName: string | null; name: string | null; image: string | null; phone: string | null; bio: string | null; profile: string | null } | null;
+  writes: AuthIdentityWrites;
+  /** Pass null for an unknown login name: the check costs the same and fails. */
+  verifyPassword(id: string | null, password: string): Promise<boolean>;
+  findAccount(id: string): AuthIdentityAccount | null;
   updateProfile(id: string, profile: Partial<{ email: string | null; displayName: string | null; name: string | null; image: string | null; phone: string | null; bio: string | null; profile: string | null }>): Promise<ReturnType<AuthIdentityApi['findAccount']>>;
   changePassword(id: string, currentPassword: string, newPassword: string): Promise<boolean>;
   deleteAccount(id: string): Promise<boolean>;

@@ -120,7 +120,7 @@ test('a non-default session duration installs no schedule override', () => {
   app.db.close();
 });
 
-test('the canonical Session schedule fires at each row\'s stored expiresAt', async () => {
+test('the canonical Session schedule reclaims a week after each row\'s stored expiresAt', async () => {
   const app = workbench({ db: ':memory:', session: { durationMs: 90_000 } })
     .mount('/notes', makeNote())
     .auth({ openRegistration: true })
@@ -128,7 +128,8 @@ test('the canonical Session schedule fires at each row\'s stored expiresAt', asy
   await app.ready;
   const entity = app.entities.get('Session');
   assert.equal(entity, app.entity(Session));
-  assert.equal(entity.schedule.remove.kind, 'schedule.at');
+  assert.equal(entity.schedule.remove.kind, 'schedule.after');
+  assert.equal(entity.schedule.remove.delay, 7 * 86_400_000);
   assert.equal(entity.schedule.remove.fieldName, 'expiresAt');
   app.httpServer.close();
 });

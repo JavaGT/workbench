@@ -18,8 +18,6 @@ export const BLOB_UPLOAD_MIGRATIONS: readonly Migration[] = Object.freeze([
           ['ownerId', 'TEXT'],
           ['scope', 'TEXT'],
         ]);
-        db.exec('CREATE INDEX IF NOT EXISTS idx_blob_owner ON BlobStore(ownerId)');
-        db.exec('CREATE INDEX IF NOT EXISTS idx_blob_scope ON BlobStore(scope)');
       }
       for (const statement of BLOB_UPLOAD_SESSION_DDL) db.exec(statement);
     },

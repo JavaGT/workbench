@@ -123,6 +123,9 @@ authorization (`authz.mjs`, `scope-sql`, `row-grant`) stays outside this folder.
 | `job-queue.mjs` | Worker claim/lease board |
 | `post-commit-effects.mjs` (runner) | Fenced app-owned claim/complete/fail for declared external work; never executes I/O |
 | `blob-store.mjs` | Blob bytes |
+| `blob-quota.mjs` | Blob byte and concurrency limits: stored bytes, open sessions, single uploads in flight ([resumable blobs](resumable-blobs.md)) |
+| `blob-resumable.mjs` | Resumable upload sessions: staging file, offset-checked chunks, finalize, abort, expiry ([resumable blobs](resumable-blobs.md)) |
+| `http-routes-blob-uploads.mjs` | `/blobs/uploads` routes and the gate every blob upload route shares |
 | `public/workbench-local-*.mjs` | Local log / cross-tab (**demand-gated** — S6) |
 
 ## Annotated text (field kind across loops)

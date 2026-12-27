@@ -380,7 +380,7 @@ test('the v13 migration adds the new _Job columns and _JobAttempt to a legacy da
     db.prepare("INSERT INTO _Job (id, kind, payload, status, enqueuedAt, attempts) VALUES ('legacy-1', 'k', '{\"a\":1}', 'claimed', 1000, 2)").run();
 
     runWorkbenchMigrations(db);
-    assert.equal(appliedWorkbenchVersion(db), 13);
+    assert.equal(appliedWorkbenchVersion(db), 14);
     const columns = db.prepare('PRAGMA table_info(_Job)').all().map((column) => column.name);
     for (const name of ['maxAttempts', 'error', 'completedAt', 'updatedAt']) {
       assert.ok(columns.includes(name), `${name} added`);
@@ -390,7 +390,7 @@ test('the v13 migration adds the new _Job columns and _JobAttempt to a legacy da
     assert.equal(db.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name = '_JobAttempt'").get().c, 1);
 
     runWorkbenchMigrations(db);
-    assert.equal(appliedWorkbenchVersion(db), 13, 're-run is idempotent');
+    assert.equal(appliedWorkbenchVersion(db), 14, 're-run is idempotent');
   } finally {
     db.close();
   }

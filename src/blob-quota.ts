@@ -23,6 +23,17 @@ export interface BlobQuotaLimits {
   sessionTtlMs?: number;
 }
 
+// Scope keys name a project or other group of uploads. Keep them to plain
+// characters so they are safe in URLs and in the BlobStore.scope column.
+const SCOPE_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+/** Reads an optional scope key. Empty or missing means no scope. */
+export function parseUploadScope(value: string | null | undefined): string | null {
+  if (value == null || value === '') return null;
+  if (!SCOPE_PATTERN.test(value)) throw new BlobUploadError(400, 'scope has characters that are not allowed.');
+  return value;
+}
+
 /** A refused upload. `status` is the HTTP status the route sends. */
 export class BlobUploadError extends Error {
   readonly status: number;
@@ -94,12 +105,6 @@ export function createBlobQuota({
   const frozenLimits = Object.freeze({ ...limits });
   const directClaims = new Set<UploadClaim>();
 
-  function directBytes(match: (claim: UploadClaim) => boolean): number {
-    let bytes = 0;
-    for (const claim of directClaims) if (match(claim)) bytes += claim.bytes;
-    return bytes;
-  }
-
   function usageFor(claim: UploadClaim): UsageTotals {
     // Prepared per call: the store is built before its DDL runs, and the
     // upload session table may not exist yet at that point.
@@ -112,12 +117,20 @@ export function createBlobQuota({
       openScope: number;
       openCount: number;
     };
-    const inFlightOwnerCount = [...directClaims].filter((held) => held.ownerId === claim.ownerId).length;
+    const held = { total: 0, owner: 0, scope: 0, ownerCount: 0 };
+    for (const other of directClaims) {
+      held.total += other.bytes;
+      if (other.ownerId === claim.ownerId) {
+        held.owner += other.bytes;
+        held.ownerCount += 1;
+      }
+      if (other.scope === claim.scope) held.scope += other.bytes;
+    }
     return {
-      total: row.committedTotal + row.openTotal + directBytes(() => true),
-      owner: row.committedOwner + row.openOwner + directBytes((held) => held.ownerId === claim.ownerId),
-      scope: row.committedScope + row.openScope + directBytes((held) => held.scope === claim.scope),
-      openCount: row.openCount + inFlightOwnerCount,
+      total: row.committedTotal + row.openTotal + held.total,
+      owner: row.committedOwner + row.openOwner + held.owner,
+      scope: row.committedScope + row.openScope + held.scope,
+      openCount: row.openCount + held.ownerCount,
     };
   }
 

@@ -12,11 +12,11 @@
 
 import { randomUUID } from 'node:crypto';
 import { createReadStream, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { open, readdir, rm, stat } from 'node:fs/promises';
+import { open, readdir, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import type { DbHandle } from './driver.ts';
-import { BlobUploadError, type BlobQuota } from './blob-quota.ts';
+import { BlobUploadError, parseUploadScope, type BlobQuota } from './blob-quota.ts';
 import type { BlobStore, UploadedBlob } from './blob-store.ts';
 
 /** Folder under the blob root that holds staging files for upload sessions. */
@@ -26,7 +26,6 @@ export const MAX_UPLOAD_CHUNK_BYTES = 16 * 1024 * 1024;
 
 const DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
-const SCOPE_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const MEDIA_TYPE_PATTERN = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
 const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
@@ -130,8 +129,7 @@ function parseCreateInput(input: CreateUploadSessionInput) {
   if (expectedSha256 !== null && !SHA256_PATTERN.test(expectedSha256)) {
     throw new BlobUploadError(400, 'expectedSha256 must be 64 hex characters.');
   }
-  const scope = input.scope == null || input.scope === '' ? null : input.scope;
-  if (scope !== null && !SCOPE_PATTERN.test(scope)) throw new BlobUploadError(400, 'scope has characters that are not allowed.');
+  const scope = parseUploadScope(input.scope);
   if (typeof input.ownerId !== 'string' || input.ownerId === '') throw new BlobUploadError(401, 'An owner is required.');
   return { ownerId: input.ownerId, scope, filename, contentType, expectedSize: input.expectedSize, expectedSha256 };
 }
@@ -170,7 +168,6 @@ export function createResumableUploads({
 }): ResumableUploads {
   const ttlMs = quota.limits.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
   const locks = new Map<string, Promise<void>>();
-  if (stagingDir) mkdirSync(stagingDir, { recursive: true });
 
   const nowIso = (): string => new Date().toISOString();
 
@@ -208,16 +205,23 @@ export function createResumableUploads({
     return row;
   }
 
-  function toView(row: SessionRow): UploadSessionView {
-    const expired = row.status === 'open' && row.expiresAt <= nowIso();
-    return { ...row, status: expired ? 'expired' : row.status };
+  // An open session past its expiresAt. The reaper records it as expired later.
+  function isExpired(row: SessionRow): boolean {
+    return row.status === 'open' && row.expiresAt <= nowIso();
   }
 
-  function closedError(row: SessionRow): BlobUploadError {
-    if (row.status === 'expired' || (row.status === 'open' && row.expiresAt <= nowIso())) {
-      return new BlobUploadError(410, 'Upload session has expired. Start a new upload.');
+  function toView(row: SessionRow): UploadSessionView {
+    return { ...row, status: isExpired(row) ? 'expired' : row.status };
+  }
+
+  // Throws unless the session still accepts bytes. An open session past its expiry is recorded as expired first.
+  async function requireOpen(row: SessionRow, coordinate: Coordinate): Promise<void> {
+    if (row.status === 'open' && !isExpired(row)) return;
+    if (isExpired(row)) await markExpired(row, coordinate);
+    if (row.status === 'expired' || isExpired(row)) {
+      throw new BlobUploadError(410, 'Upload session has expired. Start a new upload.');
     }
-    return new BlobUploadError(409, `Upload session is ${row.status}.`);
+    throw new BlobUploadError(409, `Upload session is ${row.status}.`);
   }
 
   async function removeStagingFile(id: string): Promise<void> {
@@ -240,6 +244,7 @@ export function createResumableUploads({
       const id = randomUUID();
       const stamp = nowIso();
       const path = stagingPathFor(id);
+      mkdirSync(requireStagingDir(), { recursive: true });
       writeFileSync(path, '', { flag: 'wx' });
       try {
         db.prepare(
@@ -276,10 +281,7 @@ export function createResumableUploads({
   ): Promise<UploadSessionView> {
     return withSessionLock(id, async () => {
       const session = loadOwned(id, ownerId);
-      if (session.status !== 'open' || session.expiresAt <= nowIso()) {
-        if (session.status === 'open') await markExpired(session, coordinate);
-        throw closedError(session);
-      }
+      await requireOpen(session, coordinate);
       if (offset !== session.receivedBytes) {
         throw new BlobUploadError(409, 'Upload-Offset does not match the bytes already received.', {
           receivedBytes: session.receivedBytes,
@@ -311,10 +313,7 @@ export function createResumableUploads({
     return withSessionLock(id, async () => {
       const session = loadOwned(id, ownerId);
       if (session.status === 'finalized') return storedBlob(session.blobId!);
-      if (session.status !== 'open' || session.expiresAt <= nowIso()) {
-        if (session.status === 'open') await markExpired(session, coordinate);
-        throw closedError(session);
-      }
+      await requireOpen(session, coordinate);
       if (session.receivedBytes !== session.expectedSize) {
         throw new BlobUploadError(409, 'Upload is incomplete.', {
           receivedBytes: session.receivedBytes,
@@ -395,15 +394,11 @@ export function createResumableUploads({
   async function removeStrayStagingFiles(): Promise<number> {
     if (!stagingDir) return 0;
     let removed = 0;
-    for (const name of await readdir(stagingDir)) {
+    for (const name of await readdir(stagingDir).catch(() => [] as string[])) {
       if (!ID_PATTERN.test(name)) continue;
       await withSessionLock(name, async () => {
-        const session = loadSession(name);
-        if (session?.status === 'open') return;
-        const present = await stat(join(stagingDir, name)).then(() => true, () => false);
-        if (!present) return;
-        await removeStagingFile(name);
-        removed += 1;
+        if (loadSession(name)?.status === 'open') return;
+        await unlink(join(stagingDir, name)).then(() => { removed += 1; }, () => undefined);
       });
     }
     return removed;

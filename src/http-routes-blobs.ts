@@ -17,6 +17,7 @@ import {
 } from './authorization-adapter.ts';
 import { mayReadField } from './field-admission.ts';
 import { BlobTooLargeError } from './fs-blobs.ts';
+import { parseUploadScope } from './blob-quota.ts';
 import { admitBlobCaller, handleBlobUploadSessionRoute, rejectBlobUploadError } from './http-routes-blob-uploads.ts';
 import { DEFAULT_BLOB_MAX_BYTES, type UploadedBlob } from './blob-store.ts';
 import { sendOpaqueBlobDenial, serveAuthorizedBlob } from './authorized-blob-read.ts';
@@ -67,7 +68,7 @@ export async function handleBlobUploadRoute(
   if (!app || !app.blobs) return false;
   const caller = await admitBlobCaller(app, principal, res);
   if (!caller) return true;
-  const owner = { ownerId: String(caller.id), scope: url.searchParams.get('scope') || null };
+  const owner = { ownerId: String(caller.id), scope: parseUploadScope(url.searchParams.get('scope')) };
   return storeDirectBlob(app, req, res, owner, resolveBlobUploadMaxBytes(app, options));
 }
 

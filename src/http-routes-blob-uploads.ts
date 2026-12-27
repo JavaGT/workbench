@@ -45,6 +45,13 @@ export async function admitBlobCaller(
   return principal;
 }
 
+/** Replies unless the client has already gone. Writing to a closed response only logs a warning. */
+function rejectIfConnected(rawReq: unknown, res: HttpResponseLike, status: number, message: string): true {
+  const gone = (rawReq as { destroyed?: boolean }).destroyed || (res as { destroyed?: boolean }).destroyed;
+  if (!gone) reject(res, status, message);
+  return true;
+}
+
 /** Answers a refused upload with its HTTP status. Any other error is rethrown. */
 export function rejectBlobUploadError(res: HttpResponseLike, error: unknown): true {
   if (!(error instanceof BlobUploadError)) throw error;
@@ -118,14 +125,18 @@ export async function handleBlobUploadSessionRoute(
       reject(res, 400, 'Upload-Offset header must be a whole number of bytes.');
       return true;
     }
-    const bytes = await readRawBody(rawReq as never, MAX_UPLOAD_CHUNK_BYTES);
+    let bytes: Buffer;
+    try {
+      bytes = await readRawBody(rawReq as never, MAX_UPLOAD_CHUNK_BYTES);
+    } catch (error) {
+      // Nothing was written, so the client resumes at receivedBytes.
+      if (error instanceof BodyError) return rejectIfConnected(rawReq, res, error.status, error.message);
+      return rejectIfConnected(rawReq, res, 400, 'The chunk did not arrive in full. Ask the session for receivedBytes and resend.');
+    }
     sendJson(res, 200, await blobs.appendUploadChunk({ id: sessionId, ownerId, offset, bytes }, { coordinate }));
     return true;
   } catch (error) {
-    if (error instanceof BodyError) {
-      reject(res, error.status, error.message);
-      return true;
-    }
+    if (error instanceof BodyError) return rejectIfConnected(rawReq, res, error.status, error.message);
     return rejectBlobUploadError(res, error);
   }
 }

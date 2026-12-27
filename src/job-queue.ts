@@ -71,7 +71,7 @@
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { getLog } from './log.ts';
 import { appendEvents, readSeq, type AppendedEvent } from './committed-log.ts';
-import { begin, commit, rollback, type DbHandle } from './driver.ts';
+import { begin, commit, exclusiveTxn, rollback, type DbHandle } from './driver.ts';
 import type { Clock } from './clock.ts';
 import { rawRow } from './entity/query.ts';
 import { operationCategory } from './operation.ts';
@@ -87,6 +87,8 @@ import {
   requeueJobRow,
   resumeJobKind,
 } from './job-queue-control.ts';
+import { closeOpenJobAttempts, failureText, LEASE_EXPIRED_ERROR, latestJobAttempt, listJobAttempts, openJobAttempt, type JobAttemptRow } from './job-queue-attempts.ts';
+import { importJobRecords, type JobImportData, type JobImportResult } from './job-queue-import.ts';
 
 export type { JobRow, JobStatus } from './job-queue-row.ts';
 
@@ -459,11 +461,12 @@ export function createJobQueue({
         if (existing) return parseJob(existing);
         const t = now();
         db.prepare(
-          'INSERT INTO _Job (id, kind, payload, status, enqueuedAt, scope, workerId, claimedAt, leaseUntil, principalKey, operations) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)',
+          'INSERT INTO _Job (id, kind, payload, status, enqueuedAt, scope, workerId, claimedAt, leaseUntil, principalKey, operations, updatedAt) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)',
         ).run(
           jobId, kind, payload != null ? JSON.stringify(payload) : null, STATES.QUEUED, t, scope ?? null,
           principal ? principalKeyOf(principal) : null,
           principal ? JSON.stringify(principal.attributes.operations) : null,
+          t,
         );
         const job = parseJob(rawRow(db, '_Job', jobId));
         if (job && job.scope != null) {
@@ -535,7 +538,7 @@ export function createJobQueue({
 
       const row = db.prepare(
         `UPDATE _Job
-           SET status = ?, workerId = ?, claimedAt = ?, leaseUntil = ?
+           SET status = ?, workerId = ?, claimedAt = ?, leaseUntil = ?, updatedAt = ?
          WHERE id = (
            SELECT candidate.id FROM _Job AS candidate
             WHERE ${where}${capGuard}
@@ -543,8 +546,9 @@ export function createJobQueue({
             LIMIT 1
          )
          RETURNING *`,
-      ).get(STATES.CLAIMED, workerId, t, t + leaseMs, ...params, ...capParams);
+      ).get(STATES.CLAIMED, workerId, t, t + leaseMs, t, ...params, ...capParams);
       const job = parseJob(row) ?? null;
+      if (job) openJobAttempt(db, { jobId: job.id, attempt: (job.attempts ?? 0) + 1, workerId, startedAt: t });
       if (job && job.scope != null) {
         emit(buildEvent(job, 'claimed', t));
       }
@@ -566,9 +570,9 @@ export function createJobQueue({
       const wasClaimed = pre.status === STATES.CLAIMED;
       const res = db.prepare(
         `UPDATE _Job
-           SET status = ?, leaseUntil = ?
+           SET status = ?, leaseUntil = ?, updatedAt = ?
          WHERE id = ? AND workerId = ? AND status IN (?, ?)`,
-      ).run(STATES.RUNNING, t + leaseMs, jobId, workerId, STATES.CLAIMED, STATES.RUNNING);
+      ).run(STATES.RUNNING, t + leaseMs, t, jobId, workerId, STATES.CLAIMED, STATES.RUNNING);
       if (res.changes > 0) {
         // Keep the OWNING worker alive too: the reaper revokes workers by
         // _Worker.lastHeartbeat, not by job lease. A heartbeat that extended
@@ -608,7 +612,7 @@ export function createJobQueue({
         throw new Error('submitResult: status must be completed or failed');
       }
       return runInTxn(() => {
-        const current = db.prepare('SELECT status, payload, workerId, attempts, scope FROM _Job WHERE id = ?').get(jobId);
+        const current = db.prepare('SELECT status, payload, workerId, attempts, scope, maxAttempts FROM _Job WHERE id = ?').get(jobId);
         if (!current) return { accepted: false };
         if (TERMINAL.has(current.status as JobStatus)) {
           // Idempotent retry: only the OWNING worker gets the no-op ack. A non-owner
@@ -616,12 +620,14 @@ export function createJobQueue({
           // confirmation that the job is terminal.
           return current.workerId === workerId ? { accepted: true, noop: true } : { accepted: false };
         }
+        const t = now();
         if (status === STATES.COMPLETED) {
           const res = db.prepare(
-            `UPDATE _Job SET status = ?, output = ?
+            `UPDATE _Job SET status = ?, output = ?, completedAt = ?, updatedAt = ?
              WHERE id = ? AND workerId = ? AND status IN (?, ?)`,
-          ).run(status, output != null ? JSON.stringify(output) : null, jobId, workerId, STATES.CLAIMED, STATES.RUNNING);
+          ).run(status, output != null ? JSON.stringify(output) : null, t, t, jobId, workerId, STATES.CLAIMED, STATES.RUNNING);
           if (res.changes > 0) {
+            closeOpenJobAttempts(db, jobId, { status: 'completed', error: null, finishedAt: t });
             if (current.scope != null) {
               const job = parseJob(rawRow(db, '_Job', jobId));
               if (job) emit(buildEvent(job, 'completed', now()));
@@ -630,15 +636,19 @@ export function createJobQueue({
           }
           return { accepted: false };
         }
-        // FAILED: retry while under maxAttempts, else terminal dead-letter.
+        // FAILED: retry while under the attempt cap, else terminal dead-letter. The cap is
+        // the row's own maxAttempts when it has one (imported jobs), else the queue's.
         const ownerGuard = 'AND workerId = ? AND status IN (?, ?)';
         const attempts = Number(current.attempts ?? 0) + 1;
-        if (attempts < maxAttempts) {
+        const failure = failureText(output);
+        const attemptCap = (current.maxAttempts as number | null) ?? maxAttempts;
+        if (attempts < attemptCap) {
           const res = db.prepare(
-            `UPDATE _Job SET status = ?, workerId = NULL, claimedAt = NULL, leaseUntil = NULL, attempts = ?, availableAt = ?
+            `UPDATE _Job SET status = ?, workerId = NULL, claimedAt = NULL, leaseUntil = NULL, attempts = ?, availableAt = ?, error = ?, updatedAt = ?
              WHERE id = ? ${ownerGuard}`,
-          ).run(STATES.QUEUED, attempts, now() + backoffMs, jobId, workerId, STATES.CLAIMED, STATES.RUNNING);
+          ).run(STATES.QUEUED, attempts, t + backoffMs, failure, t, jobId, workerId, STATES.CLAIMED, STATES.RUNNING);
           if (res.changes > 0) {
+            closeOpenJobAttempts(db, jobId, { status: 'failed', error: failure, finishedAt: t });
             if (current.scope != null) {
               const job = parseJob(rawRow(db, '_Job', jobId));
               if (job) emit(buildEvent(job, 'retried', now()));
@@ -648,10 +658,11 @@ export function createJobQueue({
           return { accepted: false };
         }
         const res = db.prepare(
-          `UPDATE _Job SET status = ?, payload = ?, attempts = ?
+          `UPDATE _Job SET status = ?, payload = ?, attempts = ?, error = ?, completedAt = ?, updatedAt = ?
            WHERE id = ? ${ownerGuard}`,
-        ).run(status, output != null ? JSON.stringify(output) : null, attempts, jobId, workerId, STATES.CLAIMED, STATES.RUNNING);
+        ).run(status, output != null ? JSON.stringify(output) : null, attempts, failure, t, t, jobId, workerId, STATES.CLAIMED, STATES.RUNNING);
         if (res.changes > 0) {
+          closeOpenJobAttempts(db, jobId, { status: 'failed', error: failure, finishedAt: t });
           if (current.scope != null) {
             const job = parseJob(rawRow(db, '_Job', jobId));
             if (job) emit(buildEvent(job, 'deadLettered', now()));
@@ -677,8 +688,8 @@ export function createJobQueue({
         if (current.workerId !== workerId) return null; // only the owning worker may report progress
         if (current.status !== STATES.CLAIMED && current.status !== STATES.RUNNING) return null;
         db.prepare(
-          'UPDATE _Job SET progress = ?, stage = ? WHERE id = ?',
-        ).run(clamped, stage ?? null, jobId);
+          'UPDATE _Job SET progress = ?, stage = ?, updatedAt = ? WHERE id = ?',
+        ).run(clamped, stage ?? null, now(), jobId);
         const job = parseJob(rawRow(db, '_Job', jobId));
         if (job && job.scope != null) {
           emit(buildEvent(job, 'progress', now()));
@@ -699,6 +710,7 @@ export function createJobQueue({
     return coordinated(() => runInTxn(() => {
       const t = now();
       const job = parseJob(requeueJobRow(db, { jobId, workerId, delayMs: normalized.delayMs, reason: normalized.reason, nowMs: t }));
+      if (job) closeOpenJobAttempts(db, job.id, { status: 'cancelled', error: null, finishedAt: t });
       if (job && job.scope != null) {
         const event = buildEvent(job, 'requeued', t);
         event.data.reason = normalized.reason;
@@ -721,7 +733,9 @@ export function createJobQueue({
       // If the job has an owner, validate the caller owns it; queued jobs (no
       // owner) are cancellable without ownership check.
       if (current.workerId != null && current.workerId !== workerId) return { forbidden: true };
-      db.prepare('UPDATE _Job SET status = ? WHERE id = ?').run(STATES.CANCELLED, jobId);
+      const t = now();
+      db.prepare('UPDATE _Job SET status = ?, completedAt = ?, updatedAt = ? WHERE id = ?').run(STATES.CANCELLED, t, t, jobId);
+      closeOpenJobAttempts(db, current.id as string, { status: 'cancelled', error: null, finishedAt: t });
       const job = parseJob(rawRow(db, '_Job', jobId));
       if (job && job.scope != null) {
         emit(buildEvent(job, 'cancelled', now()));
@@ -751,26 +765,28 @@ export function createJobQueue({
         // Dead-letter first, then requeue: any expired row matches exactly one
         // predicate, and the whole sweep commits atomically.
         deadRows = db.prepare(
-          `UPDATE _Job SET status = ?, attempts = attempts + 1, leaseUntil = NULL
-           WHERE status IN (?, ?) AND leaseUntil < ? AND attempts + 1 >= ${Number(maxAttempts)}
+          `UPDATE _Job SET status = ?, attempts = attempts + 1, leaseUntil = NULL, error = ?, completedAt = ?, updatedAt = ?
+           WHERE status IN (?, ?) AND leaseUntil < ? AND attempts + 1 >= COALESCE(maxAttempts, ?)
            RETURNING *`,
-        ).all(STATES.FAILED, STATES.CLAIMED, STATES.RUNNING, t);
+        ).all(STATES.FAILED, LEASE_EXPIRED_ERROR, t, t, STATES.CLAIMED, STATES.RUNNING, t, maxAttempts);
         for (const row of deadRows) {
           const payload = row.payload != null ? JSON.parse(row.payload as string) : {};
           db.prepare('UPDATE _Job SET payload = ? WHERE id = ?').run(
             JSON.stringify({ ...payload, deadLetterReason: 'lease-expired' }), row.id,
           );
+          closeOpenJobAttempts(db, row.id as string, { status: 'failed', error: LEASE_EXPIRED_ERROR, finishedAt: t });
           if (row.scope != null) {
             const job = parseJob(row);
             if (job) emit(buildEvent(job, 'deadLettered', t));
           }
         }
         reassignedRows = db.prepare(
-          `UPDATE _Job SET status = ?, workerId = NULL, claimedAt = NULL, leaseUntil = NULL, attempts = attempts + 1, availableAt = ?
+          `UPDATE _Job SET status = ?, workerId = NULL, claimedAt = NULL, leaseUntil = NULL, attempts = attempts + 1, availableAt = ?, error = ?, updatedAt = ?
            WHERE status IN (?, ?) AND leaseUntil < ?
            RETURNING *`,
-        ).all(STATES.QUEUED, t + backoffMs, STATES.CLAIMED, STATES.RUNNING, t);
+        ).all(STATES.QUEUED, t + backoffMs, LEASE_EXPIRED_ERROR, t, STATES.CLAIMED, STATES.RUNNING, t);
         for (const row of reassignedRows) {
+          closeOpenJobAttempts(db, row.id as string, { status: 'failed', error: LEASE_EXPIRED_ERROR, finishedAt: t });
           if (row.scope != null) {
             const job = parseJob(row);
             if (job) emit(buildEvent(job, 'reassigned', t));
@@ -856,6 +872,13 @@ export function createJobQueue({
     ).all(...params, limit);
     return rows.map((row) => parseJob(row) as JobRow);
   }
+
+  // One exclusive transaction; emits no _Log or listener events; a 400 or 409 writes nothing.
+  function importJobs(data: JobImportData): JobImportResult | Promise<JobImportResult> {
+    return coordinated(() => exclusiveTxn(db, () => importJobRecords(db, data)) as JobImportResult);
+  }
+  function listAttempts(jobId: string): JobAttemptRow[] { return listJobAttempts(db, jobId); }
+  function latestAttempt(jobId: string): JobAttemptRow | null { return latestJobAttempt(db, jobId); }
 
   // In-process worker: run jobs of `kind` by claiming+executing+submitting
   // them in this process — the INTERNAL shortcut to the HTTP /jobs routes'
@@ -1021,5 +1044,5 @@ export function createJobQueue({
     return { once, stop, workerId };
   }
 
-  return { registerWorker, authenticate, touchWorker, enqueue, claim, heartbeat, submitResult, updateProgress, requeue, cancelJob, pauseKind, resumeKind, isKindPaused, reap, startReaper, stop, work, onEvent, flushEvents, list };
+  return { registerWorker, authenticate, touchWorker, enqueue, claim, heartbeat, submitResult, updateProgress, requeue, cancelJob, pauseKind, resumeKind, isKindPaused, reap, startReaper, stop, work, onEvent, flushEvents, list, importJobs, listAttempts, latestAttempt };
 }

@@ -25,7 +25,7 @@ import type { DbHandle } from './driver.ts';
 import { actionReceiptHistoryIndexDDL } from './committed-log.ts';
 import { familyCheckpointCodecViaContribution } from './strategy/index.ts';
 import { addMissingColumns, tableExists } from './workbench-migration-columns.ts';
-import { JOB_QUEUE_MIGRATIONS } from './workbench-migrations-jobs.ts';
+import { JOB_ATTEMPT_MIGRATIONS, JOB_QUEUE_MIGRATIONS } from './workbench-migrations-jobs.ts';
 import { AUTH_MIGRATIONS } from './workbench-migrations-auth.ts';
 
 // The package version that supplies the lane, recorded per ledger row. Keep in
@@ -447,6 +447,7 @@ export const WORKBENCH_MIGRATIONS: readonly Migration[] = Object.freeze([
   },
   ...JOB_QUEUE_MIGRATIONS,
   ...AUTH_MIGRATIONS,
+  ...JOB_ATTEMPT_MIGRATIONS,
 ]);
 
 // The reserved `workbench` lane is internal-only via internal.ts.

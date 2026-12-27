@@ -18,6 +18,7 @@ import {
   invitationAcceptancePrincipal,
   mintInvitationUserAuthority,
 } from './invitation-acceptance-authority.ts';
+import { createProjectInvitationOperations } from './project-invitations.ts';
 import {
   assertInvitationEmail,
   findInvitationForUser,
@@ -52,13 +53,13 @@ interface InvitationFieldDescriptor extends FieldDescriptor {
   access?: unknown;
 }
 
-interface InvitationRuntime {
+export interface InvitationRuntime {
   db?: InvitationDb;
   entityOf(target: unknown): InvitationTargetEntity;
   batch<T>(thunk: () => T, options?: { principal?: object }): Promise<InvitationBatchResult>;
 }
 
-interface InvitationBatchResult {
+export interface InvitationBatchResult {
   ok: boolean;
   failure?: WorkbenchFailure;
   events: Array<{ type: string; data?: Record<string, unknown> | null }>;
@@ -67,7 +68,7 @@ interface InvitationBatchResult {
 // A stored/hydrated Invitation row as invitation.ts reads it: the declared
 // fields from entities.ts (Invitation declaration), all loose enough for the
 // facade to satisfy structurally.
-interface InvitationRow {
+export interface InvitationRow {
   id: string;
   email: string | null;
   targetEntity: string;
@@ -81,7 +82,7 @@ interface InvitationRow {
   [key: string]: unknown;
 }
 
-interface InvitationFacade {
+export interface InvitationFacade {
   name: string;
   runtime?: InvitationRuntime;
   tokenHash: { is(value: unknown): unknown };
@@ -132,6 +133,8 @@ export interface InvitationApi {
   acceptInvitation(ref: string, user: Principal): Promise<{ targetEntity: string; targetId: string; role: string }>;
   rejectInvitation(ref: string, user: Principal): Promise<void>;
   listInvitationsForUser(user: Principal): InvitationRow[];
+  listProjectInvitations(params: { targetEntity: string; targetId: string; principal: Principal }): Promise<InvitationRow[]>;
+  revokeProjectInvitation(params: { id: string; targetEntity: string; targetId: string; principal: Principal }): Promise<boolean>;
 }
 
 function requireSuccess(result: InvitationBatchResult | null | undefined, operation: string): void {
@@ -471,21 +474,24 @@ export function createInvitationApi({ Invitation, db: suppliedDb }: CreateInvita
     requireSuccess(result, 'rejection');
   }
 
-  function listInvitationsForUser(user: Principal): InvitationRow[] {
-    if (!user?.id) {
-      throw httpError(400, 'listInvitationsForUser requires a user with an id');
-    }
-    if (user.type !== 'user') {
-      throw httpError(403, 'a user principal is required to list invitations');
-    }
-    const rows = db.prepare(`
-      SELECT * FROM Invitation AS t0
-      WHERE t0.targetUser = :userId
-        AND (t0.expiresAt IS NULL OR t0.expiresAt > :now)
-      ORDER BY t0.createdAt DESC
-    `).all({ userId: user.id, now: Date.now() });
-    return rows.map((row) => boundInvitation.hydrate(row));
-  }
+  const projectOperations = createProjectInvitationOperations({
+    db,
+    appRuntime,
+    boundInvitation,
+    targetFor,
+    resolveProjectTarget(name) {
+      const entity = appRuntime.entityOf(name);
+      const role = Object.values(entity.fields).flatMap((field) => field.roles ?? []).find((candidate) => {
+        try { return invitationTargetFor(appRuntime, name, candidate).entity.name === entity.name; } catch { return false; }
+      });
+      if (!role) throw new Error('no membership role');
+      return targetFor(name, role);
+    },
+    async hasAdmin(entity, row, principal) {
+      return (await rowAdminAuthority(entity, row, principal)).admin;
+    },
+    requireSuccess,
+  });
 
-  return { createInvitation, acceptInvitation, rejectInvitation, listInvitationsForUser };
+  return { createInvitation, acceptInvitation, rejectInvitation, ...projectOperations };
 }

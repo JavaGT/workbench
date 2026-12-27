@@ -108,3 +108,10 @@ export function admitsInvitationRemoval(principal: object, invitationId: unknown
   return details?.invitationOperation === 'remove'
     && details.invitationId === String(invitationId);
 }
+
+export function mintInvitationRemovalAuthority(details: InvitationAcceptanceDetails, declaredRoles: readonly string[]): object | null {
+  if (!isDeclaredInvitationRole(details.role, declaredRoles)) return null;
+  const authority = Object.freeze({});
+  invitationAcceptanceAuthorities.set(authority, Object.freeze({ ...details, invitationOperation: 'remove', mapOperation: '' }));
+  return authority;
+}

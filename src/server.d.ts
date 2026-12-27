@@ -1221,6 +1221,21 @@ export interface AccessRequestApi {
 }
 export function createAccessRequestApi(options: { AccessRequest: BoundWorkbenchEntity<AccessRequestRecord> }): AccessRequestApi;
 
+export type SessionResolution =
+  | { status: 'unknown' }
+  | { status: 'expired'; sessionId: string }
+  | { status: 'active'; sessionId: string; principal: Principal };
+export interface AuthIdentityApi {
+  findAccount(id: string): { id: string; username: string; email: string | null; displayName: string | null; name: string | null; image: string | null; phone: string | null; bio: string | null; profile: string | null } | null;
+  updateProfile(id: string, profile: Partial<{ email: string | null; displayName: string | null; name: string | null; image: string | null; phone: string | null; bio: string | null; profile: string | null }>): Promise<ReturnType<AuthIdentityApi['findAccount']>>;
+  changePassword(id: string, currentPassword: string, newPassword: string): Promise<boolean>;
+  deleteAccount(id: string): Promise<boolean>;
+  resolveSession(token: string, now?: number): SessionResolution;
+  listSessions(userId: string, now?: number): Array<{ id: string; createdAt: unknown; expiresAt: unknown }>;
+  revokeSession(userId: string, sessionId: string): Promise<boolean>;
+}
+export function createAuthIdentityApi(db: WorkbenchDatabase): AuthIdentityApi;
+
 // ---------------------------------------------------------------------------
 // Auth adoption: move an app's existing accounts, sessions, invitations and
 // memberships into Workbench. Each record keeps its stored value. Password

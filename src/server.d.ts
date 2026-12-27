@@ -1211,6 +1211,16 @@ export function createInvitationApi(options: {
   Invitation: BoundWorkbenchEntity<Invitation>;
 }): InvitationApi;
 
+export interface AccessRequestRecord extends AdoptedAccessRequest {}
+export const AccessRequest: WorkbenchEntity;
+export interface AccessRequestApi {
+  createAccessRequest(params: { targetEntity: string; targetId: string; role: string; principal: UserPrincipal }): Promise<AccessRequestRecord>;
+  listAccessRequests(params: { targetEntity: string; targetId: string; principal: UserPrincipal }): Promise<AccessRequestRecord[]>;
+  approveAccessRequest(id: string, principal: UserPrincipal): Promise<void>;
+  declineAccessRequest(id: string, principal: UserPrincipal): Promise<void>;
+}
+export function createAccessRequestApi(options: { AccessRequest: BoundWorkbenchEntity<AccessRequestRecord> }): AccessRequestApi;
+
 // ---------------------------------------------------------------------------
 // Auth adoption: move an app's existing accounts, sessions, invitations and
 // memberships into Workbench. Each record keeps its stored value. Password
@@ -1255,6 +1265,18 @@ export interface AdoptedInvitation {
   createdAt: string;
 }
 
+export interface AdoptedAccessRequest {
+  id: string;
+  targetEntity: string;
+  targetId: string;
+  userId: string;
+  role: string;
+  status: 'pending' | 'approved' | 'declined';
+  createdAt: string;
+  resolvedAt?: string | null;
+  resolvedBy?: string | null;
+}
+
 export interface AdoptedMembership {
   entity: string;
   field: string;
@@ -1268,10 +1290,11 @@ export interface AuthAdoptionData {
   sessions?: AdoptedSession[];
   invitations?: AdoptedInvitation[];
   memberships?: AdoptedMembership[];
+  accessRequests?: AdoptedAccessRequest[];
 }
 
 export interface AuthAdoptionResult {
-  added: { users: number; sessions: number; invitations: number; memberships: number };
+  added: { users: number; sessions: number; invitations: number; memberships: number; accessRequests: number };
   unchanged: number;
 }
 

@@ -23,6 +23,8 @@ import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { router } from '../router-factory.ts';
 import { allowAnonymous, requireUser } from '../route-gate.ts';
 import { createInvitationApi } from './invitation.ts';
+import { createAccessRequestApi } from './access-request.ts';
+import { accessRequestRoutes } from './access-request-routes.ts';
 import { authorizeScopedApiKey, type ApiKeyTargetEntity } from './api-key-scope.ts';
 import { invitationRoutes } from './invitation-routes.ts';
 import { registerAccount, type BeforeRegisterHook, type RegistrationDeps } from './registration.ts';
@@ -189,12 +191,14 @@ export function authRoutes({
       (db as DbHandle & { writeCoordinator?: WriteCoordinatorLike }).writeCoordinator ?? writeQueueForDatabase(db);
     return coordinator ? coordinator.run(fn) : fn();
   }
-  const { User, Session, Credential, Invitation, ApiKey, TwoFactor } = entities;
+  const { User, Session, Credential, Invitation, AccessRequest, ApiKey, TwoFactor } = entities;
   const invitationApi = createInvitationApi({ Invitation });
+  const accessRequestApi = createAccessRequestApi({ AccessRequest });
   const { acceptInvitation } = invitationApi;
   const passkeyStore: ChallengeStore = defaultPasskeyChallengeStore;
   const activeLoginChallengeStore = suppliedLoginStore ?? defaultLoginChallengeStore;
   const s = router();
+  accessRequestRoutes(s, accessRequestApi);
   const identityFields = Array.isArray(identifyBy) && identifyBy.length > 0 ? identifyBy : ['username'];
   // Password length floor defaults to 8 characters; apps may raise it or pass 0
   // explicitly if they manage their own password policy upstream.

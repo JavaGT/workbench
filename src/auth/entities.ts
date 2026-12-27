@@ -304,6 +304,19 @@ export const Invitation = entity('Invitation', {
   create: mintInvitation,
 });
 
+export const AccessRequest = entity('AccessRequest', {
+  targetEntity: text(),
+  targetId: text(),
+  userId: ref('User'),
+  role: text(),
+  status: text(),
+  createdAt: date(),
+  resolvedAt: date(),
+  resolvedBy: ref('User'),
+
+  grant: () => [notRequestReadable('AccessRequest')],
+});
+
 export const Credential = entity('Credential', {
       credentialId: text(),
           publicKey: text(),

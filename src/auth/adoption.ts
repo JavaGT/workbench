@@ -62,15 +62,28 @@ export interface AdoptedMembership {
   role: string;
 }
 
+export interface AdoptedAccessRequest {
+  id: string;
+  targetEntity: string;
+  targetId: string;
+  userId: string;
+  role: string;
+  status: 'pending' | 'approved' | 'declined';
+  createdAt: string;
+  resolvedAt?: string | null;
+  resolvedBy?: string | null;
+}
+
 export interface AuthAdoptionData {
   users?: AdoptedUser[];
   sessions?: AdoptedSession[];
   invitations?: AdoptedInvitation[];
   memberships?: AdoptedMembership[];
+  accessRequests?: AdoptedAccessRequest[];
 }
 
 export interface AuthAdoptionResult {
-  added: { users: number; sessions: number; invitations: number; memberships: number };
+  added: { users: number; sessions: number; invitations: number; memberships: number; accessRequests: number };
   unchanged: number;
 }
 
@@ -179,6 +192,7 @@ function adoptInTransaction(app: AdoptionApp, data: AuthAdoptionData): AuthAdopt
   const sessions = listOf<AdoptedSession>(data.sessions, 'sessions');
   const invitations = listOf<AdoptedInvitation>(data.invitations, 'invitations');
   const memberships = listOf<AdoptedMembership>(data.memberships, 'memberships');
+  const accessRequests = listOf<AdoptedAccessRequest>(data.accessRequests, 'accessRequests');
   const conflicts: string[] = [];
   let unchanged = 0;
 
@@ -304,6 +318,40 @@ function adoptInTransaction(app: AdoptionApp, data: AuthAdoptionData): AuthAdopt
     membershipRows.push({ table, ownerCol, owner, userId, role });
   }
 
+  const accessRequestRows: Row[] = [];
+  assertNoDuplicates(accessRequests.map((request) => ({ key: nonEmpty(request?.id, 'access request id') })), 'access request id');
+  const pendingAccessRequests = new Set<string>();
+  for (const request of accessRequests) {
+    const id = nonEmpty(request.id, 'access request id');
+    requireKnownKeys(request, ['id', 'targetEntity', 'targetId', 'userId', 'role', 'status', 'createdAt', 'resolvedAt', 'resolvedBy'], `access request ${id}`);
+    const targetEntity = nonEmpty(request.targetEntity, `access request ${id} targetEntity`);
+    const targetId = nonEmpty(request.targetId, `access request ${id} targetId`);
+    const userId = nonEmpty(request.userId, `access request ${id} userId`);
+    const role = nonEmpty(request.role, `access request ${id} role`);
+    const target = invitationTargetFor({ entityOf: (entity) => app.entity(String(entity)) }, targetEntity, role);
+    if (!db.prepare(`SELECT 1 FROM ${target.entity.name} WHERE id = ?`).get(targetId)) invalid(`access request ${id} refers to unknown ${target.entity.name} '${targetId}'`);
+    if (!userExists(userId)) invalid(`access request ${id} refers to unknown user '${userId}'`);
+    if (!['pending', 'approved', 'declined'].includes(request.status)) invalid(`access request ${id} has invalid status`);
+    const createdAt = nonEmpty(request.createdAt, `access request ${id} createdAt`);
+    const resolvedAt = optionalText(request.resolvedAt, `access request ${id} resolvedAt`);
+    const resolvedBy = optionalText(request.resolvedBy, `access request ${id} resolvedBy`);
+    if (request.status === 'pending' && (resolvedAt !== null || resolvedBy !== null)) invalid(`pending access request ${id} cannot have resolution fields`);
+    if (request.status !== 'pending' && (!resolvedAt || !resolvedBy || !userExists(resolvedBy))) invalid(`resolved access request ${id} requires a timestamp and known resolver`);
+    const pair = `${targetEntity}\u0000${targetId}\u0000${userId}`;
+    if (request.status === 'pending' && pendingAccessRequests.has(pair)) invalid(`more than one pending access request for ${targetEntity} '${targetId}' and user '${userId}'`);
+    if (request.status === 'pending') pendingAccessRequests.add(pair);
+    const expected = { id, targetEntity, targetId, userId, role, status: request.status, createdAt, resolvedAt, resolvedBy };
+    const stored = db.prepare('SELECT * FROM AccessRequest WHERE id = ?').get(id) as Row | undefined;
+    if (stored) {
+      if (sameFields(stored, expected, ['targetEntity', 'targetId', 'userId', 'role', 'status', 'createdAt', 'resolvedAt', 'resolvedBy'])) unchanged += 1;
+      else conflicts.push(`access request ${id} already exists with different data`);
+      continue;
+    }
+    const pending = db.prepare("SELECT id FROM AccessRequest WHERE targetEntity = ? AND targetId = ? AND userId = ? AND status = 'pending'").get(targetEntity, targetId, userId);
+    if (request.status === 'pending' && pending) conflicts.push(`a pending access request already exists for ${targetEntity} '${targetId}' and user '${userId}'`);
+    accessRequestRows.push(expected);
+  }
+
   if (conflicts.length > 0) {
     throw new AdoptionRejected(409, `auth adoption refused: ${conflicts.length} conflict(s), nothing was written`, conflicts);
   }
@@ -325,6 +373,9 @@ function adoptInTransaction(app: AdoptionApp, data: AuthAdoptionData): AuthAdopt
     db.prepare(`INSERT INTO ${row.table} (${row.ownerCol}, ${MEMBER_COLUMN}, role) VALUES (?, ?, ?)`)
       .run(row.owner, row.userId, row.role);
   }
+  for (const row of accessRequestRows) {
+    db.prepare('INSERT INTO AccessRequest (id, targetEntity, targetId, userId, role, status, createdAt, resolvedAt, resolvedBy) VALUES (:id, :targetEntity, :targetId, :userId, :role, :status, :createdAt, :resolvedAt, :resolvedBy)').run(row);
+  }
 
   return {
     added: {
@@ -332,6 +383,7 @@ function adoptInTransaction(app: AdoptionApp, data: AuthAdoptionData): AuthAdopt
       sessions: sessionRows.length,
       invitations: invitationRows.length,
       memberships: membershipRows.length,
+      accessRequests: accessRequestRows.length,
     },
     unchanged,
   };

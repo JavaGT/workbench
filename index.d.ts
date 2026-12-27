@@ -2880,6 +2880,7 @@ export const Session: WorkbenchEntity;
 export const Inbox: WorkbenchEntity;
 export const Credential: WorkbenchEntity;
 export const Invitation: WorkbenchEntity;
+export const AccessRequest: WorkbenchEntity;
 export const ApiKey: WorkbenchEntity;
 export const TwoFactor: WorkbenchEntity;
 
@@ -2889,8 +2890,10 @@ export const TwoFactor: WorkbenchEntity;
 export {
   SESSION_COOKIE,
   adoptAuthData,
+  AccessRequest,
   apiKeyPrincipalOf,
   createInvitationApi,
+  createAccessRequestApi,
   emailSeam,
   matchRoute,
   noopTransport,
@@ -2902,12 +2905,15 @@ export {
 } from './src/server.js';
 export type {
   AdoptedInvitation,
+  AdoptedAccessRequest,
   AdoptedMembership,
   AdoptedSession,
   AdoptedUser,
   AuthAdoptionData,
   AuthAdoptionResult,
   AuthAdoptionTarget,
+  AccessRequestApi,
+  AccessRequestRecord,
   CreatedInvitation,
   EmailMessage,
   EmailSeam,

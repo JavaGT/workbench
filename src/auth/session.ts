@@ -45,6 +45,7 @@ export interface SessionLookupRow {
   principalType: string;
   principalId: string;
   createdAt: unknown;
+  expiresAt: unknown;
   status?: unknown;
 }
 
@@ -64,8 +65,8 @@ export function sessionRowResolver(db: SqlDb): SessionRowResolver {
     hasStatusColumn = false;
   }
   const select = hasStatusColumn
-    ? 'SELECT id, principalType, principalId, createdAt, status FROM Session WHERE token = ?'
-    : 'SELECT id, principalType, principalId, createdAt FROM Session WHERE token = ?';
+    ? 'SELECT id, principalType, principalId, createdAt, expiresAt, status FROM Session WHERE token = ?'
+    : 'SELECT id, principalType, principalId, createdAt, expiresAt FROM Session WHERE token = ?';
   return (plainToken) => {
     if (typeof plainToken !== 'string' || plainToken.length === 0) return null;
     try {
@@ -212,9 +213,17 @@ export function sessionTokenOf(req: RequestLike): string | undefined {
   return value;
 }
 
-// The ONE timestamp parser for auth creation times. auth/routes.ts imports this
-// for its /sessions listing instead of keeping an identical second copy.
-export function sessionCreatedAtMs(value: unknown): number | null {
+// The token from `Authorization: Bearer <token>`, or undefined. The one Bearer
+// parser: session lookup and API-key lookup both read it, then hash it.
+export function bearerTokenOf(req: RequestLike): string | undefined {
+  const match = (req.headers?.authorization ?? '').trim().match(/^Bearer\s+(.+)$/i);
+  return match?.[1] || undefined;
+}
+
+// The ONE epoch-ms parser for session timestamps (createdAt and expiresAt).
+// auth/routes.ts imports this for its /sessions listing instead of keeping an
+// identical second copy.
+export function sessionTimestampMs(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (value instanceof Date) {
     const timestamp = value.getTime();
@@ -232,9 +241,10 @@ export function sessionCreatedAtMs(value: unknown): number | null {
 }
 
 // Build the `principalOf(req)` function for a given db. It reads the session
-// cookie, looks the token up in the Session table, and constructs the principal
-// SERVER-SIDE from the stored identity. Any failure — no cookie, no token, no
-// matching row, or a malformed stored type — yields `anonymous` (fail closed).
+// token from the `sid` cookie, or from `Authorization: Bearer` when no cookie is
+// present, looks it up in the Session table, and constructs the principal
+// SERVER-SIDE from the stored identity. Any failure — no token, no matching row,
+// an expired row, or a malformed stored type — yields `anonymous` (fail closed).
 //
 // Status threading (S5/A1): when the Session row exposes a `status` cell, it is
 // carried onto the principal so the audit/diagnostic context can tell a revoked
@@ -242,29 +252,23 @@ export function sessionCreatedAtMs(value: unknown): number | null {
 // forged/unknown-token path still returns the canonical `anonymous` (always
 // `'active'`), so an unauthenticated caller never learns a real status — the
 // two-valued admission collapse happens at the A2 seam, not here.
-export function sessionPrincipalOf(db: SqlDb, { durationMs = DEFAULT_SESSION_DURATION_MS, now = Date.now }: { durationMs?: number; now?: () => number } = {}): (req: RequestLike) => Principal {
+export function sessionPrincipalOf(db: SqlDb, { now = Date.now }: { now?: () => number } = {}): (req: RequestLike) => Principal {
   // Use the SAME row resolver auth/routes.ts uses. The identity comes entirely
   // from the server-side Session row; the client supplied only the opaque token.
   const resolveSession = sessionRowResolver(db);
   return (req) => {
-    const token = sessionTokenOf(req);
+    const token = sessionTokenOf(req) ?? bearerTokenOf(req);
     if (!token) return anonymous;
     try {
       const row = resolveSession(token);
       if (!row) return anonymous;
-      // Session cleanup reclaims expired rows eventually; authorization must not
-      // wait for that scheduler. Validate timestamps in JavaScript because SQLite
+      // Each row carries its own expiresAt (epoch ms), so an adopted session keeps
+      // its deadline. Session cleanup reclaims expired rows eventually; authorization
+      // must not wait for that scheduler. Validate in JavaScript because SQLite
       // affinity can compare corrupt text values as greater than numeric bounds.
       const checkedAt = now();
-      const createdAt = sessionCreatedAtMs(row.createdAt);
-      if (
-        !Number.isFinite(checkedAt) ||
-        !Number.isFinite(durationMs) ||
-        durationMs < 0 ||
-        createdAt === null ||
-        createdAt > checkedAt ||
-        checkedAt - createdAt >= durationMs
-      ) {
+      const expiresAt = sessionTimestampMs(row.expiresAt);
+      if (!Number.isFinite(checkedAt) || expiresAt === null || checkedAt >= expiresAt) {
         return anonymous;
       }
       // A link session's principalId IS the share token (auth-entities.mjs). The
@@ -343,11 +347,7 @@ function apiKeyExpiresAtMs(value: unknown): number | null {
 // — no second auth path.
 export function apiKeyPrincipalOf(db: SqlDb): (req: RequestLike) => Principal {
   return (req) => {
-    const auth = (req.headers?.authorization ?? '').trim();
-    if (!auth) return anonymous;
-    const match = auth.match(/^Bearer\s+(.+)$/i);
-    if (!match) return anonymous;
-    const token = match[1];
+    const token = bearerTokenOf(req);
     if (!token) return anonymous;
     try {
       const tokenHash = sha256hex(token);

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+const codeDigest = (code) => createHash('sha256').update(code).digest('hex');
 // invitation.test.mjs — acceptance tests for the generic invitation flow.
 //
 // Proves: create (auto-token, link, direct), accept (link increments useCount +
@@ -68,7 +70,7 @@ async function setupApp(t) {
 
   const app = workbench({ db, entities: [Project] });
   app.mount('/projects', Project);
-  app.auth();
+  app.auth({ openRegistration: true });
 
   await app.prepareSchema();
   for (const id of ['p1', 'p2', 'p3']) {
@@ -130,7 +132,7 @@ test('create invitation with auto-generated token', async () => {
     assert.ok(inv.createdAt, 'createdAt is set');
 
     // Can find it by token
-    const found = Invitation.findOne(Invitation.token.is(inv.token));
+    const found = Invitation.findOne(Invitation.tokenHash.is(codeDigest(inv.token)));
     assert.ok(found, 'can find invitation by token');
     assert.equal(found.id, inv.id);
 
@@ -163,7 +165,8 @@ test('#247: createInvitation succeeds through the real committed-log pipeline', 
     // The committed event projected a real stored row.
     const stored = db.prepare('SELECT * FROM Invitation WHERE id = ?').get(inv.id);
     assert.ok(stored, 'invitation row was written by the committed-log projection');
-    assert.equal(stored.token, inv.token);
+    assert.equal(stored.tokenHash, codeDigest(inv.token), 'stores the code digest, not the code');
+    assert.equal(stored.token, undefined, 'the table has no plain code column');
 
     // createdAt is a JSON-safe ISO string, not a Date: on the returned row,
     // in storage, and in the persisted action payload.
@@ -175,8 +178,9 @@ test('#247: createInvitation succeeds through the real committed-log pipeline', 
     // is plain JSON (canonicalStringify did not reject a non-JSON-safe value).
     const receipts = db.prepare('SELECT actionId, actionType, actionData FROM _ActionReceipt').all();
     assert.ok(receipts.length > 0, 'a committed-log receipt exists');
-    const receipt = receipts.find((row) => String(row.actionData).includes(inv.token));
+    const receipt = receipts.find((row) => String(row.actionData).includes('"Invitation.create"'));
     assert.ok(receipt, 'the create action has a committed-log receipt');
+    assert.ok(!receipts.some((row) => String(row.actionData).includes(inv.token)), 'no receipt holds the plain code');
     assert.ok(receipt.actionId, 'the receipt is bound to a durable action id');
     const actions = JSON.parse(receipt.actionData);
     assert.equal(actions[0].type, 'Invitation.create');
@@ -242,7 +246,7 @@ test('accept link invitation → increments useCount, grants membership', async 
     });
 
     // useCount incremented
-    const updated = Invitation.findOne(Invitation.token.is(inv.token));
+    const updated = Invitation.findOne(Invitation.tokenHash.is(codeDigest(inv.token)));
     assert.equal(updated.useCount, 1, 'useCount incremented');
 
     // Membership row inserted
@@ -280,7 +284,7 @@ test('acceptance records membership and invitation lifecycle events in one compo
       'Invitation.updated',
     ]);
     assert.equal(new Set(rows.map((row) => row.actionId)).size, 1);
-    assert.equal(Invitation.findOne(Invitation.token.is(inv.token)).useCount, 1);
+    assert.equal(Invitation.findOne(Invitation.tokenHash.is(codeDigest(inv.token))).useCount, 1);
   } finally {
     db.close();
   }
@@ -303,7 +307,7 @@ test('accept link invitation → same user twice is idempotent', async () => {
     const result = await acceptInvitation(inv.token, member);
     assert.deepEqual(result, { targetEntity: 'Project', targetId: 'p1', role: 'member' });
 
-    const updated = Invitation.findOne(Invitation.token.is(inv.token));
+    const updated = Invitation.findOne(Invitation.tokenHash.is(codeDigest(inv.token)));
     assert.equal(updated.useCount, 1, 'idempotent replay does not consume another use');
   } finally {
     db.close();
@@ -326,7 +330,7 @@ test('accept direct invitation → removes invitation row', async () => {
     assert.deepEqual(result, { targetEntity: 'Project', targetId: 'p1', role: 'member' });
 
     // Invitation row is removed
-    const gone = Invitation.findOne(Invitation.token.is(inv.token));
+    const gone = Invitation.findOne(Invitation.tokenHash.is(codeDigest(inv.token)));
     assert.equal(gone, null, 'direct invitation removed on accept');
 
     // Membership row inserted
@@ -396,7 +400,7 @@ test('reject direct invitation → removes row', async () => {
     const before = db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM _Log').get().seq;
     await rejectInvitation(inv.token, member);
 
-    const gone = Invitation.findOne(Invitation.token.is(inv.token));
+    const gone = Invitation.findOne(Invitation.tokenHash.is(codeDigest(inv.token)));
     assert.equal(gone, null, 'invitation removed on reject');
     const rows = db.prepare(`
       SELECT eventType
@@ -427,7 +431,7 @@ test('reject direct invitation → wrong user fails with 403', async () => {
     );
 
     // Invitation still exists
-    const still = Invitation.findOne(Invitation.token.is(inv.token));
+    const still = Invitation.findOne(Invitation.tokenHash.is(codeDigest(inv.token)));
     assert.ok(still, 'invitation still exists after failed reject');
   } finally {
     db.close();
@@ -472,9 +476,9 @@ test('list invitations for user — direct invites', async () => {
 
     const list = listInvitationsForUser(member);
     assert.equal(list.length, 2, 'only member-1 invites returned');
-    const tokens = list.map((r) => r.token);
-    assert.ok(tokens.includes(inv1.token));
-    assert.ok(tokens.includes(inv2.token));
+    const ids = list.map((r) => r.id);
+    assert.ok(ids.includes(inv1.id));
+    assert.ok(ids.includes(inv2.id));
   } finally {
     db.close();
   }
@@ -494,9 +498,10 @@ test('list invitations for user — hides open link tokens', async () => {
 
     const list = listInvitationsForUser(member);
     assert.equal(list.length, 1, 'only the direct invitation is visible');
-    const tokens = list.map((r) => r.token);
-    assert.ok(!tokens.includes(linkInv.token), 'does not disclose an open-link secret');
-    assert.ok(tokens.includes(directInv.token), 'includes direct invite');
+    const ids = list.map((r) => r.id);
+    assert.ok(!ids.includes(linkInv.id), 'does not list an open link');
+    assert.ok(ids.includes(directInv.id), 'includes direct invite');
+    assert.ok(list.every((r) => !('token' in r)), 'lists never carry a code');
   } finally {
     db.close();
   }
@@ -516,7 +521,7 @@ test('list invitations excludes expired ones', async () => {
 
     const list = listInvitationsForUser(member);
     assert.equal(list.length, 1, 'only non-expired invite returned');
-    assert.equal(list[0].token, valid.token);
+    assert.equal(list[0].id, valid.id);
   } finally {
     db.close();
   }

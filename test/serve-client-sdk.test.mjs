@@ -36,7 +36,7 @@ async function bootDbLess(t) {
 
 // A db-backed app: the live kernel is engaged, so the SDK endpoint is live.
 async function bootDb(t) {
-  const app = workbench({ db: ':memory:' }).auth().mount('/notes', ownedNote());
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true }).mount('/notes', ownedNote());
   app.listen(0);
   await app.ready;
   const { port } = app.httpServer.address();

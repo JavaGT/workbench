@@ -167,7 +167,7 @@ test('framework reserved names derive from one cycle-free leaf authority', () =>
     /reserved/i,
   );
   assert.throws(
-    () => defineSqliteSchema({ name: 'co-tenant', tables: [], externalIndexes: [{ name: 'idx_Session_schedule_createdAt' }] }),
+    () => defineSqliteSchema({ name: 'co-tenant', tables: [], externalIndexes: [{ name: 'idx_Session_schedule_expiresAt' }] }),
     /reserved/i,
   );
 });

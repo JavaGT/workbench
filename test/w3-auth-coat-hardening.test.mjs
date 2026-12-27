@@ -161,7 +161,7 @@ test('session duration default is one shared value', () => {
 });
 
 async function bootAuthApp(t, opts = {}) {
-  const app = workbench({ db: ':memory:' }).auth();
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true });
   let basePath = '/auth';
   if (Object.keys(opts).length > 0) {
     const entities = Object.fromEntries(
@@ -169,7 +169,7 @@ async function bootAuthApp(t, opts = {}) {
         .map((decl) => [decl.name, app.entity(decl)]),
     );
     basePath = '/auth-w3';
-    app.mount(basePath, authRoutes({ entities, db: app.db, ...opts }));
+    app.mount(basePath, authRoutes({ openRegistration: true, entities, db: app.db, ...opts }));
   }
   app.listen(0);
   await app.ready;
@@ -209,8 +209,8 @@ test('session-row resolution has one authority shared by routes and principal hy
   // auth/routes.ts resolves sessions through the same authority, including its
   // legacy raw-token fallback (the /sessions "current" flag uses the lookup).
   app.db.prepare(
-    'INSERT INTO Session (id, token, principalType, principalId, createdAt) '
-      + 'SELECT ?, ?, principalType, principalId, createdAt FROM Session WHERE token = ?',
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) '
+      + 'SELECT ?, ?, principalType, principalId, createdAt, expiresAt FROM Session WHERE token = ?',
   ).run('w3-legacy-session', 'w3-legacy-raw-token', hashSessionToken(plainToken));
   assert.equal(resolve('w3-legacy-raw-token')?.id, 'w3-legacy-session');
 

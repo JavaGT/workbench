@@ -18,6 +18,13 @@ import {
   invitationAcceptancePrincipal,
   mintInvitationUserAuthority,
 } from './invitation-acceptance-authority.ts';
+import {
+  assertInvitationEmail,
+  findInvitationForUser,
+  httpError,
+  normalizeEmail,
+} from './invitation-ref.ts';
+import { sha256hex } from './session.ts';
 
 export { admitInvitationAcceptance } from './invitation-acceptance-authority.ts';
 
@@ -30,7 +37,7 @@ interface InvitationDb {
   prepare(sql: string): StatementLike;
 }
 
-interface InvitationTargetEntity {
+export interface InvitationTargetEntity {
   name: string;
   fields: Record<string, InvitationFieldDescriptor>;
   findById(id: unknown): unknown;
@@ -62,7 +69,7 @@ interface InvitationBatchResult {
 // facade to satisfy structurally.
 interface InvitationRow {
   id: string;
-  token: string;
+  email: string | null;
   targetEntity: string;
   targetId: string;
   role: string;
@@ -77,7 +84,7 @@ interface InvitationRow {
 interface InvitationFacade {
   name: string;
   runtime?: InvitationRuntime;
-  token: { is(value: unknown): unknown };
+  tokenHash: { is(value: unknown): unknown };
   findOne(predicate: unknown): InvitationRow | null;
   findById(id: unknown): InvitationRow | null;
   hydrate(row: Record<string, unknown>): InvitationRow;
@@ -107,6 +114,7 @@ interface CreateInvitationParams {
   targetUser?: unknown;
   maxUses?: unknown;
   expiresAt?: unknown;
+  email?: unknown;
   principal: Principal;
 }
 
@@ -115,15 +123,15 @@ interface CreateInvitationApiOptions {
   db?: unknown;
 }
 
-export interface InvitationApi {
-  createInvitation(params: CreateInvitationParams): Promise<InvitationRow>;
-  acceptInvitation(token: string, user: Principal): Promise<{ targetEntity: string; targetId: string; role: string }>;
-  rejectInvitation(token: string, user: Principal): Promise<void>;
-  listInvitationsForUser(user: Principal): InvitationRow[];
-}
+// createInvitation returns the stored row plus `token`, the one-time code. The
+// code is shown once and never stored; only its digest is.
+export type CreatedInvitation = InvitationRow & { token: string };
 
-function httpError(status: number, message: string): Error & { status: number } {
-  return Object.assign(new Error(message), { status });
+export interface InvitationApi {
+  createInvitation(params: CreateInvitationParams): Promise<CreatedInvitation>;
+  acceptInvitation(ref: string, user: Principal): Promise<{ targetEntity: string; targetId: string; role: string }>;
+  rejectInvitation(ref: string, user: Principal): Promise<void>;
+  listInvitationsForUser(user: Principal): InvitationRow[];
 }
 
 function requireSuccess(result: InvitationBatchResult | null | undefined, operation: string): void {
@@ -165,7 +173,7 @@ function authorizeAcceptance(
   }
 }
 
-function invitationTargetFor(runtime: InvitationRuntime, name: string, role: string): {
+export function invitationTargetFor(runtime: Pick<InvitationRuntime, 'entityOf'>, name: string, role: string): {
   entity: InvitationTargetEntity;
   fieldName: string;
   table: string;
@@ -274,8 +282,8 @@ export function createInvitationApi({ Invitation, db: suppliedDb }: CreateInvita
   }
 
   async function createInvitation({
-    targetEntity, targetId, role, targetUser, maxUses, expiresAt, principal,
-  }: CreateInvitationParams): Promise<InvitationRow> {
+    targetEntity, targetId, role, targetUser, maxUses, expiresAt, email, principal,
+  }: CreateInvitationParams): Promise<CreatedInvitation> {
     if (!targetEntity || !targetId || !role || !principal?.id) {
       throw httpError(400, 'createInvitation requires targetEntity, targetId, role, and principal');
     }
@@ -300,10 +308,14 @@ export function createInvitationApi({ Invitation, db: suppliedDb }: CreateInvita
 
     const authority = invitationCreationPrincipal(principal);
     if (!authority) throw httpError(403, 'the user principal is not active');
+    const normalizedEmail = normalizeEmail(email);
+    // The code is made here and only its digest enters the dispatched action.
+    const code = randomBytes(32).toString('base64url');
     const result = await appRuntime.batch(() => [{
       type: `${boundInvitation.name}.create`,
       payload: {
-        token: randomBytes(32).toString('base64url'),
+        tokenHash: sha256hex(code),
+        ...(normalizedEmail == null ? {} : { email: normalizedEmail }),
         targetEntity,
         targetId,
         role,
@@ -322,12 +334,12 @@ export function createInvitationApi({ Invitation, db: suppliedDb }: CreateInvita
       ? null
       : boundInvitation.findById(String(created.data.id));
     if (!invitation) throw httpError(500, 'invitation creation did not produce a stored invitation');
-    return invitation;
+    return { ...invitation, token: code };
   }
 
-  async function acceptInvitation(token: string, user: Principal): Promise<{ targetEntity: string; targetId: string; role: string }> {
-    if (!token || !user?.id) {
-      throw httpError(400, 'acceptInvitation requires a token and a user with an id');
+  async function acceptInvitation(ref: string, user: Principal): Promise<{ targetEntity: string; targetId: string; role: string }> {
+    if (!ref || !user?.id) {
+      throw httpError(400, 'acceptInvitation requires an invitation code or id and a user with an id');
     }
     if (user.type !== 'user') {
       throw httpError(403, 'a user principal is required to accept an invitation');
@@ -337,7 +349,7 @@ export function createInvitationApi({ Invitation, db: suppliedDb }: CreateInvita
     const authority = invitationAcceptancePrincipal(user);
     if (!authority) throw httpError(403, 'the user principal is not active');
     const result = await appRuntime.batch(() => {
-      const invitation = boundInvitation.findOne(boundInvitation.token.is(token));
+      const invitation = findInvitationForUser(boundInvitation, ref, user);
       if (!invitation) throw httpError(404, 'invitation not found');
       if (invitation.expiresAt !== null && Date.now() >= invitation.expiresAt) {
         throw httpError(400, 'invitation has expired');
@@ -345,6 +357,7 @@ export function createInvitationApi({ Invitation, db: suppliedDb }: CreateInvita
       if (invitation.targetUser !== null && String(invitation.targetUser) !== String(user.id)) {
         throw httpError(403, 'this invitation is for a different user');
       }
+      assertInvitationEmail(db, invitation, user.id);
 
       // Resolve the stored name through the application registry before it can
       // influence an identifier. Only load-time validated declarations supply
@@ -423,9 +436,9 @@ export function createInvitationApi({ Invitation, db: suppliedDb }: CreateInvita
     return accepted!;
   }
 
-  async function rejectInvitation(token: string, user: Principal): Promise<void> {
-    if (!token || !user?.id) {
-      throw httpError(400, 'rejectInvitation requires a token and a user with an id');
+  async function rejectInvitation(ref: string, user: Principal): Promise<void> {
+    if (!ref || !user?.id) {
+      throw httpError(400, 'rejectInvitation requires an invitation code or id and a user with an id');
     }
     if (user.type !== 'user') {
       throw httpError(403, 'a user principal is required to reject an invitation');
@@ -433,7 +446,7 @@ export function createInvitationApi({ Invitation, db: suppliedDb }: CreateInvita
     const authority = invitationAcceptancePrincipal(user);
     if (!authority) throw httpError(403, 'the user principal is not active');
     const result = await appRuntime.batch(() => {
-      const invitation = boundInvitation.findOne(boundInvitation.token.is(token));
+      const invitation = findInvitationForUser(boundInvitation, ref, user);
       if (!invitation) throw httpError(404, 'invitation not found');
       if (invitation.targetUser === null) {
         throw httpError(400, 'cannot reject an open link invitation');

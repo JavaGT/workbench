@@ -64,7 +64,7 @@ function sidFromSetCookie(header) {
 }
 
 async function bootApp(t, authOpts = {}) {
-  const app = workbench({ db: ':memory:' }).auth();
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true });
   let authBasePath = '/auth';
   if (Object.keys(authOpts).length > 0) {
     const authEntities = Object.fromEntries(
@@ -72,8 +72,7 @@ async function bootApp(t, authOpts = {}) {
         .map((decl) => [decl.name, app.entity(decl)]),
     );
     authBasePath = '/auth2';
-    app.mount(authBasePath, authRoutes({
-      entities: authEntities,
+    app.mount(authBasePath, authRoutes({ openRegistration: true,      entities: authEntities,
       db: app.db,
       ...authOpts,
     }));
@@ -187,18 +186,25 @@ test('indexed SQL email login uses idx_User_email_lower and trims/folds case', a
   assert.ok(indexes.includes('idx_Credential_credentialId'));
 });
 
-test('async scrypt produces scrypt: prefix and prefix-gates tryBetterAuthHash', async () => {
+test('password writers emit argon2id and native scrypt rows still verify', async () => {
   const hashed = await hashPasswordAsync('my-secret-password');
-  assert.ok(hashed.startsWith('scrypt:'), 'hashPasswordAsync writes scrypt: prefix');
+  assert.ok(hashed.startsWith('$argon2id$'), 'hashPasswordAsync writes argon2id');
   assert.equal(await verifyHashAsync('my-secret-password', hashed), true);
   assert.equal(await verifyHashAsync('wrong-password', hashed), false);
   assert.equal(verifyHash('my-secret-password', hashed), true);
   assert.equal(verifyHash('wrong-password', hashed), false);
 
-  // Sync strategy serialize also writes the scrypt: prefix.
+  // Sync strategy serialize also writes argon2id.
   const syncHashed = STRATEGIES.hash.serialize('another-password');
-  assert.ok(syncHashed.startsWith('scrypt:'));
+  assert.ok(syncHashed.startsWith('$argon2id$'));
   assert.equal(await verifyHashAsync('another-password', syncHashed), true);
+
+  // A row written by the earlier native scrypt writer keeps verifying.
+  const scryptSalt = crypto.randomBytes(16);
+  const scryptDigest = crypto.scryptSync('old-scrypt-password', scryptSalt, 64);
+  const scryptStored = `scrypt:${scryptSalt.toString('hex')}:${scryptDigest.toString('hex')}`;
+  assert.equal(verifyHash('old-scrypt-password', scryptStored), true, 'sync verify accepts native scrypt row');
+  assert.equal(await verifyHashAsync('old-scrypt-password', scryptStored), true, 'async verify accepts native scrypt row');
 
   // Legacy unprefixed better-auth hash (r=16, NFKC, string salt) still verifies.
   const legacySalt = crypto.randomBytes(16).toString('hex');
@@ -782,7 +788,7 @@ test('invitation createdAt is stored as ISO string (#247) and expiresAt validate
   });
   membership(Project, { member: { can: [read] } });
 
-  const app = workbench({ db: ':memory:', entities: [Project] }).auth().mount('/projects', Project);
+  const app = workbench({ db: ':memory:', entities: [Project] }).auth({ openRegistration: true }).mount('/projects', Project);
   app.listen(0);
   await app.ready;
   const { port } = app.httpServer.address();

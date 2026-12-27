@@ -20,7 +20,7 @@ export const RETIRED_FRAMEWORK_TABLE_NAMES = Object.freeze(['_V16CapabilityClaim
 // Session's schedule index. Its name is produced by generateDDL(Session) in the
 // census; it is declared here ONCE so the leaf registry can reserve it without
 // importing that graph (the cycle this module used to have with ddl.ts).
-const AUTH_COMPILED_OBJECT_NAMES = ['idx_Session_schedule_createdAt'] as const;
+const AUTH_COMPILED_OBJECT_NAMES = ['idx_Session_schedule_expiresAt'] as const;
 
 // ---------------------------------------------------------------------------
 // Framework DDL declarations — the leaf authority for the reserved namespace.

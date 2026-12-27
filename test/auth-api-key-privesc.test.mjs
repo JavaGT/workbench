@@ -83,7 +83,7 @@ async function bootApp(t) {
   const Project = makeProject();
   const Note = makeNoAdminNote();
   const app = workbench({ db: ':memory:' })
-    .auth()
+    .auth({ openRegistration: true })
     .mount('/projects', Project)
     .mount('/notes', Note);
   app.listen(0);
@@ -320,8 +320,7 @@ test('authRoutes authorizeApiKey option enforces custom server policy fail-close
     [User, Session, Credential, Invitation, ApiKey, TwoFactor].map((decl) => [decl.name, app.entity(decl)]),
   );
   let allow = false;
-  app.mount('/auth', authRoutes({
-    entities: authEntities,
+  app.mount('/auth', authRoutes({ openRegistration: true,    entities: authEntities,
     db: app.db,
     authorizeApiKey: ({ entityName, role }) => allow && entityName === 'Project' && role === 'viewer',
   }));

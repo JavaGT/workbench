@@ -6,7 +6,6 @@
 // directly; they consult the seam and fail closed when unengaged.
 
 import { registerAuthPlugin } from '../auth-seam.ts';
-import { config } from '../config.ts';
 import { User, Session, Inbox, Credential, Invitation, ApiKey, TwoFactor } from './entities.ts';
 import { authRoutes } from './routes.ts';
 import { sessionPrincipalOf, apiKeyPrincipalOf, sessionTokenOf } from './session.ts';
@@ -28,19 +27,16 @@ registerAuthPlugin({
       secure: app.config.env === 'production',
       identifyBy: options.identifyBy,
       minimumPasswordLength: options.minimumPasswordLength,
+      openRegistration: options.openRegistration === true,
+      rateLimit: options.rateLimit,
+      sessionDurationMs: app.config.sessionDurationMs,
       entities: authEntities,
       db: app.db,
     } as any));
-    if (app.config.sessionDurationMs !== config.sessionDurationMs) {
-      app._sessionSchedule = Object.freeze({
-        ...Session.schedule,
-        remove: Object.freeze({ ...Session.schedule.remove, delay: app.config.sessionDurationMs }),
-      });
-    }
   },
 
   createSessionPrincipalResolver(app: any) {
-    return sessionPrincipalOf(app.db, app.config?.sessionDurationMs === undefined ? {} : { durationMs: app.config.sessionDurationMs });
+    return sessionPrincipalOf(app.db);
   },
 
   createApiKeyPrincipalResolver(app: any) {

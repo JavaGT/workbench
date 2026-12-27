@@ -39,7 +39,7 @@ function sidFromSetCookie(header) {
 
 // Boot an app with .auth() enabled on an ephemeral port.
 async function boot(t) {
-  const app = workbench({ db: ':memory:' }).auth();
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true });
   app.listen(0);
   await app.ready;
   const { port } = app.httpServer.address();

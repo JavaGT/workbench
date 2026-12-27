@@ -37,7 +37,12 @@ export type RateLimitOptions = {
 export type KeyedRateLimitResult = { allowed: boolean; retryAfterMs: number; limit: number };
 
 export interface KeyedRateLimiter {
+  /** Counts one attempt against `key` when it is allowed. */
   check(key: string): KeyedRateLimitResult;
+  /** Reads the window for `key` without counting. */
+  peek(key: string): KeyedRateLimitResult;
+  /** Gives back one counted attempt for `key` in the current window. */
+  refund(key: string): void;
 }
 
 export type KeyedRateLimitOptions = {
@@ -46,20 +51,27 @@ export type KeyedRateLimitOptions = {
   now?: () => number;
 };
 
-function checkBucket(buckets: LRUCache<string, RateBucket>, key: string, windowMs: number, max: number, now: () => number): BucketCheck {
+// Reads the current window without counting anything.
+function peekBucket(buckets: LRUCache<string, RateBucket>, key: string, windowMs: number, max: number, now: () => number): BucketCheck {
   const currentWindow = Math.floor(now() / windowMs);
-
-  let bucket = buckets.get(key);
-  if (!bucket || bucket.window !== currentWindow) {
-    bucket = { window: currentWindow, count: 0 };
-    buckets.set(key, bucket);
-  }
-
-  const allowed = bucket.count < max;
-  if (allowed) bucket.count++;
+  const bucket = buckets.get(key);
+  const count = bucket && bucket.window === currentWindow ? bucket.count : 0;
   const nextWindowStart = (currentWindow + 1) * windowMs;
-  const retryAfterMs = nextWindowStart - now();
-  return { allowed, retryAfterMs, limit: max };
+  return { allowed: count < max, retryAfterMs: nextWindowStart - now(), limit: max };
+}
+
+function checkBucket(buckets: LRUCache<string, RateBucket>, key: string, windowMs: number, max: number, now: () => number): BucketCheck {
+  const result = peekBucket(buckets, key, windowMs, max, now);
+  if (result.allowed) {
+    const currentWindow = Math.floor(now() / windowMs);
+    let bucket = buckets.get(key);
+    if (!bucket || bucket.window !== currentWindow) {
+      bucket = { window: currentWindow, count: 0 };
+      buckets.set(key, bucket);
+    }
+    bucket.count++;
+  }
+  return result;
 }
 
 export function createRateLimiter(
@@ -157,5 +169,14 @@ export function createKeyedRateLimiter(
     return checkBucket(buckets, key, windowMs, max, now);
   }
 
-  return Object.freeze({ check });
+  function peek(key: string): KeyedRateLimitResult {
+    return peekBucket(buckets, key, windowMs, max, now);
+  }
+
+  function refund(key: string): void {
+    const bucket = buckets.get(key);
+    if (bucket && bucket.window === Math.floor(now() / windowMs) && bucket.count > 0) bucket.count--;
+  }
+
+  return Object.freeze({ check, peek, refund });
 }

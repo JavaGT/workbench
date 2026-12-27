@@ -117,6 +117,9 @@ authorization (`authz.mjs`, `scope-sql`, `row-grant`) stays outside this folder.
 | `auth/entities.mjs` / `auth/routes.mjs` / `auth/session.mjs` | User, Session, login routes, cookie principal |
 | `auth/passkey.mjs` / `auth/totp.mjs` / `auth/invitation.mjs` | Auth product |
 | `auth/membership.mjs` | Two-plane membership sugar |
+| `auth/adoption.mjs` | `adoptAuthData`: move an app's accounts, sessions, invitations and memberships in ([docs/auth-adoption.md](auth-adoption.md)) |
+| `auth/registration.mjs` / `auth/invitation-ref.mjs` / `auth/invitation-routes.mjs` | Invite-only sign-up; invitation lookup and email binding; invitation HTTP routes |
+| `auth/auth-rate-limit.mjs` | Sign-in, sign-up and reset attempt windows (address, identity, account) |
 | `job-queue.mjs` | Worker claim/lease board |
 | `post-commit-effects.mjs` (runner) | Fenced app-owned claim/complete/fail for declared external work; never executes I/O |
 | `blob-store.mjs` | Blob bytes |

@@ -1,0 +1,429 @@
+// auth-adoption.test.mjs — invitations, invite-only registration, and the
+// invitation code migration, through the real HTTP auth routes.
+//
+// Proves: registration needs an invitation by default; a code grants membership
+// and creates the account; a refused code leaves no account; an email-bound code
+// needs the matching email; a direct invitation is redeemed by id only by the
+// user it names; codes are stored only as SHA-256 digests; expired codes fail;
+// migration v11 digests legacy plain codes.
+
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import workbench, { entity, ref, text, map, membership, read } from '../build/index.mjs';
+import { hashPasswordAsync } from '../build/field-strategy.mjs';
+import { AUTH_MIGRATIONS } from '../build/workbench-migrations-auth.mjs';
+import { adoptAuthData } from '../build/auth/adoption.mjs';
+
+const PASSWORD = 'correct-horse-battery-1';
+const digest = (code) => createHash('sha256').update(code).digest('hex');
+
+async function post(origin, path, body, cookie, extraHeaders = {}) {
+  const res = await fetch(`${origin}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...extraHeaders },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : null, setCookie: res.headers.get('set-cookie') };
+}
+
+async function get(origin, path, cookie) {
+  const res = await fetch(`${origin}${path}`, { headers: { cookie } });
+  return { status: res.status, body: await res.json() };
+}
+
+// Boots an app with the default (invite-only) registration, one project owned by
+// `owner`, and a signed-in owner session. Other users are added with addUser.
+async function boot(t, auth = {}) {
+  const db = new DatabaseSync(':memory:');
+  const Project = entity('Project', {
+    title: text(),
+    owner: ref('User', { role: 'owner', readonly: true }),
+    members: map(ref('User'), { role: ['member', 'reviewer'], default: {} }),
+  });
+  membership(Project, { member: { can: [read] } });
+  const app = workbench({ db, entities: [Project] });
+  app.mount('/projects', Project);
+  app.auth(auth);
+  await app.prepareSchema();
+  t.after(() => app.shutdown());
+  app.listen(0);
+  await app.ready;
+  const origin = `http://127.0.0.1:${app.httpServer.address().port}`;
+
+  async function addUser(username) {
+    const id = `${username}-id`;
+    db.prepare('INSERT INTO User (id, username, password) VALUES (?, ?, ?)')
+      .run(id, username, await hashPasswordAsync(PASSWORD));
+    return id;
+  }
+  async function signIn(username) {
+    const res = await post(origin, '/auth/login', { username, password: PASSWORD });
+    assert.equal(res.status, 201, `login as ${username}`);
+    return res.setCookie.split(';')[0];
+  }
+  const ownerId = await addUser('owner');
+  db.prepare('INSERT INTO Project (id, title, owner) VALUES (?, ?, ?)').run('p1', 'Project one', ownerId);
+  const ownerCookie = await signIn('owner');
+  const userCount = (username) => db.prepare('SELECT COUNT(*) AS n FROM User WHERE username = ?').get(username).n;
+  return { app, db, origin, addUser, signIn, ownerCookie, userCount };
+}
+
+function linkInvite(origin, ownerCookie, extra = {}) {
+  return post(origin, '/auth/invitation/create', { targetEntity: 'Project', targetId: 'p1', role: 'member', ...extra }, ownerCookie);
+}
+
+test('registration is invite-only by default: no code gives 403 and no account', async (t) => {
+  const { origin, userCount } = await boot(t);
+  const res = await post(origin, '/auth/register', { username: 'newbie', password: PASSWORD });
+  assert.equal(res.status, 403);
+  assert.equal(userCount('newbie'), 0);
+});
+
+test('a link invitation code creates the account and grants membership', async (t) => {
+  const { db, origin, ownerCookie } = await boot(t);
+  const invite = await linkInvite(origin, ownerCookie);
+  assert.equal(invite.status, 201);
+  const code = invite.body.token;
+
+  const res = await post(origin, '/auth/register', { username: 'ann', password: PASSWORD, inviteCode: code });
+  assert.equal(res.status, 201);
+  assert.ok(res.setCookie, 'a session cookie is set');
+
+  const member = db.prepare(
+    'SELECT role FROM Project_members WHERE Project_id = ? AND member_id = (SELECT id FROM User WHERE username = ?)',
+  ).get('p1', 'ann');
+  assert.equal(member?.role, 'member');
+});
+
+test('a refused code leaves no account behind', async (t) => {
+  const { origin, userCount } = await boot(t);
+  const res = await post(origin, '/auth/register', { username: 'ghost', password: PASSWORD, inviteCode: 'not-a-code' });
+  assert.equal(res.status, 404);
+  assert.equal(res.setCookie, null, 'no session is minted');
+  assert.equal(userCount('ghost'), 0);
+});
+
+test('an email-bound code needs the matching email, ignoring case and spaces', async (t) => {
+  const { origin, userCount, ownerCookie } = await boot(t);
+  const invite = await linkInvite(origin, ownerCookie, { email: 'Ann@Example.com' });
+  assert.equal(invite.status, 201);
+  const code = invite.body.token;
+
+  const wrong = await post(origin, '/auth/register', { username: 'bob', password: PASSWORD, email: 'bob@example.com', inviteCode: code });
+  assert.equal(wrong.status, 403);
+  assert.equal(userCount('bob'), 0);
+
+  const right = await post(origin, '/auth/register', { username: 'ann2', password: PASSWORD, email: '  ANN@example.com ', inviteCode: code });
+  assert.equal(right.status, 201);
+});
+
+test('a direct invitation is listed without its code and redeemed by id only by the named user', async (t) => {
+  const { origin, addUser, signIn, ownerCookie } = await boot(t);
+  const carolId = await addUser('carol');
+  await addUser('dave');
+  const carol = await signIn('carol');
+  const dave = await signIn('dave');
+
+  const direct = await post(origin, '/auth/invitation/create',
+    { targetEntity: 'Project', targetId: 'p1', role: 'member', targetUser: carolId }, ownerCookie);
+  assert.equal(direct.status, 201);
+
+  const listed = await get(origin, '/auth/invitation', carol);
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.length, 1);
+  assert.equal(listed.body[0].id, direct.body.id);
+  assert.ok(!('token' in listed.body[0]), 'the list never carries a code');
+
+  const refused = await post(origin, `/auth/invitation/${direct.body.id}/accept`, {}, dave);
+  assert.equal(refused.status, 404, 'another user cannot redeem it by id');
+
+  const accepted = await post(origin, `/auth/invitation/${direct.body.id}/accept`, {}, carol);
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(accepted.body, { targetEntity: 'Project', targetId: 'p1', role: 'member' });
+});
+
+test('an expired code is refused and its account is removed', async (t) => {
+  const { origin, userCount, ownerCookie } = await boot(t);
+  const invite = await linkInvite(origin, ownerCookie, { expiresAt: Date.now() - 1000 });
+  assert.equal(invite.status, 201);
+
+  const res = await post(origin, '/auth/register', { username: 'late', password: PASSWORD, inviteCode: invite.body.token });
+  assert.equal(res.status, 400);
+  assert.equal(userCount('late'), 0);
+});
+
+test('codes are stored only as digests', async (t) => {
+  const { db, origin, ownerCookie } = await boot(t);
+  const invite = await linkInvite(origin, ownerCookie);
+  const row = db.prepare('SELECT * FROM Invitation WHERE id = ?').get(invite.body.id);
+  assert.equal(row.tokenHash, digest(invite.body.token));
+  assert.ok(!JSON.stringify(row).includes(invite.body.token), 'the row does not hold the code');
+});
+
+test('migration v11 digests legacy plain codes and clears the plain column', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE Invitation (
+    id TEXT PRIMARY KEY, token TEXT, targetEntity TEXT, targetId TEXT, role TEXT, createdAt TEXT
+  )`);
+  db.prepare(`INSERT INTO Invitation (id, token, targetEntity, targetId, role, createdAt)
+    VALUES ('i1', 'legacy-code', 'Project', 'p1', 'member', '2026-01-01T00:00:00.000Z')`).run();
+  AUTH_MIGRATIONS.find((migration) => migration.version === 11).up(db);
+  const row = db.prepare("SELECT tokenHash, token FROM Invitation WHERE id = 'i1'").get();
+  assert.equal(row.tokenHash, digest('legacy-code'));
+  assert.equal(row.token, null);
+});
+
+// ---- Adoption ----
+
+// Hashes come from Bun directly, so adoption is tested with a hash Workbench did not write.
+const argon2 = (plaintext) => globalThis.Bun.password.hash(plaintext, { algorithm: 'argon2id', memoryCost: 65536, timeCost: 2 });
+const DAY = 86_400_000;
+
+async function rawGet(origin, path, headers) {
+  const res = await fetch(`${origin}${path}`, { headers });
+  return res.status;
+}
+
+test('adopted accounts log in with their argon2id hash, which is kept as it was, and keep their profile', async (t) => {
+  const { app, db, origin } = await boot(t);
+  const hash = await argon2('scope-password-1');
+  const profile = { avatar: 'ada.png', colour: '#123456', blocks: [{ id: 'b1' }], locale: 'en-GB' };
+  await adoptAuthData(app, {
+    users: [{ id: 'u-ada', username: 'ada', password: hash, email: 'ada@example.com', displayName: 'Ada', profile }],
+  });
+
+  const login = await post(origin, '/auth/login', { username: 'ada', password: 'scope-password-1' });
+  assert.equal(login.status, 201);
+  const stored = db.prepare('SELECT password, email, displayName, profile FROM User WHERE id = ?').get('u-ada');
+  assert.equal(stored.password, hash, 'the hash is stored unchanged');
+  assert.equal(stored.email, 'ada@example.com');
+  assert.equal(stored.displayName, 'Ada');
+  assert.deepEqual(JSON.parse(stored.profile), profile);
+});
+
+test('a live adopted session works as a cookie and as a Bearer token until its stored expiry', async (t) => {
+  const { app, db, origin } = await boot(t);
+  const live = 'live-session-token-1';
+  const expiresAt = Date.now() + DAY;
+  await adoptAuthData(app, {
+    users: [{ id: 'u-bo', username: 'bo', password: await argon2('bo-password-1') }],
+    sessions: [{ tokenHash: digest(live), userId: 'u-bo', createdAt: Date.now(), expiresAt }],
+  });
+
+  assert.equal(await rawGet(origin, '/auth/sessions', { cookie: `sid=${live}` }), 200, 'cookie');
+  assert.equal(await rawGet(origin, '/auth/sessions', { authorization: `Bearer ${live}` }), 200, 'Bearer');
+  assert.equal(db.prepare('SELECT expiresAt FROM Session WHERE token = ?').get(digest(live)).expiresAt, expiresAt);
+});
+
+test('an adopted session past its stored expiry is refused', async (t) => {
+  const { app, origin } = await boot(t);
+  const stale = 'stale-session-token-1';
+  await adoptAuthData(app, {
+    users: [{ id: 'u-cy', username: 'cy', password: await argon2('cy-password-1') }],
+    sessions: [{ tokenHash: digest(stale), userId: 'u-cy', createdAt: Date.now() - 2 * DAY, expiresAt: Date.now() - 1000 }],
+  });
+  assert.notEqual(await rawGet(origin, '/auth/sessions', { cookie: `sid=${stale}` }), 200);
+});
+
+test('an adopted invitation code still redeems, and only its digest is stored', async (t) => {
+  const { app, db, origin } = await boot(t);
+  await adoptAuthData(app, {
+    invitations: [{
+      id: 'inv-old', tokenHash: digest('old-code-1'), targetEntity: 'Project', targetId: 'p1', role: 'member',
+      maxUses: 5, useCount: 0, expiresAt: null, createdBy: 'owner-id', createdAt: '2026-01-01T00:00:00.000Z',
+    }],
+  });
+  assert.ok(!JSON.stringify(db.prepare('SELECT * FROM Invitation').all()).includes('old-code-1'));
+
+  const res = await post(origin, '/auth/register', { username: 'dee', password: 'dee-password-1', inviteCode: 'old-code-1' });
+  assert.equal(res.status, 201);
+  const member = db.prepare(
+    'SELECT role FROM Project_members WHERE Project_id = ? AND member_id = (SELECT id FROM User WHERE username = ?)',
+  ).get('p1', 'dee');
+  assert.equal(member?.role, 'member');
+});
+
+test('app-defined membership roles are adopted, and an undeclared role is refused', async (t) => {
+  const { app, db } = await boot(t);
+  await adoptAuthData(app, {
+    users: [{ id: 'u-ed', username: 'ed', password: await argon2('ed-password-1') }],
+    memberships: [{ entity: 'Project', field: 'members', owner: 'p1', userId: 'u-ed', role: 'reviewer' }],
+  });
+  assert.equal(db.prepare('SELECT role FROM Project_members WHERE member_id = ?').get('u-ed').role, 'reviewer');
+
+  await assert.rejects(
+    adoptAuthData(app, { memberships: [{ entity: 'Project', field: 'members', owner: 'p1', userId: 'u-ed', role: 'auditor' }] }),
+    (error) => error.status === 400,
+  );
+});
+
+test('a rerun of the same data changes nothing and reports every record as unchanged', async (t) => {
+  const { app, db } = await boot(t);
+  const data = {
+    users: [{ id: 'u-fay', username: 'fay', password: await argon2('fay-password-1'), email: 'fay@example.com' }],
+    sessions: [{ tokenHash: digest('fay-session'), userId: 'u-fay', createdAt: Date.now(), expiresAt: Date.now() + DAY }],
+    invitations: [{
+      id: 'inv-fay', tokenHash: digest('fay-code'), targetEntity: 'Project', targetId: 'p1', role: 'member',
+      createdBy: 'owner-id', createdAt: '2026-01-01T00:00:00.000Z',
+    }],
+    memberships: [{ entity: 'Project', field: 'members', owner: 'p1', userId: 'u-fay', role: 'member' }],
+  };
+  const first = await adoptAuthData(app, data);
+  assert.deepEqual(first.added, { users: 1, sessions: 1, invitations: 1, memberships: 1 });
+
+  const second = await adoptAuthData(app, data);
+  assert.deepEqual(second.added, { users: 0, sessions: 0, invitations: 0, memberships: 0 });
+  assert.equal(second.unchanged, 4);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM User WHERE id = ?').get('u-fay').n, 1);
+});
+
+test('a conflict stops the whole run and writes nothing', async (t) => {
+  const { app, db } = await boot(t);
+  await adoptAuthData(app, { users: [{ id: 'u-gil', username: 'gil', password: await argon2('gil-password-1') }] });
+
+  await assert.rejects(
+    adoptAuthData(app, {
+      users: [
+        { id: 'u-hal', username: 'hal', password: await argon2('hal-password-1') },
+        { id: 'u-gil', username: 'gil', password: await argon2('a-different-password') },
+      ],
+    }),
+    (error) => error.status === 409 && error.conflicts.length === 1,
+  );
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM User WHERE id = ?').get('u-hal').n, 0);
+});
+
+test('a username held by another account is a conflict', async (t) => {
+  const { app } = await boot(t);
+  await adoptAuthData(app, { users: [{ id: 'u-ivy', username: 'ivy', password: await argon2('ivy-password-1') }] });
+  await assert.rejects(
+    adoptAuthData(app, { users: [{ id: 'u-ivy2', username: 'ivy', password: await argon2('ivy-password-2') }] }),
+    (error) => error.status === 409,
+  );
+});
+
+test('a hash Workbench cannot verify is refused before anything is written', async (t) => {
+  const { app, db } = await boot(t);
+  await assert.rejects(
+    adoptAuthData(app, { users: [{ id: 'u-jo', username: 'jo', password: 'plaintext-password' }] }),
+    (error) => error.status === 400,
+  );
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM User WHERE id = ?').get('u-jo').n, 0);
+});
+
+test('a session needs an existing user and a SHA-256 digest as its token', async (t) => {
+  const { app } = await boot(t);
+  await assert.rejects(
+    adoptAuthData(app, { sessions: [{ tokenHash: 'not-a-digest', userId: 'owner-id', createdAt: 1, expiresAt: DAY }] }),
+    (error) => error.status === 400,
+  );
+  await assert.rejects(
+    adoptAuthData(app, { sessions: [{ tokenHash: digest('x'), userId: 'nobody', createdAt: 1, expiresAt: DAY }] }),
+    (error) => error.status === 400,
+  );
+});
+
+// ---- Last-holder guard (map keepAtLeast) ----
+
+test('the last holder of a guarded role cannot be demoted or removed', async () => {
+  const db = new DatabaseSync(':memory:');
+  const Team = entity('Team', {
+    name: text(),
+    members: map(ref('User'), { role: ['owner', 'member'], default: {}, keepAtLeast: { owner: 1 } }),
+  });
+  const app = workbench({ db, entities: [Team] });
+  await app.prepareSchema();
+  const handlers = app.entity(Team).crudHandlers;
+  assert.deepEqual(app.entity(Team).fields.members.keepAtLeast, { owner: 1 });
+
+  db.prepare('INSERT INTO Team (id, name) VALUES (?, ?)').run('t1', 'Team one');
+  db.prepare('INSERT INTO Team_members (Team_id, member_id, role) VALUES (?, ?, ?)').run('t1', 'u1', 'owner');
+  db.prepare('INSERT INTO Team_members (Team_id, member_id, role) VALUES (?, ?, ?)').run('t1', 'u2', 'member');
+
+  assert.throws(
+    () => handlers['Team.members.setRole']({ payload: { owner: 't1', member: 'u1', role: 'member' }, db }),
+    (error) => error.status === 409,
+    'demoting the only owner is refused',
+  );
+  assert.throws(
+    () => handlers['Team.members.remove']({ payload: { owner: 't1', member: 'u1' }, db }),
+    (error) => error.status === 409,
+    'removing the only owner is refused',
+  );
+  assert.ok(handlers['Team.members.setRole']({ payload: { owner: 't1', member: 'u2', role: 'owner' }, db }), 'promoting a member is allowed');
+  // The handler only returns the event. Its row write happens at projection,
+  // so this test applies the promotion the way a committed event would.
+  db.prepare('UPDATE Team_members SET role = ? WHERE member_id = ?').run('owner', 'u2');
+  assert.ok(handlers['Team.members.setRole']({ payload: { owner: 't1', member: 'u1', role: 'member' }, db }), 'with two owners a demotion is allowed');
+  db.prepare('UPDATE Team_members SET role = ? WHERE member_id = ?').run('member', 'u1');
+  assert.throws(
+    () => handlers['Team.members.remove']({ payload: { owner: 't1', member: 'u2' }, db }),
+    (error) => error.status === 409,
+    'u2 is now the only owner',
+  );
+  assert.throws(
+    () => handlers['Team.members.remove']({ payload: { owner: 't1', member: 'u2' } }),
+    (error) => error.status === 500,
+    'without a database the guard fails closed',
+  );
+});
+
+test('a keepAtLeast floor must name a declared role and be a positive integer', () => {
+  assert.throws(() => map(ref('User'), { role: ['owner'], keepAtLeast: { member: 1 } }), /not a declared role/);
+  assert.throws(() => map(ref('User'), { role: ['owner'], keepAtLeast: { owner: 0 } }), /positive integer/);
+});
+
+// ---- Auth rate limits ----
+
+async function loginAs(origin, username, password, headers = {}) {
+  return post(origin, '/auth/login', { username, password }, undefined, headers);
+}
+
+test('failed sign-ins for one identity are limited; another identity still gets in', async (t) => {
+  const { origin, addUser } = await boot(t, { rateLimit: { maxPerIdentity: 2, maxPerIp: 100, maxPerAccount: 100 } });
+  await addUser('hank');
+  await addUser('ivo');
+  assert.equal((await loginAs(origin, 'hank', 'wrong-password-1')).status, 401);
+  assert.equal((await loginAs(origin, 'hank', 'wrong-password-2')).status, 401);
+  const refused = await loginAs(origin, 'hank', PASSWORD);
+  assert.equal(refused.status, 429, 'the identity is out of attempts, even with the right password');
+  assert.match(JSON.stringify(refused.body), /try again in \d+ seconds/);
+  assert.equal((await loginAs(origin, 'ivo', PASSWORD)).status, 201, 'another identity is not affected');
+});
+
+test('successful sign-ins give their attempt back, so they never use up the limit', async (t) => {
+  const { origin, addUser } = await boot(t, { rateLimit: { maxPerIdentity: 2, maxPerIp: 100, maxPerAccount: 100 } });
+  await addUser('jo');
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal((await loginAs(origin, 'jo', PASSWORD)).status, 201, `success ${i + 1}`);
+  }
+});
+
+test('the per-account window limits one account whatever the caller', async (t) => {
+  const { origin, addUser } = await boot(t, { rateLimit: { maxPerAccount: 2, maxPerIp: 100, maxPerIdentity: 100 } });
+  await addUser('kai');
+  assert.equal((await loginAs(origin, 'kai', 'wrong-password-1')).status, 401);
+  assert.equal((await loginAs(origin, 'kai', 'wrong-password-2')).status, 401);
+  assert.equal((await loginAs(origin, 'kai', PASSWORD)).status, 429);
+});
+
+test('without trusted proxy hops the forwarded address is ignored; with one hop it is used', async (t) => {
+  const ignored = await boot(t, { rateLimit: { maxPerIp: 1, maxPerIdentity: 100, maxPerAccount: 100 } });
+  assert.equal((await loginAs(ignored.origin, 'ghost-1', 'x-password-1', { 'x-forwarded-for': '203.0.113.1' })).status, 401);
+  assert.equal(
+    (await loginAs(ignored.origin, 'ghost-2', 'x-password-2', { 'x-forwarded-for': '203.0.113.2' })).status,
+    429,
+    'a new forwarded address does not get a fresh budget',
+  );
+
+  const trusted = await boot(t, { rateLimit: { maxPerIp: 1, maxPerIdentity: 100, maxPerAccount: 100, trustedProxyHops: 1 } });
+  assert.equal((await loginAs(trusted.origin, 'ghost-3', 'x-password-3', { 'x-forwarded-for': '203.0.113.3' })).status, 401);
+  assert.equal(
+    (await loginAs(trusted.origin, 'ghost-4', 'x-password-4', { 'x-forwarded-for': '203.0.113.4' })).status,
+    401,
+    'one trusted hop: each forwarded client has its own budget',
+  );
+});

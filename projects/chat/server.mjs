@@ -64,7 +64,7 @@ const Message = entity('Message', {
 
 export function createChatApp({ db = 'chat.db' } = {}) {
   return workbench({ db })
-    .auth()                                            // /auth login+logout, sets sid cookie
+    .auth({ openRegistration: true })                  // /auth login+logout+register; demo signup is open
     .mount('/chats', Chat)
     .mount('/chats/:chatId/messages', Message)
     .static('/', new URL('./public', import.meta.url).pathname); // index.html; /workbench.mjs is served by default

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+const codeDigest = (code) => createHash('sha256').update(code).digest('hex');
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -154,7 +156,7 @@ test('acceptance is atomic and a repeated member does not consume another use', 
 
   await api.acceptInvitation(invitation.token, member);
   await api.acceptInvitation(invitation.token, member);
-  assert.equal(Invitation.findOne(Invitation.token.is(invitation.token)).useCount, 1);
+  assert.equal(Invitation.findOne(Invitation.tokenHash.is(codeDigest(invitation.token))).useCount, 1);
 
   await assert.rejects(api.acceptInvitation(invitation.token, stranger), /maximum uses/);
   db.close();
@@ -174,7 +176,7 @@ test('concurrent final-use acceptance grants exactly one new membership', async 
   const results = await Promise.allSettled(
     users.map((user) => api.acceptInvitation(invitation.token, user)),
   );
-  const stored = Invitation.findOne(Invitation.token.is(invitation.token));
+  const stored = Invitation.findOne(Invitation.tokenHash.is(codeDigest(invitation.token)));
   const memberships = db.prepare(`
     SELECT member_id FROM InvitationSecurityProject_members
     WHERE InvitationSecurityProject_id = 'p1'
@@ -233,7 +235,7 @@ test('an exhausted invitation cannot upgrade an existing lower-role membership',
         SELECT role FROM InvitationTieredProject_members
         WHERE InvitationTieredProject_id = :owner AND member_id = :member
       `).get({ owner: 'tiered-1', member: member.id }).role;
-      const useCount = InvitationEntity.findOne(InvitationEntity.token.is(invitation.token)).useCount;
+      const useCount = InvitationEntity.findOne(InvitationEntity.tokenHash.is(codeDigest(invitation.token))).useCount;
       return error.status === 400 && /maximum uses/.test(error.message)
         && storedRole === 'viewer' && useCount === 1;
     },
@@ -249,7 +251,7 @@ test('failed membership insertion rolls back invitation consumption', async () =
   db.exec('DROP TABLE InvitationSecurityProject_members');
 
   await assert.rejects(api.acceptInvitation(invitation.token, member), /failed to grant membership/);
-  assert.equal(Invitation.findOne(Invitation.token.is(invitation.token)).useCount, 0);
+  assert.equal(Invitation.findOne(Invitation.tokenHash.is(codeDigest(invitation.token))).useCount, 0);
   db.close();
 });
 
@@ -340,7 +342,7 @@ test('expired user-targeted invitation cannot be accepted', async () => {
   );
 
   // Targeted invitation was NOT consumed (no delete, no useCount bump)
-  const stored = Invitation.findOne(Invitation.token.is(invitation.token));
+  const stored = Invitation.findOne(Invitation.tokenHash.is(codeDigest(invitation.token)));
   assert.ok(stored);
   assert.equal(stored.useCount, 0);
 
@@ -416,7 +418,7 @@ test('an API-key bearer cannot accept an invitation or consume its use', async (
   membership(Project, { member: { can: [read] } });
   const db = new DatabaseSync(':memory:');
   const app = workbench({ db, entities: [Project] });
-  app.auth();
+  app.auth({ openRegistration: true });
   await app.prepareSchema();
   app.entity(Project).insert({ id: 'bearer-project', title: 'Private', owner: owner.id });
   const InvitationEntity = app.entity(Invitation);
@@ -438,7 +440,7 @@ test('an API-key bearer cannot accept an invitation or consume its use', async (
     `http://127.0.0.1:${port}/auth/invitation/${invitation.token}/accept`,
     { method: 'POST', headers: { authorization: `Bearer ${key.plainToken}` } },
   );
-  const stored = InvitationEntity.findOne(InvitationEntity.token.is(invitation.token));
+  const stored = InvitationEntity.findOne(InvitationEntity.tokenHash.is(codeDigest(invitation.token)));
   const membershipCount = db.prepare(
     'SELECT count(*) AS n FROM InvitationBearerProject_members',
   ).get().n;

@@ -15,7 +15,6 @@ import {
   frameworkEntities,
   invitationEntityName,
   isInvitationCreationAuthorityViaPlugin,
-  sessionEntityName,
 } from './auth-seam.ts';
 import { createProjectedAsyncConsumer } from './projected-async.ts';
 import { createSearchStalenessConsumer, reconcileSearchStaleness } from './search-staleness.ts';
@@ -457,15 +456,6 @@ export function buildKernel(app: any) {
     if (entity.createHistoryActionRule) generatedHistoryActions[`${entity.name}.create`] = entity.createHistoryActionRule;
   }
   Object.assign(generatedHistoryActions, composedHistoryActions);
-  const sessionName = sessionEntityName();
-  const sessionEntity = sessionName ? entities.get(sessionName) : undefined;
-  if (sessionEntity && app._sessionSchedule) {
-    Object.defineProperty(sessionEntity, 'schedule', {
-      value: app._sessionSchedule,
-      enumerable: true,
-      configurable: true,
-    });
-  }
   for (const fe of frameworkEntities()) {
     if (fe && !entities.has(fe.name)) {
       const bound = app.entity(fe);

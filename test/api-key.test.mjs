@@ -37,7 +37,7 @@ function _seed(tables = []) {
     if (t === 'User') {
       db.exec('CREATE TABLE User (id TEXT PRIMARY KEY, username TEXT, password TEXT)');
     } else if (t === 'Session') {
-      db.exec('CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt TEXT)');
+      db.exec('CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt TEXT, expiresAt INTEGER)');
     } else if (t === 'ApiKey') {
       db.exec(
         'CREATE TABLE ApiKey (id TEXT PRIMARY KEY, tokenHash TEXT, prefix TEXT, name TEXT, entityName TEXT, role TEXT, createdBy TEXT, expiresAt REAL, createdAt TEXT)',
@@ -73,7 +73,7 @@ function ownedNote() {
 
 // Boot an app with .auth() enabled on an ephemeral port, for HTTP integration tests.
 async function bootHttp(t) {
-  const app = workbench({ db: ':memory:' }).auth().mount('/notes', ownedNote());
+  const app = workbench({ db: ':memory:' }).auth({ openRegistration: true }).mount('/notes', ownedNote());
   app.listen(0);
   await app.ready;
   const { port } = app.httpServer.address();
@@ -698,7 +698,7 @@ test('an expired session falls back to a valid Bearer token', async (t) => {
     body: JSON.stringify({ name: 'fallback-key' }),
   });
   const { token: apiToken } = await keyRes.json();
-  app.db.prepare('UPDATE Session SET createdAt = ? WHERE token = ?').run(Date.now() - 7 * 86_400_000, hashSessionToken(cookie.slice('sid='.length)));
+  app.db.prepare('UPDATE Session SET expiresAt = ? WHERE token = ?').run(Date.now() - 1000, hashSessionToken(cookie.slice('sid='.length)));
 
   const res = await fetch(`${origin}/notes`, {
     headers: { cookie, authorization: `Bearer ${apiToken}` },
@@ -711,12 +711,12 @@ test('an expired session falls back to a valid Bearer token', async (t) => {
 test('sessionPrincipalOf still resolves user sessions correctly', () => {
   const db = new DatabaseSync(':memory:');
   db.exec(
-    'CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt TEXT)',
+    'CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt TEXT, expiresAt INTEGER)',
   );
   // Insert a session row directly
   db.prepare(
-    'INSERT INTO Session (id, token, principalType, principalId, createdAt) VALUES (?, ?, ?, ?, ?)',
-  ).run('s1', 'test-token', 'user', 'alice', new Date().toISOString());
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('s1', 'test-token', 'user', 'alice', new Date().toISOString(), Date.now() + 60_000);
 
   const resolver = sessionPrincipalOf(db);
   const p = resolver({

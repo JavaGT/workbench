@@ -146,6 +146,66 @@ test('a direct invitation is listed without its code and redeemed by id only by 
   assert.deepEqual(accepted.body, { targetEntity: 'Project', targetId: 'p1', role: 'member' });
 });
 
+test('access requests are idempotent, private to target admins, and approve atomically', async (t) => {
+  const { db, origin, ownerCookie, addUser, signIn } = await boot(t);
+  await addUser('requester');
+  const requesterCookie = await signIn('requester');
+  const create = () => post(origin, '/auth/access-request/create', {
+    targetEntity: 'Project', targetId: 'p1', role: 'member',
+  }, requesterCookie);
+  const first = await create();
+  const replay = await create();
+  assert.equal(first.status, 201);
+  assert.equal(replay.status, 201);
+  assert.equal(replay.body.id, first.body.id);
+  assert.equal((await get(origin, '/auth/access-request?targetEntity=Project&targetId=p1', requesterCookie)).status, 403);
+  const listed = await get(origin, '/auth/access-request?targetEntity=Project&targetId=p1', ownerCookie);
+  assert.equal(listed.status, 200);
+  assert.deepEqual(listed.body.map((row) => row.id), [first.body.id]);
+
+  const approved = await post(origin, `/auth/access-request/${first.body.id}/approve`, {}, ownerCookie);
+  assert.equal(approved.status, 204);
+  assert.equal((await post(origin, `/auth/access-request/${first.body.id}/approve`, {}, ownerCookie)).status, 204);
+  assert.equal(db.prepare('SELECT role FROM Project_members WHERE Project_id = ? AND member_id = ?').get('p1', 'requester-id').role, 'member');
+  assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(first.body.id).status, 'approved');
+});
+
+test('declined requests keep history, can reopen, and reconcile an independently granted membership', async (t) => {
+  const { db, origin, ownerCookie, addUser, signIn } = await boot(t);
+  const requesterId = await addUser('reopen-requester');
+  const requesterCookie = await signIn('reopen-requester');
+  const create = () => post(origin, '/auth/access-request/create', {
+    targetEntity: 'Project', targetId: 'p1', role: 'reviewer',
+  }, requesterCookie);
+
+  const first = await create();
+  assert.equal(first.status, 201);
+  assert.equal((await post(origin, `/auth/access-request/${first.body.id}/decline`, {}, requesterCookie)).status, 403);
+  assert.equal((await post(origin, `/auth/access-request/${first.body.id}/decline`, {}, ownerCookie)).status, 204);
+  const reopened = await create();
+  assert.equal(reopened.status, 201);
+  assert.notEqual(reopened.body.id, first.body.id);
+  assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(first.body.id).status, 'declined');
+
+  db.prepare('INSERT INTO Project_members (Project_id, member_id, role) VALUES (?, ?, ?)').run('p1', requesterId, 'reviewer');
+  assert.equal((await post(origin, `/auth/access-request/${reopened.body.id}/approve`, {}, ownerCookie)).status, 204);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM Project_members WHERE Project_id = ? AND member_id = ?').get('p1', requesterId).n, 1);
+  assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(reopened.body.id).status, 'approved');
+});
+
+test('approval refuses a different existing role without resolving the request', async (t) => {
+  const { db, origin, ownerCookie, addUser, signIn } = await boot(t);
+  const requesterId = await addUser('conflict-requester');
+  const requesterCookie = await signIn('conflict-requester');
+  const created = await post(origin, '/auth/access-request/create', {
+    targetEntity: 'Project', targetId: 'p1', role: 'member',
+  }, requesterCookie);
+  db.prepare('INSERT INTO Project_members (Project_id, member_id, role) VALUES (?, ?, ?)').run('p1', requesterId, 'reviewer');
+  assert.equal((await post(origin, `/auth/access-request/${created.body.id}/approve`, {}, ownerCookie)).status, 409);
+  assert.equal(db.prepare('SELECT status FROM AccessRequest WHERE id = ?').get(created.body.id).status, 'pending');
+  assert.equal(db.prepare('SELECT role FROM Project_members WHERE Project_id = ? AND member_id = ?').get('p1', requesterId).role, 'reviewer');
+});
+
 test('an expired code is refused and its account is removed', async (t) => {
   const { origin, userCount, ownerCookie } = await boot(t);
   const invite = await linkInvite(origin, ownerCookie, { expiresAt: Date.now() - 1000 });
@@ -273,12 +333,30 @@ test('a rerun of the same data changes nothing and reports every record as uncha
     memberships: [{ entity: 'Project', field: 'members', owner: 'p1', userId: 'u-fay', role: 'member' }],
   };
   const first = await adoptAuthData(app, data);
-  assert.deepEqual(first.added, { users: 1, sessions: 1, invitations: 1, memberships: 1 });
+  assert.deepEqual(first.added, { users: 1, sessions: 1, invitations: 1, memberships: 1, accessRequests: 0 });
 
   const second = await adoptAuthData(app, data);
-  assert.deepEqual(second.added, { users: 0, sessions: 0, invitations: 0, memberships: 0 });
+  assert.deepEqual(second.added, { users: 0, sessions: 0, invitations: 0, memberships: 0, accessRequests: 0 });
   assert.equal(second.unchanged, 4);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM User WHERE id = ?').get('u-fay').n, 1);
+});
+
+test('adoption keeps access request identity and history, and rolls back mismatches', async (t) => {
+  const { app, db } = await boot(t);
+  const row = {
+    id: 'ar-legacy', targetEntity: 'Project', targetId: 'p1', userId: 'u-request', role: 'member',
+    status: 'declined', createdAt: '2026-01-01T00:00:00.000Z',
+    resolvedAt: '2026-01-02T00:00:00.000Z', resolvedBy: 'owner-id',
+  };
+  const result = await adoptAuthData(app, {
+    users: [{ id: 'u-request', username: 'legacy-requester', password: await argon2('legacy-requester-password') }],
+    accessRequests: [row],
+  });
+  assert.equal(result.added.accessRequests, 1);
+  assert.deepEqual({ ...db.prepare('SELECT * FROM AccessRequest WHERE id = ?').get(row.id) }, row);
+  assert.equal((await adoptAuthData(app, { accessRequests: [row] })).unchanged, 1);
+  await assert.rejects(adoptAuthData(app, { accessRequests: [{ ...row, id: 'ar-invalid', userId: 'missing' }] }), (error) => error.status === 400);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM AccessRequest').get().n, 1);
 });
 
 test('a conflict stops the whole run and writes nothing', async (t) => {

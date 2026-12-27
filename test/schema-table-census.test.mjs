@@ -43,6 +43,7 @@ test('frameworkTableNames is a frozen, sorted, duplicate-free array of persisten
     '_SchemaMigration',
     '_SearchStaleness',
     '_Worker',
+    'AccessRequest',
     'ApiKey',
     'BlobStore',
     'Credential',

@@ -25,7 +25,9 @@ const port = Number(process.env.PORT) || 3456;
 // .auth() + session cookies (see projects/chat/server.mjs).
 const demo = { type: 'user', id: 'demo' };
 
-const app = workbench({ db: new URL('./minimal-note.db', import.meta.url).pathname });
+const app = workbench({
+  db: process.env.MINIMAL_NOTE_DB ?? new URL('./minimal-note.db', import.meta.url).pathname,
+});
 
 app.mount('/notes', Note).listen(port, {
   principalOf: () => demo,

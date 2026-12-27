@@ -6,7 +6,7 @@
 // directly; they consult the seam and fail closed when unengaged.
 
 import { registerAuthPlugin } from '../auth-seam.ts';
-import { User, Session, Inbox, Credential, Invitation, ApiKey, TwoFactor } from './entities.ts';
+import { User, Session, Inbox, Credential, Invitation, AccessRequest, ApiKey, TwoFactor } from './entities.ts';
 import { authRoutes } from './routes.ts';
 import { sessionPrincipalOf, apiKeyPrincipalOf, sessionTokenOf, sessionCookieNameOf } from './session.ts';
 import { compileMembershipAuthz } from './membership.ts';
@@ -14,7 +14,7 @@ import { admitInvitationAcceptance, admitsInvitationRemoval } from './invitation
 import { admitInvitationCreation, isInvitationCreationAuthority } from './invitation.ts';
 
 registerAuthPlugin({
-  frameworkEntities: [User, Session, Inbox, Credential, Invitation, ApiKey, TwoFactor],
+  frameworkEntities: [User, Session, Inbox, Credential, Invitation, AccessRequest, ApiKey, TwoFactor],
   invitationEntityName: Invitation.name,
   sessionEntityName: Session.name,
 
@@ -24,7 +24,7 @@ registerAuthPlugin({
     const cookieName = sessionCookieNameOf(options.cookieName);
     app._authSessionCookieName = cookieName;
     const authEntities = Object.fromEntries(
-      [User, Session, Credential, Invitation, ApiKey, TwoFactor]
+      [User, Session, Credential, Invitation, AccessRequest, ApiKey, TwoFactor]
         .map((declaration) => [declaration.name, app.entity(declaration)]),
     );
     app.mount('/auth', authRoutes({

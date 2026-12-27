@@ -9,7 +9,7 @@ import { deletedRowAnchorTableDDL } from './deleted-row-anchor.ts';
 import { MIGRATION_DDL } from './migrations.ts';
 import { OPERATIONAL_LEDGER_DDL } from './operational-ledger-ddl.ts';
 
-const AUTH_TABLE_NAMES = ['User', 'Session', 'Inbox', 'Credential', 'Invitation', 'ApiKey', 'TwoFactor'];
+const AUTH_TABLE_NAMES = ['User', 'Session', 'Inbox', 'Credential', 'Invitation', 'AccessRequest', 'ApiKey', 'TwoFactor'];
 
 // Retired tables stay permanently reserved so an application cannot reclaim
 // them, but they are absent from canonical DDL and the live table census.

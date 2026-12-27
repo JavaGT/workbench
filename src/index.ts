@@ -16,7 +16,7 @@ export { durableHistory } from './durable-history.ts';
 export { erasureDirective, erasureDirectivePreparation } from './erasure-directive.ts';
 export { postCommitEffect } from './post-commit-effects.ts';
 export { authorizedRows } from './action-authorization.ts';
-export { User, Session, Inbox, Credential, Invitation, ApiKey, TwoFactor } from './auth/entities.ts';
+export { User, Session, Inbox, Credential, Invitation, AccessRequest, ApiKey, TwoFactor } from './auth/entities.ts';
 export { everyone, never, anyOf, inherit } from './scope-sql.ts';
 export { principal, anonymous, statusOf, collapseForAdmission, UnknownPrincipalStatusError } from './principal.ts';
 export { requireUser, allowAnonymous } from './route-gate.ts';
@@ -55,6 +55,7 @@ export { machinePrincipal, isMachinePrincipal, machineAllows, machineOperations 
 export { membership } from './auth/membership.ts';
 export { snapshot, object, one, keyed, select, include, orderBy, count, related, user, tombstones } from './snapshot.ts';
 export { createInvitationApi } from './auth/invitation.ts';
+export { createAccessRequestApi } from './auth/access-request.ts';
 export { adoptAuthData } from './auth/adoption.ts';
 export { emailSeam, noopTransport } from './email-seam.ts';
 export { defineOperationalEvent, operationalConsumer } from './operational-consumer.ts';

@@ -64,12 +64,16 @@ async function freePort() {
  * Spawn sample with PORT=port, wait until /health answers (poll), then return
  * status. Always terminate the child and remove its temporary cwd in finally.
  */
-async function probeWithPort(relFile, { path = '/health', timeoutMs = 8000 } = {}) {
+async function probeWithPort(relFile, { path = '/health', timeoutMs = 8000, tempDatabase = false } = {}) {
   const port = await freePort();
   const cwd = mkdtempSync(join(tmpdir(), 'ex-http-'));
   const child = spawn(process.execPath, [join(REPO, relFile)], {
     cwd,
-    env: { ...process.env, PORT: String(port) },
+    env: {
+      ...process.env,
+      PORT: String(port),
+      ...(tempDatabase ? { MINIMAL_NOTE_DB: join(cwd, 'minimal-note.sqlite') } : {}),
+    },
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -105,14 +109,14 @@ async function probeWithPort(relFile, { path = '/health', timeoutMs = 8000 } = {
 }
 
 test('HTTP probe: examples/minimal-note.mjs /health is non-5xx', { concurrency: false }, async () => {
-  const r = await probeWithPort('examples/minimal-note.mjs', { path: '/health' });
+  const r = await probeWithPort('examples/minimal-note.mjs', { path: '/health', tempDatabase: true });
   assert.ok(r.status < 500, diagnostic(`status ${r.status}: `, r.body));
   assert.equal(r.status, 200);
   assert.match(r.body, /ok/i);
 });
 
 test('HTTP probe: examples/minimal-note.mjs GET /notes is non-5xx', { concurrency: false }, async () => {
-  const r = await probeWithPort('examples/minimal-note.mjs', { path: '/notes' });
+  const r = await probeWithPort('examples/minimal-note.mjs', { path: '/notes', tempDatabase: true });
   assert.ok(r.status < 500, diagnostic(`status ${r.status}: `, r.body));
   assert.equal(r.status, 200);
 });

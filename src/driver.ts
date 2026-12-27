@@ -41,6 +41,12 @@
 // literals. That fallback is what lets a raw node:sqlite DatabaseSync
 // (the shape ~29 test files pass straight to createServer) work unchanged: it is
 // a valid driver because wrapDriver attaches the defaults to it.
+//
+// NESTING: txn and exclusiveTxn may run while the handle already has an open
+// transaction. They then use a SAVEPOINT (wb_sp_<n>) instead of BEGIN: success
+// releases it, a throw rolls back to it. readSnapshotTxn runs its body in place
+// and issues no SQL. begin, commit and rollback are top-level only: a bare
+// commit() cannot tell whether it ends a savepoint or the real transaction.
 
 // Type-only import: db-adapter.ts imports DbHandle from this module, so a
 // runtime import would cycle. ReadMirrorDescription is erased at emit.
@@ -103,11 +109,52 @@ export function prepareCached<Statement>(db: { prepare(sql: string): Statement }
   return statement as Statement;
 }
 
+// ---- Nested units: SAVEPOINT inside an open transaction ----
+// SQLite cannot BEGIN inside a transaction that is already open. A caller that
+// holds one (a rehearsal harness, a transactional migration) can still call
+// txn or exclusiveTxn: the unit runs under a SAVEPOINT instead. Releasing it
+// keeps the work in the outer transaction. A throw rolls back to it, so only
+// the unit's own writes are undone and the outer transaction stays usable.
+let savepointSeq = 0;
+
+function hasOpenTransaction(db: DbHandle): boolean {
+  return Boolean(db.isTransaction || db.inTransaction);
+}
+
+function openSavepoint(db: DbHandle): string {
+  const name = `wb_sp_${++savepointSeq}`;
+  db.exec(`SAVEPOINT ${name}`);
+  return name;
+}
+
+// Undo a failed unit, then drop its savepoint. A failing step is ignored, the
+// same policy as the top-level ROLLBACK: a fatal SQLite error can end the outer
+// transaction too, and then there is nothing left to undo.
+function rollBackToSavepoint(db: DbHandle, name: string): void {
+  try {
+    db.exec(`ROLLBACK TO SAVEPOINT ${name}`);
+    db.exec(`RELEASE SAVEPOINT ${name}`);
+  } catch {
+    /* savepoint already gone with the outer transaction */
+  }
+}
+
 // COMMIT inside the try: a failing COMMIT still attempts ROLLBACK so a
 // transaction that could not be committed does not stay open with uncertain
 // state. The commit-loop writer relies on single-writer semantics — leaving an
 // uncommitted txn behind would be a durability hazard.
 async function sqliteTxn(db: DbHandle, fn: () => unknown): Promise<unknown> {
+  if (hasOpenTransaction(db)) {
+    const savepoint = openSavepoint(db);
+    try {
+      const result = await fn();
+      db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+      return result;
+    } catch (err) {
+      rollBackToSavepoint(db, savepoint);
+      throw err;
+    }
+  }
   db.exec('BEGIN IMMEDIATE');
   try {
     const result = await fn();
@@ -129,6 +176,17 @@ async function sqliteTxn(db: DbHandle, fn: () => unknown): Promise<unknown> {
 // would break the one-lane ruling. Synchronous: the migration lane's body has
 // no awaits.
 function sqliteExclusiveTxn(db: DbHandle, fn: () => unknown): unknown {
+  if (hasOpenTransaction(db)) {
+    const savepoint = openSavepoint(db);
+    try {
+      const result = fn();
+      db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+      return result;
+    } catch (err) {
+      rollBackToSavepoint(db, savepoint);
+      throw err;
+    }
+  }
   db.exec('BEGIN EXCLUSIVE');
   try {
     const result = fn();
@@ -149,7 +207,13 @@ function sqliteExclusiveTxn(db: DbHandle, fn: () => unknown): unknown {
 // transaction and propagates to the caller, which decides what a failed capture
 // means (e.g. a denied snapshot). Deferred must stay deferred: this mode runs
 // BEFORE authorization awaits and must not take the write lock.
+//
+// Inside an open transaction the reads already come from one consistent view
+// (and see that transaction's own writes), so the body runs in place. BEGIN or
+// COMMIT here would fail, or end the caller's transaction early. No savepoint
+// either: a read-only body has nothing to undo.
 async function sqliteReadSnapshotTxn(db: DbHandle, fn: () => unknown): Promise<unknown> {
+  if (hasOpenTransaction(db)) return await fn();
   db.exec('BEGIN');
   try {
     return await fn();

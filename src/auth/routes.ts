@@ -5,10 +5,12 @@
 // public primitives an app would use — no private second auth path; bespoke
 // login mounts its own router instead.
 //
-// The token travels in the fail-closed `sid` cookie, never the JSON body:
+// The token travels in the session cookie (`sid` unless the app renames it):
 // HttpOnly, SameSite=Lax, Path=/, Secure only in production (plain-http dev
-// must work; sessionCookie refuses secure:false in production). Login/link
-// mint a principal so they `allowAnonymous()`; logout inherits requireUser.
+// must work; sessionCookie refuses secure:false in production). The JSON body
+// of login and register carries the token only when `includeTokenInResponse`
+// is set (for Bearer-token clients). Login/link mint a principal so they
+// `allowAnonymous()`; logout inherits requireUser.
 //
 // Passkey routes: challenge issue/verify, registration, assertion → session,
 // list/delete. Workbench owns challenge + storage; the app owns the UI.
@@ -23,7 +25,7 @@ import { allowAnonymous, requireUser } from '../route-gate.ts';
 import { createInvitationApi } from './invitation.ts';
 import { authorizeScopedApiKey, type ApiKeyTargetEntity } from './api-key-scope.ts';
 import { invitationRoutes } from './invitation-routes.ts';
-import { registerAccount, type RegistrationDeps } from './registration.ts';
+import { registerAccount, type BeforeRegisterHook, type RegistrationDeps } from './registration.ts';
 import { createAuthRateLimiter, type AuthRateLimitOptions } from './auth-rate-limit.ts';
 import {
   sessionCookie,
@@ -84,6 +86,12 @@ export interface AuthRoutesOptions {
   rateLimit?: AuthRateLimitOptions;
   /** Session lifetime in milliseconds, also emitted as cookie `Max-Age`. */
   sessionDurationMs?: number;
+  /** Session cookie name. Defaults to `sid`. Read and written on every session route. */
+  cookieName?: string;
+  /** Return the session token in the login and register JSON as `token`. Defaults to false. */
+  includeTokenInResponse?: boolean;
+  /** Registration policy hook, run before the User row is written. Throw to refuse. */
+  onBeforeRegister?: BeforeRegisterHook;
   /** TOTP issuer embedded in `otpauth://` enrollment URIs. Defaults to `'workbench'`. */
   totpIssuer?: string;
   /** Require WebAuthn User Verification (UV, bit 0x04) on passkey login. Defaults to `true`. */
@@ -150,6 +158,9 @@ export function authRoutes({
   openRegistration = false,
   rateLimit,
   sessionDurationMs = DEFAULT_SESSION_DURATION_MS,
+  cookieName = SESSION_COOKIE,
+  includeTokenInResponse = false,
+  onBeforeRegister,
   totpIssuer = 'workbench',
   requireUserVerification = true,
   loginChallengeStore: suppliedLoginStore,
@@ -456,8 +467,19 @@ export function authRoutes({
     return resolveSessionRow(plainToken);
   }
 
+  // Session cookies are read and cleared through these helpers. Every place that
+  // mints a session passes `cookieName` to sessionCookie, so the configured name
+  // is used on all reads and writes.
+  function readSessionToken(req: AuthRequest): string | undefined {
+    return sessionTokenOf(req, cookieName);
+  }
+
+  function clearSessionCookie(res: AuthResponse): void {
+    res.setHeader('set-cookie', sessionCookie('', { secure, maxAge: 0, cookieName }));
+  }
+
   function revokeOtherSessions(userId: unknown, req: AuthRequest): void {
-    const currentToken = sessionTokenOf(req);
+    const currentToken = readSessionToken(req);
     const currentRow = currentToken ? findSessionRowByToken(currentToken) : null;
     if (currentRow && currentRow.principalType === 'user' && String(currentRow.principalId) === String(userId)) {
       db.prepare("DELETE FROM Session WHERE principalType = 'user' AND principalId = ? AND id != ?")
@@ -468,11 +490,15 @@ export function authRoutes({
     }
   }
 
+  // Mints a session and answers 201 with the user. The raw token is added to the
+  // body only when the app opted in (`includeTokenInResponse`); it is always in
+  // the HttpOnly cookie.
   function createSessionResponse(user: { id: string; username: string }, res: AuthResponse) {
     ensureAuthIndexes();
     const session = Session.create({ userId: user.id, expiresAt: Date.now() + sessionDurationMs });
-    res.setHeader('set-cookie', sessionCookie(session.token, { secure, ttlMs: sessionDurationMs }));
-    res.status(201).json({ user: { id: user.id, username: user.username } });
+    res.setHeader('set-cookie', sessionCookie(session.token, { secure, ttlMs: sessionDurationMs, cookieName }));
+    const body = { user: { id: user.id, username: user.username } };
+    res.status(201).json(includeTokenInResponse ? { ...body, token: session.token } : body);
   }
 
   // Registration and login are distinct principal-minting intents. Registration
@@ -486,6 +512,7 @@ export function authRoutes({
     checkPassword: passwordRefusal,
     invitations: { acceptInvitation },
     loadUser: (id) => User.getOrFail(id),
+    onBeforeRegister,
   };
   s.post('/register', allowAnonymous(), async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
     const refusal = authLimiter.admit(req, req.body?.username);
@@ -561,14 +588,14 @@ export function authRoutes({
   // clear the cookie with the SAME attributes plus Max-Age=0 so the browser
   // drops it. 204.
   s.post('/logout', async (req: AuthRequest, res: AuthResponse) => {
-    const token = sessionTokenOf(req);
+    const token = readSessionToken(req);
     if (token) {
       const row = findSessionRowByToken(token);
       if (row) Session.delete(row.id);
     }
     // Max-Age=0 expires the cookie immediately; the attributes match login so
     // the browser scopes the deletion to the same cookie (Path/Domain match).
-    res.setHeader('set-cookie', sessionCookie('', { secure, maxAge: 0 }));
+    clearSessionCookie(res);
     res.sendStatus(204);
   });
 
@@ -578,7 +605,7 @@ export function authRoutes({
     if (req.principal.type !== 'user') {
       return next({ status: 403, message: 'a user principal is required to list sessions' });
     }
-    const currentToken = sessionTokenOf(req);
+    const currentToken = readSessionToken(req);
     const currentRow = currentToken ? findSessionRowByToken(currentToken) : null;
     const rows = db.prepare(
       "SELECT id, createdAt, expiresAt FROM Session WHERE principalType = 'user' AND principalId = ? ORDER BY createdAt DESC",
@@ -612,11 +639,11 @@ export function authRoutes({
     if (row.principalType !== 'user' || String(row.principalId) !== String(req.principal.id)) {
       return next({ status: 403, message: 'not your session' });
     }
-    const currentToken = sessionTokenOf(req);
+    const currentToken = readSessionToken(req);
     const currentRow = currentToken ? findSessionRowByToken(currentToken) : null;
     Session.delete(row.id);
     if (currentRow && currentRow.id === row.id) {
-      res.setHeader('set-cookie', sessionCookie('', { secure, maxAge: 0 }));
+      clearSessionCookie(res);
     }
     res.sendStatus(204);
   });
@@ -926,7 +953,7 @@ export function authRoutes({
     db.prepare('UPDATE Credential SET signCount = ? WHERE id = ?').run(result.signCount, storedCredential.id);
 
     const session = Session.create({ userId: user.id, expiresAt: Date.now() + sessionDurationMs });
-    res.setHeader('set-cookie', sessionCookie(session.token, { secure, ttlMs: sessionDurationMs }));
+    res.setHeader('set-cookie', sessionCookie(session.token, { secure, ttlMs: sessionDurationMs, cookieName }));
     res.status(201).json({ user: { id: user.id, username: user.username } });
   });
 
@@ -1378,7 +1405,7 @@ export function authRoutes({
     if (!activeLoginChallengeStore.finalize(claim)) {
       return next({ status: 500, message: 'login challenge could not be finalized' });
     }
-    res.setHeader('set-cookie', sessionCookie(outcome.session.token, { secure, ttlMs: sessionDurationMs }));
+    res.setHeader('set-cookie', sessionCookie(outcome.session.token, { secure, ttlMs: sessionDurationMs, cookieName }));
     res.status(201).json({ user: { id: userId, username: outcome.username } });
   });
 

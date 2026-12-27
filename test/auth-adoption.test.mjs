@@ -1,5 +1,6 @@
-// auth-adoption.test.mjs — invitations, invite-only registration, and the
-// invitation code migration, through the real HTTP auth routes.
+// auth-adoption.test.mjs — invitations, invite-only registration, the
+// invitation code migration, and the session options (renamed cookie, token in
+// the response, registration policy hook), through the real HTTP auth routes.
 //
 // Proves: registration needs an invitation by default; a code grants membership
 // and creates the account; a refused code leaves no account; an email-bound code
@@ -426,4 +427,110 @@ test('without trusted proxy hops the forwarded address is ignored; with one hop 
     401,
     'one trusted hop: each forwarded client has its own budget',
   );
+});
+
+test('a renamed session cookie is set, resumed and cleared; the sid cookie is ignored', async (t) => {
+  const { origin } = await boot(t, { openRegistration: true, cookieName: 'scope_session' });
+  const registered = await post(origin, '/auth/register', { username: 'cy', password: PASSWORD });
+  assert.equal(registered.status, 201);
+  assert.match(registered.setCookie, /^scope_session=/, 'register sets the renamed cookie');
+
+  const login = await post(origin, '/auth/login', { username: 'cy', password: PASSWORD });
+  assert.equal(login.status, 201);
+  assert.match(login.setCookie, /^scope_session=/, 'login sets the renamed cookie');
+  const cookie = login.setCookie.split(';')[0];
+  const token = cookie.slice('scope_session='.length);
+
+  assert.equal(await rawGet(origin, '/auth/me', { cookie }), 200, 'the renamed cookie resumes the session');
+  assert.equal(await rawGet(origin, '/auth/me', { cookie: `sid=${token}` }), 401, 'the default sid cookie is ignored');
+  assert.equal(await rawGet(origin, '/auth/me', { authorization: `Bearer ${token}` }), 200, 'Bearer still works');
+
+  const out = await post(origin, '/auth/logout', {}, cookie);
+  assert.equal(out.status, 204);
+  assert.match(out.setCookie, /^scope_session=;/, 'logout clears the renamed cookie');
+  assert.match(out.setCookie, /Max-Age=0/);
+  assert.equal(await rawGet(origin, '/auth/me', { cookie }), 401, 'the cleared session no longer resumes');
+});
+
+test('an invalid session cookie name is refused when auth is set up', () => {
+  for (const cookieName of ['', 'has space', 'semi;colon', 'equals=sign', 'comma,name', 'quote"d', 42, null]) {
+    const app = workbench({ db: new DatabaseSync(':memory:') });
+    assert.throws(() => app.auth({ cookieName }), TypeError, `cookieName ${JSON.stringify(cookieName)}`);
+  }
+  const app = workbench({ db: new DatabaseSync(':memory:') });
+  assert.equal(app.auth({ cookieName: 'scope_session' }), app, 'a valid name is accepted');
+});
+
+test('includeTokenInResponse returns a token from login and register that works as a Bearer token', async (t) => {
+  const { origin } = await boot(t, { openRegistration: true, includeTokenInResponse: true });
+  const registered = await post(origin, '/auth/register', { username: 'dee', password: PASSWORD });
+  assert.equal(registered.status, 201);
+  assert.ok(registered.setCookie, 'the cookie is still set');
+  assert.equal(await rawGet(origin, '/auth/me', { authorization: `Bearer ${registered.body.token}` }), 200, 'register token');
+
+  const login = await post(origin, '/auth/login', { username: 'dee', password: PASSWORD });
+  assert.equal(login.status, 201);
+  assert.deepEqual(Object.keys(login.body).sort(), ['token', 'user']);
+  assert.equal(await rawGet(origin, '/auth/me', { authorization: `Bearer ${login.body.token}` }), 200, 'login token');
+});
+
+test('by default the token stays out of login and register JSON', async (t) => {
+  const { origin } = await boot(t, { openRegistration: true });
+  const registered = await post(origin, '/auth/register', { username: 'eve', password: PASSWORD });
+  assert.equal(registered.status, 201);
+  assert.equal('token' in registered.body, false);
+
+  const login = await post(origin, '/auth/login', { username: 'eve', password: PASSWORD });
+  assert.deepEqual(Object.keys(login.body), ['user']);
+});
+
+test('onBeforeRegister refuses an operator email with no User, no Session, and no invitation used', async (t) => {
+  const seen = [];
+  const { db, origin, ownerCookie, userCount } = await boot(t, {
+    openRegistration: true,
+    onBeforeRegister(attempt) {
+      seen.push(attempt);
+      if (attempt.email === 'boss@example.com') {
+        throw Object.assign(new Error('operators sign in through the console'), { status: 403 });
+      }
+    },
+  });
+  const invite = await linkInvite(origin, ownerCookie);
+  assert.equal(invite.status, 201);
+  const code = invite.body.token;
+  const sessionCount = () => db.prepare('SELECT COUNT(*) AS n FROM Session').get().n;
+  const sessionsBefore = sessionCount();
+
+  const refused = await post(origin, '/auth/register', {
+    username: 'boss', password: PASSWORD, email: ' Boss@Example.com ', inviteCode: code,
+  });
+  assert.equal(refused.status, 403);
+  assert.match(JSON.stringify(refused.body), /operators sign in through the console/, 'the message reaches the client');
+  assert.equal(refused.setCookie, null, 'no session cookie');
+  assert.equal(userCount('boss'), 0, 'no User row');
+  assert.equal(sessionCount(), sessionsBefore, 'no Session row');
+  assert.deepEqual(seen[0], { username: 'boss', email: 'boss@example.com', invitation: code }, 'the hook sees the stored email');
+
+  const next = await post(origin, '/auth/register', {
+    username: 'ann', password: PASSWORD, email: 'ann@example.com', inviteCode: code,
+  });
+  assert.equal(next.status, 201, 'the same invitation still redeems for someone the hook allows');
+});
+
+test('onBeforeRegister: a plain error refuses with 403 and sends only its message, never a stack', async (t) => {
+  const { origin, userCount } = await boot(t, {
+    openRegistration: true,
+    onBeforeRegister({ username }) {
+      if (username === 'plain') throw new Error('not allowed here');
+      if (username === 'reserved') throw Object.assign(new Error('name reserved'), { status: 409 });
+    },
+  });
+  const plain = await post(origin, '/auth/register', { username: 'plain', password: PASSWORD });
+  assert.equal(plain.status, 403, 'an error with no status defaults to 403');
+  assert.match(JSON.stringify(plain.body), /not allowed here/, 'the message reaches the client');
+  assert.doesNotMatch(JSON.stringify(plain.body), /stack|\.ts:\d/, 'no stack trace in the body');
+
+  const reserved = await post(origin, '/auth/register', { username: 'reserved', password: PASSWORD });
+  assert.equal(reserved.status, 409, 'a custom status is kept');
+  assert.equal(userCount('plain') + userCount('reserved'), 0);
 });

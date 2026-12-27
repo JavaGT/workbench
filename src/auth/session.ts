@@ -110,9 +110,26 @@ export function hashSessionToken(token: string): string {
   return sha256hex(token);
 }
 
-// The session cookie name. The cookie value is an opaque token; it never carries
-// identity, only a key into the Session table.
+// The default session cookie name. The cookie value is an opaque token; it never
+// carries identity, only a key into the Session table. Apps can rename it with
+// `app.auth({ cookieName })`; every reader and writer takes the name explicitly.
 export const SESSION_COOKIE = 'sid';
+
+// A cookie name must be an RFC 7230 token: letters, digits and these marks only.
+// That excludes spaces, `;`, `=`, and every other separator, so a bad name cannot
+// break the Set-Cookie line or the Cookie header parse.
+const COOKIE_NAME_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+// Check a configured session cookie name. `undefined` means the default. Anything
+// that is not a non-empty cookie token throws a TypeError (fail closed).
+export function sessionCookieNameOf(value: unknown = SESSION_COOKIE): string {
+  if (typeof value !== 'string' || !COOKIE_NAME_TOKEN_RE.test(value)) {
+    throw new TypeError(
+      `cookieName must be a non-empty HTTP cookie name using only letters, digits and !#$%&'*+-.^_\`|~; got ${JSON.stringify(value)}`,
+    );
+  }
+  return value;
+}
 
 function safeDecodeCookieValue(value: string): string | undefined {
   if (!value.includes('%')) return value;
@@ -141,6 +158,8 @@ export function parseCookies(header: string | null | undefined): Record<string, 
 export interface SessionCookieOptions {
   secure?: boolean;
   env?: string;
+  /** Cookie name. Defaults to `sid`. Must be a valid cookie token (see sessionCookieNameOf). */
+  cookieName?: string;
   /** Cookie lifetime in seconds (emits `Max-Age=<seconds>`). */
   maxAge?: number;
   /** Cookie lifetime in milliseconds (converted to `Max-Age=<seconds>` when `maxAge` is absent). */
@@ -154,11 +173,12 @@ export interface SessionCookieOptions {
 // cso M2: In production, secure:false is refused — tokens must be TLS-only.
 export function sessionCookie(
   token: string,
-  { secure = true, env = config.env, maxAge, ttlMs }: SessionCookieOptions = {},
+  { secure = true, env = config.env, maxAge, ttlMs, cookieName }: SessionCookieOptions = {},
 ): string {
   if (env === 'production' && !secure) {
     throw new Error('sessionCookie secure:false is not permitted in production');
   }
+  const name = sessionCookieNameOf(cookieName);
   let resolvedMaxAge: number | undefined;
   if (typeof maxAge === 'number' && Number.isFinite(maxAge) && maxAge >= 0) {
     resolvedMaxAge = Math.floor(maxAge);
@@ -167,7 +187,7 @@ export function sessionCookie(
   }
   return stringifySetCookie(
     {
-      name: SESSION_COOKIE,
+      name,
       value: token,
       httpOnly: true,
       sameSite: 'lax',
@@ -187,10 +207,11 @@ export function sessionCookie(
 // and the IP gate (which runs first) is the non-spoofable base that holds when no
 // cookie is present. sessionPrincipalOf reuses this same read.
 //
-// Fail closed on duplicate `sid` cookies (#218): if a request carries more than
-// one `sid=...` pair (e.g. cookie-jar smuggling / subdomain shadow cookie),
-// reject the ambiguous header and yield `undefined` (→ anonymous).
-export function sessionTokenOf(req: RequestLike): string | undefined {
+// Fail closed on duplicate session cookies (#218): if a request carries more than
+// one pair with the session cookie name (e.g. cookie-jar smuggling / subdomain
+// shadow cookie), reject the ambiguous header and yield `undefined` (→ anonymous).
+// `cookieName` defaults to `sid`; a cookie with any other name is ignored.
+export function sessionTokenOf(req: RequestLike, cookieName: string = SESSION_COOKIE): string | undefined {
   const header = req.headers?.cookie;
   if (!header) return undefined;
   let count = 0;
@@ -199,7 +220,7 @@ export function sessionTokenOf(req: RequestLike): string | undefined {
     const eq = pair.indexOf('=');
     if (eq === -1) continue;
     const name = pair.slice(0, eq).trim();
-    if (name !== SESSION_COOKIE) continue;
+    if (name !== cookieName) continue;
     count += 1;
     if (count > 1) return undefined;
     const raw = pair.slice(eq + 1).trim();
@@ -241,10 +262,11 @@ export function sessionTimestampMs(value: unknown): number | null {
 }
 
 // Build the `principalOf(req)` function for a given db. It reads the session
-// token from the `sid` cookie, or from `Authorization: Bearer` when no cookie is
-// present, looks it up in the Session table, and constructs the principal
-// SERVER-SIDE from the stored identity. Any failure — no token, no matching row,
-// an expired row, or a malformed stored type — yields `anonymous` (fail closed).
+// token from the session cookie (`cookieName`, default `sid`), or from
+// `Authorization: Bearer` when no cookie is present, looks it up in the Session
+// table, and constructs the principal SERVER-SIDE from the stored identity. Any
+// failure — no token, no matching row, an expired row, or a malformed stored
+// type — yields `anonymous` (fail closed).
 //
 // Status threading (S5/A1): when the Session row exposes a `status` cell, it is
 // carried onto the principal so the audit/diagnostic context can tell a revoked
@@ -252,12 +274,15 @@ export function sessionTimestampMs(value: unknown): number | null {
 // forged/unknown-token path still returns the canonical `anonymous` (always
 // `'active'`), so an unauthenticated caller never learns a real status — the
 // two-valued admission collapse happens at the A2 seam, not here.
-export function sessionPrincipalOf(db: SqlDb, { now = Date.now }: { now?: () => number } = {}): (req: RequestLike) => Principal {
+export function sessionPrincipalOf(
+  db: SqlDb,
+  { now = Date.now, cookieName = SESSION_COOKIE }: { now?: () => number; cookieName?: string } = {},
+): (req: RequestLike) => Principal {
   // Use the SAME row resolver auth/routes.ts uses. The identity comes entirely
   // from the server-side Session row; the client supplied only the opaque token.
   const resolveSession = sessionRowResolver(db);
   return (req) => {
-    const token = sessionTokenOf(req) ?? bearerTokenOf(req);
+    const token = sessionTokenOf(req, cookieName) ?? bearerTokenOf(req);
     if (!token) return anonymous;
     try {
       const row = resolveSession(token);

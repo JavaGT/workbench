@@ -22,8 +22,8 @@ export interface AuthPlugin {
   createSessionPrincipalResolver(app: any): (req: any) => Principal;
   /** Bearer API-key principal resolver factory for an app. */
   createApiKeyPrincipalResolver(app: any): (req: any) => Principal;
-  /** Extract the session token from a request (rate-limit keying). */
-  sessionTokenOf(req: any): unknown;
+  /** Extract the session token from a request's session cookie (rate-limit keying). `cookieName` defaults to `sid`. */
+  sessionTokenOf(req: any, cookieName?: string): unknown;
   /** Compile a membership declaration into grant + checks. */
   compileMembershipAuthz(entityName: string, fields: Record<string, any>, config: any): any;
   admitsInvitationAcceptance(args: { event: any; principal: any }): boolean;
@@ -93,8 +93,16 @@ export function apiKeyPrincipalResolverForApp(app: any): ((req: any) => Principa
 }
 
 /** Session token for rate-limit keying; undefined when unengaged. */
-export function sessionTokenForRateLimit(req: any): unknown {
-  return authPluginState?.sessionTokenOf(req);
+export function sessionTokenForRateLimit(req: any, cookieName?: string): unknown {
+  return authPluginState?.sessionTokenOf(req, cookieName);
+}
+
+/**
+ * The session cookie name the auth engagement set for this app, or undefined
+ * when auth is not engaged or kept the default (`sid`).
+ */
+export function sessionCookieNameForApp(app: any): string | undefined {
+  return app?._authSessionCookieName;
 }
 
 /** Compile membership via the plugin. Throws when unengaged (fail closed). */

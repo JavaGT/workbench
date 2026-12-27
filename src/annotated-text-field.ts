@@ -7,6 +7,7 @@ import { write } from './grant.ts';
 import type { Capability } from './grant.ts';
 import type { FieldDescriptor as WorkbenchFieldDescriptor, FieldMode } from './field.ts';
 import type { FieldDescriptor, FieldKindEntity } from './strategy/index.ts';
+import { ANNOTATED_TEXT_ANCHOR_KINDS, normalizeAppliesTo, type AnnotatedTextAnchorKind } from './annotated-text-anchor.ts';
 const CAPABILITY_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 const SCALAR_TYPES = new Set(['text', 'boolean', 'date', 'number', 'json', 'vector', 'ref']);
 const RESERVED_ANNOTATION_COLUMNS = new Set(['annotation_id', 'id', 'document_id', 'project_id', 'owner_id', 'family']);
@@ -324,18 +325,22 @@ function normalizeEditOverlap(owner: string, editOverlap: unknown): AnnotatedTex
   throw new Error(`annotation '${owner}' editOverlap must be 'remove' or { fields }`);
 }
 
-export function annotation(name: string, { appliesTo = 'text-range', cardinality = 'many', fields = {}, actions = {}, empty = 'delete', editOverlap = null, showThrough = 'hideFields' }: { appliesTo?: 'text-range'; cardinality?: 'many' | 'one'; fields?: Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>; actions?: Record<string, AnnotatedTextDeclaredActionDescriptor>; empty?: 'delete' | 'orphan'; editOverlap?: 'remove' | { readonly fields: Readonly<Record<string, unknown>> } | null; showThrough?: AnnotatedTextShowThrough } = {}): AnnotatedTextAnnotationDescriptor {
+export function annotation(name: string, { appliesTo = 'text-range', cardinality = 'many', fields = {}, actions = {}, empty = 'delete', editOverlap = null, showThrough = 'hideFields' }: { appliesTo?: AnnotatedTextAnchorKind | readonly AnnotatedTextAnchorKind[]; cardinality?: 'many' | 'one'; fields?: Record<string, WorkbenchFieldDescriptor<unknown, FieldMode>>; actions?: Record<string, AnnotatedTextDeclaredActionDescriptor>; empty?: 'delete' | 'orphan'; editOverlap?: 'remove' | { readonly fields: Readonly<Record<string, unknown>> } | null; showThrough?: AnnotatedTextShowThrough } = {}): AnnotatedTextAnnotationDescriptor {
   if (typeof name !== 'string' || !IDENTIFIER.test(name)) {
     throw new Error(`annotation name '${name}' is not a valid identifier`);
   }
-  if (appliesTo !== 'text-range') {
-    throw new Error(`annotation '${name}' appliesTo must be 'text-range' (issue #33: blocks are removed)`);
+  const kinds = normalizeAppliesTo(appliesTo);
+  if (kinds === null) {
+    throw new Error(`annotation '${name}' appliesTo must be one or more of ${ANNOTATED_TEXT_ANCHOR_KINDS.join(', ')}`);
   }
   if (cardinality !== 'many' && cardinality !== 'one') {
     throw new Error(`annotation '${name}' cardinality must be 'many' or 'one'`);
   }
-  if (cardinality === 'one' && appliesTo !== 'text-range') {
-    throw new Error(`annotation '${name}' cardinality 'one' requires appliesTo 'text-range'`);
+  if (cardinality === 'one' && !kinds.includes('text-range')) {
+    throw new Error(`annotation '${name}' cardinality 'one' requires appliesTo to include 'text-range'`);
+  }
+  if (editOverlap !== null && !kinds.includes('text-range')) {
+    throw new Error(`annotation '${name}' editOverlap applies only to text-range anchors`);
   }
   if (empty !== 'delete' && empty !== 'orphan') {
     throw new Error(`annotation '${name}' empty policy must be 'delete' or 'orphan'`);
@@ -354,7 +359,7 @@ export function annotation(name: string, { appliesTo = 'text-range', cardinality
   }
   const frozenActions = freezeAnnotationActions(actions, name);
   return Object.freeze({
-    kind: 'annotation' as const, annotationName: name, appliesTo, cardinality,
+    kind: 'annotation' as const, annotationName: name, appliesTo: kinds, cardinality,
     fields: Object.freeze(frozenFields), actions: frozenActions, empty,
     editOverlap: editOverlapBehavior, showThrough,
   });
@@ -529,16 +534,19 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
     }
     if (ann.kind === 'annotation' && ann.showThrough !== undefined && !['marker', 'hideFields', 'hide'].includes(ann.showThrough)) fail(entity, field, `annotations.${name}.showThrough`, "must be 'marker', 'hideFields', or 'hide'");
     const entry: AnnotatedTextDeclarationEntry = ann;
-    const appliesTo = entry.appliesTo === undefined ? 'text-range' : entry.appliesTo;
-    if (appliesTo !== 'text-range') {
-      fail(entity, field, `annotations.${name}.appliesTo`, "must be 'text-range' (issue #33: blocks are removed)");
+    const appliesTo = normalizeAppliesTo(entry.appliesTo === undefined ? 'text-range' : entry.appliesTo);
+    if (appliesTo === null) {
+      fail(entity, field, `annotations.${name}.appliesTo`, `must be one or more of ${ANNOTATED_TEXT_ANCHOR_KINDS.join(', ')}`);
     }
     const cardinality = entry.cardinality === undefined ? 'many' : entry.cardinality;
     if (cardinality !== 'many' && cardinality !== 'one') {
       fail(entity, field, `annotations.${name}.cardinality`, "must be 'many' or 'one'");
     }
-    if (cardinality === 'one' && appliesTo !== 'text-range') {
-      fail(entity, field, `annotations.${name}.cardinality`, "'one' requires appliesTo 'text-range'");
+    if (cardinality === 'one' && !appliesTo.includes('text-range')) {
+      fail(entity, field, `annotations.${name}.cardinality`, "'one' requires appliesTo to include 'text-range'");
+    }
+    if (entry.editOverlap != null && !appliesTo.includes('text-range')) {
+      fail(entity, field, `annotations.${name}.editOverlap`, 'applies only to text-range anchors');
     }
     if (annotationNames.has(name)) {
       fail(entity, field, `annotations.${name}`, 'duplicate annotation name');
@@ -771,7 +779,7 @@ export function validateAnnotatedTextDeclaration(entity: string, field: string, 
         })] as unknown as Array<[string, AnnotatedTextAnnotationActionHandle]>);
         const actionHandles = Object.freeze(Object.fromEntries(actionEntries));
         return [n, Object.freeze({
-          family: n, annotationName: n, appliesTo: 'text-range' as const,
+          family: n, annotationName: n, appliesTo: normalizeAppliesTo(annEntry?.appliesTo ?? 'text-range') ?? ['text-range'],
           cardinality: annEntry?.cardinality === undefined ? 'many' : annEntry.cardinality, actions: actionHandles,
           empty: (annConfig && annConfig.empty) || 'delete', editOverlap: (annEntry && annEntry.editOverlap) || null,
         })];

@@ -4,6 +4,7 @@
 
 import { assertWellFormedText } from './annotated-text.ts';
 import type { Frontier } from './annotated-text.ts';
+import { parseGeometryAnchor, type AnnotatedTextGeometryAnchor } from './annotated-text-anchor.ts';
 import { ValidationError } from './field-strategy.ts';
 import { isObjectRecord } from './object-record.ts';
 import {
@@ -36,7 +37,16 @@ export type RegionEditTransition =
         fields: Readonly<Record<string, unknown>>;
         protectedTargetIds: readonly string[];
       }>;
+      /** Text memberships. Must be empty when `anchor` is present. */
       ranges: readonly Readonly<{ start: number; end: number }>[];
+      /** A geometry anchor for a non-text annotation. Absent for text-range annotations. */
+      anchor?: AnnotatedTextGeometryAnchor;
+    }>
+  | Readonly<{
+      kind: 'anchor.set';
+      annotationId: string;
+      /** Moves or reselects an existing geometry annotation. */
+      anchor: AnnotatedTextGeometryAnchor;
     }>;
 
 export type RegionFamilyBasis = Readonly<{
@@ -78,6 +88,8 @@ const RANGE_KEYS = ['end', 'start'] as const;
 const RANGE_SET_KEYS = ['annotationId', 'kind', 'ranges'] as const;
 const REMOVE_KEYS = ['annotationId', 'kind'] as const;
 const CREATE_KEYS = ['annotation', 'kind', 'ranges'] as const;
+const CREATE_WITH_ANCHOR_KEYS = ['anchor', 'annotation', 'kind', 'ranges'] as const;
+const ANCHOR_SET_KEYS = ['anchor', 'annotationId', 'kind'] as const;
 const ANNOTATION_KEYS = ['family', 'fields', 'id', 'protectedTargetIds'] as const;
 
 function exactKeys(value: object, keys: readonly string[]): boolean {
@@ -135,6 +147,14 @@ function parseCreateAnnotation(value: unknown): Extract<RegionEditTransition, { 
   });
 }
 
+function parseAnchor(value: unknown, label: string): AnnotatedTextGeometryAnchor {
+  try {
+    return parseGeometryAnchor(value);
+  } catch (error) {
+    failClosed(`${label} is not a valid geometry anchor: ${(error as Error).message}`);
+  }
+}
+
 function parseTransition(value: unknown, index: number, seenIds: Set<string>): RegionEditTransition {
   const label = `transitions[${index}]`;
   if (!isObjectRecord(value) || typeof value.kind !== 'string') failClosed(`${label} must be a closed transition`);
@@ -153,11 +173,24 @@ function parseTransition(value: unknown, index: number, seenIds: Set<string>): R
     return Object.freeze({ kind: 'remove', annotationId });
   }
   if (value.kind === 'create') {
-    if (!exactKeys(value, CREATE_KEYS)) failClosed(`${label} create must be { kind, annotation, ranges }`);
+    const withAnchor = Object.hasOwn(value, 'anchor');
+    if (!exactKeys(value, withAnchor ? CREATE_WITH_ANCHOR_KEYS : CREATE_KEYS)) {
+      failClosed(`${label} create must be { kind, annotation, ranges } with an optional anchor`);
+    }
     const annotation = parseCreateAnnotation(value.annotation);
     if (seenIds.has(annotation.id)) failClosed(`${label} names annotation '${annotation.id}' more than once`);
     seenIds.add(annotation.id);
-    return Object.freeze({ kind: 'create', annotation, ranges: parseRanges(value.ranges, `${label}.ranges`) });
+    const ranges = parseRanges(value.ranges, `${label}.ranges`);
+    if (!withAnchor) return Object.freeze({ kind: 'create', annotation, ranges });
+    if (ranges.length > 0) failClosed(`${label} create with an anchor must have no text ranges`);
+    return Object.freeze({ kind: 'create', annotation, ranges, anchor: parseAnchor(value.anchor, `${label}.anchor`) });
+  }
+  if (value.kind === 'anchor.set') {
+    if (!exactKeys(value, ANCHOR_SET_KEYS)) failClosed(`${label} anchor.set must be { kind, annotationId, anchor }`);
+    const annotationId = parseNonEmptyId(value.annotationId, `${label}.annotationId`);
+    if (seenIds.has(annotationId)) failClosed(`${label} names annotation '${annotationId}' more than once`);
+    seenIds.add(annotationId);
+    return Object.freeze({ kind: 'anchor.set', annotationId, anchor: parseAnchor(value.anchor, `${label}.anchor`) });
   }
   failClosed(`${label} has unknown kind '${value.kind}'`);
 }
@@ -182,6 +215,16 @@ function parseExpectedIds(value: unknown): readonly string[] {
     ids.push(entry);
   }
   return Object.freeze(ids);
+}
+
+// An empty text edit is a semantic operation only when every transition moves an
+// anchor, creates an anchored annotation, or removes an annotation. Text ranges
+// alone still need a text change.
+function isAnchorOnlyEdit(transitions: unknown): boolean {
+  return Array.isArray(transitions) && transitions.length > 0 && transitions.every((transition) => {
+    const kind = (transition as { kind?: unknown } | null)?.kind;
+    return kind === 'anchor.set' || kind === 'remove' || (kind === 'create' && (transition as { anchor?: unknown }).anchor !== undefined);
+  });
 }
 
 /**
@@ -222,7 +265,7 @@ export function parseRegionEditDescriptor(raw: unknown): RegionEditDescriptor {
   } catch (error) {
     failClosed(`replacement ${(error as Error).message}`);
   }
-  if (from === to && replacement.length === 0) {
+  if (from === to && replacement.length === 0 && !isAnchorOnlyEdit(raw.transitions)) {
     throw new ValidationError('empty replacement over an empty region is not a semantic operation', {
       code: 'annotated-text-no-operation',
     });

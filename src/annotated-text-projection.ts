@@ -23,6 +23,7 @@ import {
 } from './annotated-text-continuous.ts';
 import { getAnnotatedTextCompiledMetadata } from './annotated-text-field.ts';
 import { annotationRangeRows, attachAnnotationRange, canonicalEndpointJSON, loadAnnotationImages } from './annotated-text-storage.ts';
+import { writeGeometryAnchor } from './annotated-text-anchor-store.ts';
 import { normalizeOperatedEvent, type CanonicalOperatedEvent, type CanonicalRegionEdit } from './annotated-text-operated-event.ts';
 import {
   computeAffectedClosure,
@@ -971,6 +972,10 @@ function projectRegionEdit({ name, handle, db, descriptor, canonical }: {
     const values = fieldNames.map((fieldName) => serializeField(descriptor.annotations!.find((entry) => entry.annotationName === image.family)!.fields[fieldName], image.fields[fieldName]));
     db.prepare(`INSERT INTO ${prefix}_annotation_${image.family} (annotation_id, ${fieldNames.join(', ')}) VALUES (?, ${fieldNames.map(() => '?').join(', ')})`)
       .run(image.id, ...values);
+  }
+  // Geometry anchors sit on their annotation row, so they are written after phase 1 and before any edge.
+  for (const image of postimage.annotations) {
+    if (image.anchor) writeGeometryAnchor(db, prefix, canonical.id, image.id, image.anchor);
   }
   // Phase 2: protected edges, memberships and orphan state.
   for (const image of postimage.annotations) {

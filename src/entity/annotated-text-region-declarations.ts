@@ -6,6 +6,7 @@
 // protecting placeholder and the authorization-policy source. Both the live
 // emission path and both history planners must use this one builder.
 
+import { isGeometryAnchorKind, normalizeAppliesTo } from '../annotated-text-anchor.ts';
 import { canonicalAnnotationDeclaration } from '../annotated-text-delete-history-shared.ts';
 import { regionDeclarationFingerprint, regionOrderingForStoredFingerprint, type RegionDeclaration } from '../annotated-text-region-reducer.ts';
 
@@ -53,14 +54,18 @@ export function annotationDeclarationsForLoad(compiledMeta: any, descriptor: any
   }));
 }
 
-/** Full region declarations, including placeholder and policy-source identity. */
+/**
+ * Full region declarations, including placeholder and policy-source identity.
+ * `appliesTo` is attached only to families that may hold a geometry anchor, so
+ * text-only declarations keep their historical shape and fingerprint.
+ */
 export function regionDeclarationsFor(compiledMeta: any, descriptor: any): RegionDeclaration[] {
   return authoredDeclarations(compiledMeta, descriptor).map((annConfig: any) => {
     const family: string = annConfig.annotationName;
     const meta: any = compiledMeta?.annotationHandles?.[family];
     const protects = typeof annConfig.protects === 'string' ? annConfig.protects : null;
     const access = compiledMeta?.protectingFamilies?.[family]?.access;
-    return canonicalAnnotationDeclaration({
+    const declaration = canonicalAnnotationDeclaration({
       annotationName: family,
       fields: annConfig.fields ?? {},
       empty: annConfig.empty,
@@ -74,5 +79,7 @@ export function regionDeclarationsFor(compiledMeta: any, descriptor: any): Regio
         ? Function.prototype.toString.call(access)
         : null,
     }) as RegionDeclaration;
+    const appliesTo = normalizeAppliesTo(annConfig.appliesTo ?? 'text-range') ?? ['text-range'];
+    return appliesTo.some(isGeometryAnchorKind) ? { ...declaration, appliesTo } : declaration;
   });
 }

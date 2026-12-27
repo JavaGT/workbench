@@ -4,14 +4,19 @@
 // hashPasswordAsync, and a login compares a candidate through verifyHash or
 // verifyHashAsync. Both sides read the same format rules from this module.
 //
-// Stored forms accepted by verification:
-//   - native scrypt `scrypt:<saltHex>:<digestHex>` (the format Workbench writes)
+// New passwords are written as argon2id with Scope's parameters, so accounts
+// moved to Workbench keep the same hashing policy. Stored forms accepted by
+// verification:
+//   - argon2id `$argon2id$...` PHC string (Scope's format, adopted accounts)
+//   - native scrypt `scrypt:<saltHex>:<digestHex>` (written before argon2id)
 //   - legacy better-auth `<saltHex>:<digestHex>` (hash-compat.ts bridge)
 // Any other stored value fails closed: verification returns false.
 
-import { randomBytes, scrypt, scryptSync, timingSafeEqual, type ScryptOptions } from 'node:crypto';
+import { scrypt, scryptSync, timingSafeEqual, type ScryptOptions } from 'node:crypto';
 import { tryBetterAuthHash } from './hash-compat.ts';
 
+const ARGON2ID_PREFIX = '$argon2id$';
+const ARGON2ID_OPTIONS = Object.freeze({ algorithm: 'argon2id' as const, memoryCost: 65536, timeCost: 2 });
 const NATIVE_SCRYPT_PREFIX = 'scrypt:';
 const LEGACY_HEX_HASH_RE = /^[0-9a-f]+:[0-9a-f]{128}$/i;
 
@@ -57,20 +62,33 @@ function parseLegacyHexHash(stored: string): { saltHex: string; salt: Buffer; ex
 }
 
 // hashPasswordSync(plaintext) — the synchronous writer behind a hash() field's
-// serialize. Random 16-byte salt + scrypt(64) → `scrypt:saltHex:digestHex`.
+// serialize. Writes argon2id (see the module header).
 export function hashPasswordSync(plaintext: string): string {
-  const salt = randomBytes(16);
-  const digest = scryptSync(plaintext, salt, 64);
-  return `${NATIVE_SCRYPT_PREFIX}${salt.toString('hex')}:${digest.toString('hex')}`;
+  return Bun.password.hashSync(plaintext, ARGON2ID_OPTIONS);
 }
 
 // hashPasswordAsync(plaintext) — non-blocking writer for login/register routes.
-// Produces the prefixed native `scrypt:saltHex:digestHex` format so verification
-// never falls through to legacy better-auth scrypt on mismatch.
+// Writes argon2id without blocking the event loop.
 export async function hashPasswordAsync(plaintext: string): Promise<string> {
-  const salt = randomBytes(16);
-  const digest = await scryptAsync(plaintext, salt, 64);
-  return `${NATIVE_SCRYPT_PREFIX}${salt.toString('hex')}:${digest.toString('hex')}`;
+  return Bun.password.hash(plaintext, ARGON2ID_OPTIONS);
+}
+
+// Argon2id verification. Bun throws on a malformed PHC string; that is a failed
+// check, never an error on the login path.
+function verifyArgon2idSync(candidate: string, stored: string): boolean {
+  try {
+    return Bun.password.verifySync(candidate, stored);
+  } catch {
+    return false;
+  }
+}
+
+async function verifyArgon2id(candidate: string, stored: string): Promise<boolean> {
+  try {
+    return await Bun.password.verify(candidate, stored);
+  } catch {
+    return false;
+  }
 }
 
 // verifyHash(candidate, stored) — the one-way check behind a hydrated hash
@@ -85,6 +103,7 @@ export async function hashPasswordAsync(plaintext: string): Promise<string> {
 // better-auth fallback.
 export function verifyHash(candidate: unknown, stored: unknown): boolean {
   if (typeof candidate !== 'string' || typeof stored !== 'string') return false;
+  if (stored.startsWith(ARGON2ID_PREFIX)) return verifyArgon2idSync(candidate, stored);
   if (stored.startsWith(NATIVE_SCRYPT_PREFIX)) {
     const parsed = parsePrefixedNativeHash(stored);
     if (!parsed) return false;
@@ -103,6 +122,7 @@ export function verifyHash(candidate: unknown, stored: unknown): boolean {
 // using promisified crypto.scrypt so login routes do not block the event loop.
 export async function verifyHashAsync(candidate: unknown, stored: unknown): Promise<boolean> {
   if (typeof candidate !== 'string' || typeof stored !== 'string') return false;
+  if (stored.startsWith(ARGON2ID_PREFIX)) return verifyArgon2id(candidate, stored);
   if (stored.startsWith(NATIVE_SCRYPT_PREFIX)) {
     const parsed = parsePrefixedNativeHash(stored);
     if (!parsed) return false;

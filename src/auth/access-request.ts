@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { exclusiveTxn } from "../driver.ts";
+import { txn } from "../driver.ts";
 import { writeQueueForDatabase } from "../pipeline.ts";
 import { MEMBER_COLUMN } from "../scope-sql.ts";
+import { rowCapabilities } from "../row-grant.ts";
 import type { Principal } from "../principal.ts";
 import {
   invitationTargetFor,
@@ -16,7 +17,7 @@ type Db = {
     all(...args: unknown[]): any[];
     run(...args: unknown[]): unknown;
   };
-  writeCoordinator?: { run<T>(fn: () => T): Promise<T> };
+  writeCoordinator?: { run<T>(fn: () => T | Promise<T>): Promise<T> };
 };
 type Runtime = { db?: Db; entityOf(name: string): InvitationTargetEntity };
 type RequestRow = {
@@ -59,10 +60,10 @@ export function createAccessRequestApi({
     );
   const runtime: Runtime = configuredRuntime;
   const db: Db = configuredRuntime.db;
-  function transact<T>(fn: () => T): T | Promise<T> {
+  function transact<T>(fn: () => T | Promise<T>): Promise<T> {
     const coordinator =
       db.writeCoordinator ?? writeQueueForDatabase(db as never);
-    const transaction = () => exclusiveTxn(db as never, fn) as T;
+    const transaction = () => txn(db as never, fn) as Promise<T>;
     return coordinator ? coordinator.run(transaction) : transaction();
   }
 
@@ -123,15 +124,19 @@ export function createAccessRequestApi({
       const userId = requireUser(principal);
       if (!targetEntity || !targetId || !role)
         throw httpError(400, "targetEntity, targetId, and role are required");
-      const target = targetFor(targetEntity, targetId, role);
-      return transact(() => {
+      const result = await transact(() => {
+        const target = targetFor(targetEntity, targetId, role);
         const existingMembership = db
           .prepare(
             `SELECT role FROM ${target.table} WHERE ${target.ownerColumn} = ? AND ${MEMBER_COLUMN} = ?`,
           )
           .get(targetId, userId);
-        if (existingMembership)
-          throw httpError(409, "user already has access to this target");
+        if (existingMembership) {
+          db.prepare(
+            "UPDATE AccessRequest SET status = 'resolved' WHERE targetEntity = ? AND targetId = ? AND userId = ? AND status = 'pending'",
+          ).run(targetEntity, targetId, userId);
+          return { existingMembership: true as const };
+        }
         const pending = db
           .prepare(
             "SELECT * FROM AccessRequest WHERE targetEntity = ? AND targetId = ? AND userId = ? AND status = 'pending'",
@@ -143,7 +148,7 @@ export function createAccessRequestApi({
               409,
               "a pending request already exists for a different role",
             );
-          return pending;
+          return { existingMembership: false as const, request: pending };
         }
         const row: RequestRow = {
           id: randomUUID(),
@@ -169,74 +174,95 @@ export function createAccessRequestApi({
           row.resolvedAt,
           row.resolvedBy,
         );
-        return row;
+        return { existingMembership: false as const, request: row };
       });
+      if (result.existingMembership)
+        throw httpError(409, "user already has access to this target");
+      return result.request;
     },
     async listAccessRequests({ targetEntity, targetId, principal }) {
-      let target;
-      try {
-        target = targetFor(targetEntity, targetId, "");
-      } catch {
-        throw httpError(404, `${targetEntity} ${targetId} not found`);
-      }
-      await requireAdmin(target, principal);
-      return db
-        .prepare(
-          "SELECT * FROM AccessRequest WHERE targetEntity = ? AND targetId = ? AND status = 'pending' ORDER BY createdAt, id",
-        )
-        .all(targetEntity, targetId) as RequestRow[];
+      return transact(async () => {
+        const target = targetFor(targetEntity, targetId, "");
+        await requireAdmin(target, principal);
+        db.prepare(
+          `UPDATE AccessRequest SET status = 'resolved' WHERE targetEntity = ? AND targetId = ? AND status = 'pending'
+            AND userId IN (SELECT ${MEMBER_COLUMN} FROM ${target.table} WHERE ${target.ownerColumn} = ?)`,
+        ).run(targetEntity, targetId, targetId);
+        return db
+          .prepare(
+            `SELECT * FROM AccessRequest WHERE targetEntity = ? AND targetId = ? AND status = 'pending'
+              AND userId NOT IN (SELECT ${MEMBER_COLUMN} FROM ${target.table} WHERE ${target.ownerColumn} = ?)
+              ORDER BY createdAt, id`,
+          )
+          .all(targetEntity, targetId, targetId) as RequestRow[];
+      });
     },
     async approveAccessRequest(id, principal) {
       requireUser(principal);
-      const request = db
-        .prepare("SELECT * FROM AccessRequest WHERE id = ?")
-        .get(id) as RequestRow | undefined;
-      if (!request) throw httpError(404, "access request not found");
-      const target = targetFor(
-        request.targetEntity,
-        request.targetId,
-        request.role,
-      );
-      await requireAdmin(target, principal);
-      return transact(() => {
+      const result = await transact(async () => {
         const current = db
           .prepare("SELECT * FROM AccessRequest WHERE id = ?")
           .get(id) as RequestRow | undefined;
-        if (!current || current.status !== "pending") return;
+        if (!current) throw httpError(404, "access request not found");
+        if (current.status !== "pending")
+          throw httpError(409, `access request is already ${current.status}`);
+        const target = targetFor(
+          current.targetEntity,
+          current.targetId,
+          current.role,
+        );
+        await requireAdmin(target, principal);
         const membership = db
           .prepare(
             `SELECT role FROM ${target.table} WHERE ${target.ownerColumn} = ? AND ${MEMBER_COLUMN} = ?`,
           )
           .get(current.targetId, current.userId) as
           { role: string } | undefined;
-        if (membership && membership.role !== current.role)
-          throw httpError(
-            409,
-            "user already has a different role on this target",
-          );
+        if (membership && membership.role !== current.role) {
+          db.prepare(
+            "UPDATE AccessRequest SET status = 'resolved' WHERE id = ? AND status = 'pending'",
+          ).run(id);
+          return { conflict: true as const };
+        }
         if (!membership) {
           db.prepare(
             `INSERT INTO ${target.table} (${target.ownerColumn}, ${MEMBER_COLUMN}, role) VALUES (?, ?, ?)`,
           ).run(current.targetId, current.userId, current.role);
+          const actor = await rowAdminAuthority(target.entity, target.stored, principal);
+          const recipient = await rowCapabilities(target.entity, target.stored, {
+            type: "user",
+            id: current.userId,
+          });
+          if (
+            recipient.capabilities.some(
+              (capability) => !actor.capabilities.has(capability.capability),
+            )
+          )
+            throw httpError(403, "cannot grant capabilities you do not hold");
         }
         db.prepare(
           "UPDATE AccessRequest SET status = 'approved', resolvedAt = ?, resolvedBy = ? WHERE id = ? AND status = 'pending'",
         ).run(new Date().toISOString(), String(principal.id), id);
+        return { conflict: false as const };
       });
+      if (result.conflict)
+        throw httpError(409, "user already has a different role on this target");
     },
     async declineAccessRequest(id, principal) {
       requireUser(principal);
-      const request = db
-        .prepare("SELECT * FROM AccessRequest WHERE id = ?")
-        .get(id) as RequestRow | undefined;
-      if (!request) throw httpError(404, "access request not found");
-      const target = targetFor(
-        request.targetEntity,
-        request.targetId,
-        request.role,
-      );
-      await requireAdmin(target, principal);
-      return transact(() => {
+      return transact(async () => {
+        const current = db
+          .prepare("SELECT * FROM AccessRequest WHERE id = ?")
+          .get(id) as RequestRow | undefined;
+        if (!current) throw httpError(404, "access request not found");
+        if (current.status !== "pending")
+          throw httpError(409, `access request is already ${current.status}`);
+        const target = targetFor(
+          current.targetEntity,
+          current.targetId,
+          current.role,
+        );
+        await requireAdmin(target, principal);
         db.prepare(
           "UPDATE AccessRequest SET status = 'declined', resolvedAt = ?, resolvedBy = ? WHERE id = ? AND status = 'pending'",
         ).run(new Date().toISOString(), String(principal.id), id);

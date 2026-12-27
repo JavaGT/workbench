@@ -68,7 +68,7 @@ export interface AdoptedAccessRequest {
   targetId: string;
   userId: string;
   role: string;
-  status: 'pending' | 'approved' | 'declined';
+  status: 'pending' | 'approved' | 'declined' | 'resolved';
   createdAt: string;
   resolvedAt?: string | null;
   resolvedBy?: string | null;
@@ -331,12 +331,13 @@ function adoptInTransaction(app: AdoptionApp, data: AuthAdoptionData): AuthAdopt
     const target = invitationTargetFor({ entityOf: (entity) => app.entity(String(entity)) }, targetEntity, role);
     if (!db.prepare(`SELECT 1 FROM ${target.entity.name} WHERE id = ?`).get(targetId)) invalid(`access request ${id} refers to unknown ${target.entity.name} '${targetId}'`);
     if (!userExists(userId)) invalid(`access request ${id} refers to unknown user '${userId}'`);
-    if (!['pending', 'approved', 'declined'].includes(request.status)) invalid(`access request ${id} has invalid status`);
+    if (!['pending', 'approved', 'declined', 'resolved'].includes(request.status)) invalid(`access request ${id} has invalid status`);
     const createdAt = nonEmpty(request.createdAt, `access request ${id} createdAt`);
     const resolvedAt = optionalText(request.resolvedAt, `access request ${id} resolvedAt`);
     const resolvedBy = optionalText(request.resolvedBy, `access request ${id} resolvedBy`);
     if (request.status === 'pending' && (resolvedAt !== null || resolvedBy !== null)) invalid(`pending access request ${id} cannot have resolution fields`);
-    if (request.status !== 'pending' && (!resolvedAt || !resolvedBy || !userExists(resolvedBy))) invalid(`resolved access request ${id} requires a timestamp and known resolver`);
+    if (request.status === 'resolved' && (resolvedAt !== null || resolvedBy !== null)) invalid(`resolved access request ${id} cannot invent resolution metadata`);
+    if ((request.status === 'approved' || request.status === 'declined') && (!resolvedAt || !resolvedBy || !userExists(resolvedBy))) invalid(`decided access request ${id} requires a timestamp and known resolver`);
     const pair = `${targetEntity}\u0000${targetId}\u0000${userId}`;
     if (request.status === 'pending' && pendingAccessRequests.has(pair)) invalid(`more than one pending access request for ${targetEntity} '${targetId}' and user '${userId}'`);
     if (request.status === 'pending') pendingAccessRequests.add(pair);

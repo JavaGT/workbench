@@ -1271,7 +1271,7 @@ export interface AdoptedAccessRequest {
   targetId: string;
   userId: string;
   role: string;
-  status: 'pending' | 'approved' | 'declined';
+  status: 'pending' | 'approved' | 'declined' | 'resolved';
   createdAt: string;
   resolvedAt?: string | null;
   resolvedBy?: string | null;

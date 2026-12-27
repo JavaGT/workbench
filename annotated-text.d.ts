@@ -411,6 +411,46 @@ export function annotatedTextCreateAction(
 
 export function annotatedTextRetireAction(entity: AnyWorkbenchEntity, documentId: string): AnnotatedTextActionRequest<{ readonly id: string }>;
 
+/** One block of an imported annotated-text document. */
+export interface AnnotatedTextReplaceBlock {
+  readonly text: string;
+  readonly fields?: Readonly<Record<string, unknown>>;
+  readonly measurements?: readonly { readonly family: string; readonly payload: unknown }[];
+}
+
+/** Imported content: blocks of text, then optional annotation ranges over the blocks joined by LF. */
+export interface AnnotatedTextReplaceContent {
+  readonly version: 1;
+  readonly blocks: readonly AnnotatedTextReplaceBlock[];
+  readonly ranges?: readonly {
+    readonly annotationId: string;
+    readonly family: string;
+    readonly start: number;
+    readonly end: number;
+    readonly fields?: Readonly<Record<string, unknown>>;
+  }[];
+}
+
+/**
+ * Replace one document's text, annotations, ranges and measurements in one commit.
+ * The document keeps its id. Annotation ids may be reused from the old content.
+ * `expected` names plain row fields that must still hold these values, or the
+ * replacement is refused (409). `fields` writes plain row fields in the same commit.
+ */
+export interface AnnotatedTextReplaceInput {
+  readonly id: string;
+  readonly expected?: Readonly<Record<string, unknown>>;
+  readonly annotatedText: AnnotatedTextReplaceContent;
+  readonly fields?: Readonly<Record<string, unknown>>;
+}
+
+export function annotatedTextReplaceAction(
+  /** Runtime-loose slot: any compiled entity fits; variance-safe by construction. */
+  entity: AnyWorkbenchEntity,
+  field: AnnotatedTextFieldHandle,
+  input: AnnotatedTextReplaceInput,
+): AnnotatedTextActionRequest<AnnotatedTextReplaceInput>;
+
 // ---------------------------------------------------------------------------
 // materializeAnnotatedTextSnapshot — browser snapshot materialization
 // ---------------------------------------------------------------------------

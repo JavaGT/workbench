@@ -17,6 +17,7 @@
 import { registerFieldKindContribution } from './strategy/registry.ts';
 import type { FieldKindContribution } from './strategy/index.ts';
 import { attachAnnotatedTextCreateMetadata, assertV9AnnotatedTextOffsetEditPayload, extractAnnotatedTextCreateImports, registerAnnotatedTextCrudHandlers } from './annotated-text-crud.ts';
+import { applyAnnotatedTextReplacement, registerAnnotatedTextReplaceHandlers } from './annotated-text-replace.ts';
 import { annotatedTextProjectionEventTypes, applyAnnotatedTextNativeEvent, assertAnnotatedTextNotRetired, cleanupAnnotatedTextProtectedTargets, initializeAnnotatedText } from './annotated-text-projection.ts';
 import { compileComposedAnnotatedTextAction, createAnnotatedTextKernelSeam } from './annotated-text-kernel.ts';
 import { createAnnotatedTextMutationAdmission } from './annotated-text-admission.ts';
@@ -101,6 +102,7 @@ const annotatedTextAssemblyContribution = {
 
   registerCrudHandlers(context: { record: any; handlers: Record<string, any>; cursorPolicy: Record<string, string> }) {
     registerAnnotatedTextCrudHandlers(context as never);
+    registerAnnotatedTextReplaceHandlers(context as never);
   },
 
   extractCreateImports({ entityName, fields, payload }: { entityName: string; fields: Readonly<Record<string, any>>; payload: Record<string, unknown> }) {
@@ -120,6 +122,10 @@ const annotatedTextAssemblyContribution = {
   },
 
   projectionApply({ entityName, fields, handle, event, db }: { entityName: string; fields: Readonly<Record<string, any>>; handle: unknown; event: unknown; db: unknown }) {
+    const identity = handle as { kind?: unknown; nativeName?: unknown };
+    if (identity.kind === eventHandles.EventKind.native && identity.nativeName === 'replaced') {
+      return applyAnnotatedTextReplacement({ name: entityName, fields: fields as never, handle: identity as never, event: event as never, db: db as never });
+    }
     return applyAnnotatedTextNativeEvent({ name: entityName, fields: fields as never, handle, event, db } as never);
   },
 

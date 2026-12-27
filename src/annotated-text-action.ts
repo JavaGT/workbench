@@ -166,3 +166,34 @@ export function annotatedTextCreateAction(entity: AnnotatedTextEntity, field: An
 
   return deepFreeze({ type, payload });
 }
+
+/**
+ * Replace one document's annotated text in place (see annotated-text-replace.ts).
+ * `expected` names plain row fields that must still hold these values, so a stale
+ * replacement is refused. `fields` writes plain row fields in the same commit.
+ */
+export function annotatedTextReplaceAction(entity: AnnotatedTextEntity, field: AnnotatedTextFieldHandle, input: Record<string, any>): { type: string; payload: unknown } {
+  if (!entity || typeof entity !== 'object' || Array.isArray(entity) || typeof entity.name !== 'string' || entity.name.length === 0) {
+    throw new Error('annotatedTextReplaceAction: entity must be a named entity');
+  }
+  const fieldName = annotatedTextFieldName(entity, field);
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('annotatedTextReplaceAction: input must be a non-null object');
+  }
+  if (Object.keys(input).some((key) => !['id', 'expected', 'annotatedText', 'fields'].includes(key))) {
+    throw new Error('annotatedTextReplaceAction: input has unknown keys');
+  }
+  if (typeof input.id !== 'string' || input.id.length === 0) {
+    throw new Error('annotatedTextReplaceAction: input requires a non-empty id');
+  }
+  if (input.annotatedText === undefined) {
+    throw new Error('annotatedTextReplaceAction: input requires annotatedText');
+  }
+  const payload = {
+    id: input.id,
+    ...(input.expected === undefined ? {} : { expected: structuredClone(input.expected) }),
+    annotatedText: structuredClone(input.annotatedText),
+    ...(input.fields === undefined ? {} : { fields: structuredClone(input.fields) }),
+  };
+  return deepFreeze({ type: `${entity.name}.${fieldName}.replace`, payload });
+}

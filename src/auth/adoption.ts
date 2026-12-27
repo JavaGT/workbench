@@ -297,7 +297,7 @@ function adoptInTransaction(app: AdoptionApp, data: AuthAdoptionData): AuthAdopt
     invitationRows.push(expected);
   }
 
-  const membershipRows: { table: string; ownerCol: string; owner: string; userId: string; role: string }[] = [];
+  const membershipRows: { entity: string; table: string; ownerCol: string; owner: string; userId: string; role: string }[] = [];
   for (const membership of memberships) {
     const entity = nonEmpty(membership.entity, 'membership entity');
     const field = nonEmpty(membership.field, 'membership field');
@@ -315,8 +315,11 @@ function adoptInTransaction(app: AdoptionApp, data: AuthAdoptionData): AuthAdopt
       else conflicts.push(`${entity} ${owner} already grants ${userId} a different role`);
       continue;
     }
-    membershipRows.push({ table, ownerCol, owner, userId, role });
+    membershipRows.push({ entity, table, ownerCol, owner, userId, role });
   }
+  const plannedMemberships = new Set(
+    membershipRows.map((membership) => `${membership.table}\u0000${membership.owner}\u0000${membership.userId}`),
+  );
 
   const accessRequestRows: Row[] = [];
   assertNoDuplicates(accessRequests.map((request) => ({ key: nonEmpty(request?.id, 'access request id') })), 'access request id');
@@ -341,7 +344,15 @@ function adoptInTransaction(app: AdoptionApp, data: AuthAdoptionData): AuthAdopt
     const pair = `${targetEntity}\u0000${targetId}\u0000${userId}`;
     if (request.status === 'pending' && pendingAccessRequests.has(pair)) invalid(`more than one pending access request for ${targetEntity} '${targetId}' and user '${userId}'`);
     if (request.status === 'pending') pendingAccessRequests.add(pair);
-    const expected = { id, targetEntity, targetId, userId, role, status: request.status, createdAt, resolvedAt, resolvedBy };
+    const alreadyMember = Boolean(db.prepare(
+      `SELECT 1 FROM ${target.table} WHERE ${target.ownerColumn} = ? AND ${MEMBER_COLUMN} = ?`,
+    ).get(targetId, userId)) || plannedMemberships.has(`${target.table}\u0000${targetId}\u0000${userId}`);
+    const status = request.status === 'pending' && alreadyMember ? 'resolved' : request.status;
+    const expected = {
+      id, targetEntity, targetId, userId, role, status, createdAt,
+      resolvedAt: status === 'resolved' ? null : resolvedAt,
+      resolvedBy: status === 'resolved' ? null : resolvedBy,
+    };
     const stored = db.prepare('SELECT * FROM AccessRequest WHERE id = ?').get(id) as Row | undefined;
     if (stored) {
       if (sameFields(stored, expected, ['targetEntity', 'targetId', 'userId', 'role', 'status', 'createdAt', 'resolvedAt', 'resolvedBy'])) unchanged += 1;
@@ -373,6 +384,9 @@ function adoptInTransaction(app: AdoptionApp, data: AuthAdoptionData): AuthAdopt
   for (const row of membershipRows) {
     db.prepare(`INSERT INTO ${row.table} (${row.ownerCol}, ${MEMBER_COLUMN}, role) VALUES (?, ?, ?)`)
       .run(row.owner, row.userId, row.role);
+    db.prepare(
+      "UPDATE AccessRequest SET status = 'resolved' WHERE targetEntity = ? AND targetId = ? AND userId = ? AND status = 'pending'",
+    ).run(row.entity, row.owner, row.userId);
   }
   for (const row of accessRequestRows) {
     db.prepare('INSERT INTO AccessRequest (id, targetEntity, targetId, userId, role, status, createdAt, resolvedAt, resolvedBy) VALUES (:id, :targetEntity, :targetId, :userId, :role, :status, :createdAt, :resolvedAt, :resolvedBy)').run(row);

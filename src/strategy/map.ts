@@ -184,6 +184,29 @@ function mapMutateHandlers(entityName: string, fieldEntries: FieldEntries): Reco
 }
 
 function mapProjectionApply({ entityName, fieldEntries, handle, event, db }: SideTableProjectionInput): boolean {
+  const reconcileAccessRequest = (fieldName: string, owner: string, member: string, role: unknown) => {
+    if (typeof role !== 'string') return;
+    const candidates = fieldEntries.filter(([, candidate]) =>
+      candidate.of?.type === 'ref'
+      && candidate.of.target === 'User'
+      && candidate.roles?.includes(role));
+    if (candidates.length !== 1 || candidates[0][0] !== fieldName) return;
+    const descriptor = fieldEntries.find(([name]) => name === fieldName)?.[1];
+    if (descriptor?.of?.type !== 'ref' || descriptor.of.target !== 'User' || !descriptor.roles?.length) return;
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'AccessRequest'").get()) return;
+
+    const requests = db.prepare(
+      "SELECT id, role FROM AccessRequest WHERE targetEntity = ? AND targetId = ? AND userId = ? AND status = 'pending'",
+    ).all(entityName, owner, member) as Array<{ id: string; role: string }>;
+    for (const request of requests) {
+      const requestCandidates = fieldEntries.filter(([, candidate]) =>
+        candidate.of?.type === 'ref'
+        && candidate.of.target === 'User'
+        && candidate.roles?.includes(request.role));
+      if (requestCandidates.length !== 1 || requestCandidates[0][0] !== fieldName) continue;
+      db.prepare("UPDATE AccessRequest SET status = 'resolved' WHERE id = ? AND status = 'pending'").run(request.id);
+    }
+  };
   for (const [mapField, descriptor] of fieldEntries) {
     if (handle.kind !== eventHandles.EventKind.native) continue;
     if (handle.field !== mapField) continue;
@@ -196,11 +219,13 @@ function mapProjectionApply({ entityName, fieldEntries, handle, event, db }: Sid
       const params: Record<string, unknown> = { owner: String(event.data?.owner), member: String(event.data?.member) };
       if (hasRole) { cols.push('role'); vals.push(':role'); params.role = event.data?.role ?? null; }
       db.prepare(`INSERT INTO ${sideTable} (${cols.join(', ')}) VALUES (${vals.join(', ')})`).run(params);
+      reconcileAccessRequest(mapField, String(params.owner), String(params.member), params.role);
       return true;
     }
     if (handle.nativeName === 'roleChanged' && hasRole) {
       db.prepare(`UPDATE ${sideTable} SET role = :role WHERE ${ownerCol} = :owner AND ${MEMBER_COLUMN} = :member`)
         .run({ owner: String(event.data?.owner), member: String(event.data?.member), role: event.data?.role ?? null });
+      reconcileAccessRequest(mapField, String(event.data?.owner), String(event.data?.member), event.data?.role);
       return true;
     }
     if (handle.nativeName === 'removed') {

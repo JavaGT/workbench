@@ -53,7 +53,13 @@ export function accessRequestRoutes(
     requireUser(),
     async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
       try {
-        await api.approveAccessRequest(String(req.params.id), req.principal);
+        const body = (req.body ?? {}) as { targetEntity?: string; targetId?: string };
+        await api.approveAccessRequest({
+          id: String(req.params.id),
+          targetEntity: String(body.targetEntity ?? ""),
+          targetId: String(body.targetId ?? ""),
+          principal: req.principal,
+        });
         res.sendStatus(204);
       } catch (error) {
         sendError(next, error);
@@ -65,7 +71,13 @@ export function accessRequestRoutes(
     requireUser(),
     async (req: AuthRequest, res: AuthResponse, next: AuthNext) => {
       try {
-        await api.declineAccessRequest(String(req.params.id), req.principal);
+        const body = (req.body ?? {}) as { targetEntity?: string; targetId?: string };
+        await api.declineAccessRequest({
+          id: String(req.params.id),
+          targetEntity: String(body.targetEntity ?? ""),
+          targetId: String(body.targetId ?? ""),
+          principal: req.principal,
+        });
         res.sendStatus(204);
       } catch (error) {
         sendError(next, error);

@@ -1,12 +1,13 @@
 // The optional annotated-text-authoring package entry re-exports the two
 // internal server-authoring modules: stream/lease/position-frame minting and
 // the blockless continuous-family primitives. It additionally publishes the
-// one authoring-binding helper a server needs to issue a document-scoped v9
-// operation without importing the browser client SDK. It deliberately owns no
-// registry or initialization state and changes no symbol names or semantics —
-// the consuming app (Scope) migrates onto these imports verbatim.
+// authoring-binding pair a server needs to issue a document-scoped v9
+// operation and then give its lease back: `issueAuthoringBinding` and
+// `releaseAuthoringBinding`. It deliberately owns no registry or initialization
+// state and changes no symbol names or semantics — the consuming app (Scope)
+// migrates onto these imports verbatim.
 import { randomBytes } from 'node:crypto';
-import { ensureStream, ensureLease, hashClientNonce } from './annotated-text-authoring-stream.ts';
+import { ensureStream, ensureLease, hashClientNonce, releaseLease } from './annotated-text-authoring-stream.ts';
 import { projectAnnotatedTextSnapshot } from './annotated-text-snapshot.ts';
 
 const CLIENT_NONCE_BYTES = 32;
@@ -91,6 +92,43 @@ export async function issueAuthoringBinding({
   return {
     streamToken: stream.id, leaseToken: lease.id, leaseId: lease.id, snapshot, documentPositionToken,
   };
+}
+
+export interface ReleaseAuthoringBindingOptions {
+  readonly db: AuthoringDb;
+  readonly entity: { readonly name: string; readonly [property: string]: unknown };
+  readonly fieldName: string;
+  readonly binding: Pick<IssuedAuthoringBinding, 'streamToken' | 'leaseId'>;
+}
+
+/**
+ * Release the lease that `issueAuthoringBinding` created for one edit, along
+ * with its retained frames. Call it when the edit is finished (in a `finally`
+ * block for server-side edits) so the lease stops counting against the
+ * per-document cap of live leases.
+ *
+ * Returns `true` when a lease row was removed and `false` when it was already
+ * gone. Calling it again is therefore a safe no-op. A released binding cannot
+ * admit further edits: the edit path cannot resolve the lease and refuses it
+ * with `authoring-lease-unavailable`.
+ */
+export function releaseAuthoringBinding({ db, entity, fieldName, binding }: ReleaseAuthoringBindingOptions): boolean {
+  if (!db || typeof db.prepare !== 'function') {
+    throw new Error('releaseAuthoringBinding requires a database');
+  }
+  if (!entity || typeof entity.name !== 'string' || entity.name.length === 0) {
+    throw new Error('releaseAuthoringBinding requires an entity with a name');
+  }
+  if (typeof fieldName !== 'string' || fieldName.length === 0) {
+    throw new Error('releaseAuthoringBinding requires a non-empty fieldName');
+  }
+  if (!binding || typeof binding.leaseId !== 'string' || binding.leaseId.length === 0
+    || typeof binding.streamToken !== 'string' || binding.streamToken.length === 0) {
+    throw new Error('releaseAuthoringBinding requires a binding with a streamToken and leaseId');
+  }
+  return releaseLease({
+    db, prefix: `${entity.name}_${fieldName}`, leaseId: binding.leaseId, streamId: binding.streamToken,
+  });
 }
 
 export {

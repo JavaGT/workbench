@@ -85,6 +85,7 @@ export const PUBLIC_API = Object.freeze({
       'ensureStream', 'ensureLease', 'issueAuthoringSnapshot', 'buildAuthoringEnvelope',
       'hashClientNonce', 'acknowledgeAndPruneSnapshot', 'readAnnotatedTextFamilyCheckpoint', 'readProjectedCursorFence',
       'restoreTextFamilySerialized', 'textFamilyBasis', 'projectEndpointToOffset', 'issueAuthoringBinding',
+      'releaseAuthoringBinding',
     ]),
   }),
 });

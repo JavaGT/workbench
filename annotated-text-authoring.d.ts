@@ -62,6 +62,17 @@ export interface IssuedAuthoringBinding {
 
 export function issueAuthoringBinding(options: IssueAuthoringBindingOptions): Promise<IssuedAuthoringBinding>;
 
+export interface ReleaseAuthoringBindingOptions {
+  readonly db: AuthoringDatabase;
+  readonly entity: { readonly name: string; readonly [property: string]: unknown };
+  readonly fieldName: string;
+  /** The binding returned by `issueAuthoringBinding`. Only its stream and lease are read. */
+  readonly binding: Pick<IssuedAuthoringBinding, 'streamToken' | 'leaseId'>;
+}
+
+/** Release the lease for one issued binding. Returns `false` when it was already released or expired. */
+export function releaseAuthoringBinding(options: ReleaseAuthoringBindingOptions): boolean;
+
 export interface AuthoringPositionInput {
   readonly familyCheckpoint: unknown;
   readonly visibleAtIssue?: boolean;

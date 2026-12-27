@@ -72,7 +72,10 @@ export const User = entity('User', {
 });
 
 const SessionCreatedAt = date();
-const sessionExpiryTrigger = schedule.after(SessionCreatedAt, config.sessionDurationMs, { key: 'expiry' });
+// expiresAt is the ONE expiry rule: request-time checks and the reaper both read
+// it. Each row carries its own expiry, so an adopted session keeps its deadline.
+const SessionExpiresAt = number();
+const sessionExpiryTrigger = schedule.at(SessionExpiresAt, { key: 'expiry' });
 const sessionExpirySchedulerSource = schedulerSource('Session', 'remove', sessionExpiryTrigger.key!);
 
 // The two session intents are a CLOSED set, each a named whole mapped to the one
@@ -92,14 +95,25 @@ interface SessionPayload {
   userId?: unknown;
   kind?: string;
   token?: unknown;
+  expiresAt?: unknown;
+}
+
+// An explicit expiresAt (epoch ms) wins; otherwise the framework default applies.
+function sessionExpiryFor(payload: SessionPayload | null | undefined, now: number): number {
+  if (payload?.expiresAt === undefined) return now + config.sessionDurationMs;
+  if (typeof payload.expiresAt !== 'number' || !Number.isFinite(payload.expiresAt)) {
+    throw new Error('Session.create expiresAt must be a finite epoch-ms number');
+  }
+  return payload.expiresAt;
 }
 
 function mintSession(payload: SessionPayload | null | undefined, { insert, mintToken }: SessionMintContext): unknown {
   const plainToken = mintToken();
   const tokenHash = hashSessionToken(plainToken);
   const now = Date.now();
+  const expiresAt = sessionExpiryFor(payload, now);
   if (payload && typeof payload.userId !== 'undefined') {
-    const row = insert({ token: tokenHash, principalType: 'user', principalId: String(payload.userId), createdAt: now }) as Record<string, unknown>;
+    const row = insert({ token: tokenHash, principalType: 'user', principalId: String(payload.userId), createdAt: now, expiresAt }) as Record<string, unknown>;
     // Return the plain opaque token ONCE for the Set-Cookie header; only the
     // SHA-256 digest is persisted in `Session.token`.
     return { ...row, token: plainToken };
@@ -108,7 +122,7 @@ function mintSession(payload: SessionPayload | null | undefined, { insert, mintT
     // The link principal carries WHICH share granted it: the incoming share
     // token (the grant identity), not the doc id. A fresh session token is minted
     // for the cookie; the share token becomes the principal id.
-    const row = insert({ token: tokenHash, principalType: 'link', principalId: String(payload.token), createdAt: now }) as Record<string, unknown>;
+    const row = insert({ token: tokenHash, principalType: 'link', principalId: String(payload.token), createdAt: now, expiresAt }) as Record<string, unknown>;
     return { ...row, token: plainToken };
   }
   throw new Error(
@@ -126,6 +140,7 @@ export const Session = entity('Session', {
   principalType: text({ readonly: true }),
   principalId: text({ readonly: true }),
   createdAt: SessionCreatedAt,
+  expiresAt: SessionExpiresAt,
 
   checks: {
     // This is the sole normal-grant allowance for this otherwise private entity.

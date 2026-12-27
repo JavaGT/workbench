@@ -2,9 +2,8 @@
 // viewsDir })` resolves an `app.config` whose options override env fallbacks, so
 // two apps in one process can carry different ports / envs / session durations
 // without touching the process-wide singleton. `app.listen()` is portless and
-// binds `app.config.port`. The per-app session duration installs a shallow
-// Session copy whose schedule.remove trigger carries the app's delay, which
-// buildKernel prefers over the framework singleton.
+// binds `app.config.port`. The per-app session duration is applied when a session
+// is minted: each Session row stores its own expiresAt, and the reaper fires on it.
 
 import { entity, text, ref, grant, read, write, subscribe, scope, Session } from '../build/index.mjs';
 import { resolveConfig, config } from '../build/internal.mjs';
@@ -113,37 +112,15 @@ test('workbench({ env, viewsDir, session }) threads through to app.config', () =
   app.db.close();
 });
 
-// --- per-app session duration configures the canonical bound Session ---
+// --- session expiry is stored per row, not configured as a schedule override ---
 
-test('a non-default session duration records an app-local schedule override', () => {
+test('a non-default session duration installs no schedule override', () => {
   const app = workbench({ db: ':memory:', session: { durationMs: 60_000 } }).auth();
-  assert.equal(app._sessionSchedule.remove.delay, 60_000);
-  assert.notEqual(app._sessionSchedule.remove.delay, config.sessionDurationMs);
-  app.db.close();
-});
-
-test('the per-app Session schedule preserves the compiled trigger shape', () => {
-  const app = workbench({ db: ':memory:', session: { durationMs: 60_000 } }).auth();
-  const orig = Session.schedule.remove;
-  const copy = app._sessionSchedule.remove;
-  // The compiled trigger stamps fieldName/whileSql/whileParams/sourceName; the
-  // spread preserves every stamped prop and overrides only delay.
-  assert.equal(copy.fieldName, orig.fieldName, 'fieldName preserved');
-  assert.equal(copy.whileSql, orig.whileSql, 'whileSql preserved');
-  assert.equal(copy.sourceName, orig.sourceName, 'sourceName preserved');
-  assert.equal(copy.kind, orig.kind, 'kind preserved');
-  assert.equal(copy.delay, 60_000, 'only delay is overridden');
-  assert.ok(Object.isFrozen(copy), 'the override trigger is frozen');
-  app.db.close();
-});
-
-test('a default session duration does not install an override', () => {
-  const app = workbench({ db: ':memory:' }).auth();
   assert.equal(app._sessionSchedule, undefined);
   app.db.close();
 });
 
-test('buildKernel applies the override to the canonical app-bound Session', async () => {
+test('the canonical Session schedule fires at each row\'s stored expiresAt', async () => {
   const app = workbench({ db: ':memory:', session: { durationMs: 90_000 } })
     .mount('/notes', makeNote())
     .auth()
@@ -151,7 +128,8 @@ test('buildKernel applies the override to the canonical app-bound Session', asyn
   await app.ready;
   const entity = app.entities.get('Session');
   assert.equal(entity, app.entity(Session));
-  assert.equal(entity.schedule.remove.delay, 90_000, 'the kernel registered the per-app copy');
+  assert.equal(entity.schedule.remove.kind, 'schedule.at');
+  assert.equal(entity.schedule.remove.fieldName, 'expiresAt');
   app.httpServer.close();
 });
 

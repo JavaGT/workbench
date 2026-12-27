@@ -44,12 +44,12 @@ function seed() {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE Note (id TEXT PRIMARY KEY, body TEXT, owner TEXT)');
   db.exec(
-    'CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt INTEGER)',
+    'CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt INTEGER, expiresAt INTEGER)',
   );
   db.prepare('INSERT INTO Note (id, body, owner) VALUES (?, ?, ?)').run(1, 'a', 'alice');
   db.prepare(
-    'INSERT INTO Session (id, token, principalType, principalId, createdAt) VALUES (?, ?, ?, ?, ?)',
-  ).run('session-alice', 'alice-token', 'user', 'alice', Date.now());
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('session-alice', 'alice-token', 'user', 'alice', Date.now(), Date.now() + 60_000);
   return db;
 }
 
@@ -110,45 +110,51 @@ test('sessionPrincipalOf yields anonymous for an UNKNOWN token (fail closed)', (
   db.close();
 });
 
-test('sessionPrincipalOf rejects a session exactly at its configured expiry boundary', () => {
+test('sessionPrincipalOf rejects a session exactly at its stored expiry boundary', () => {
   const db = seed();
-  db.prepare('UPDATE Session SET createdAt = ? WHERE token = ?').run(1000, 'alice-token');
-  const principalOf = sessionPrincipalOf(db, { durationMs: 7000, now: () => 8000 });
+  db.prepare('UPDATE Session SET expiresAt = ? WHERE token = ?').run(8000, 'alice-token');
+  const principalOf = sessionPrincipalOf(db, { now: () => 8000 });
   assert.equal(principalOf({ headers: { cookie: `${SESSION_COOKIE}=alice-token` } }), anonymous);
   db.close();
 });
 
-test('sessionPrincipalOf accepts a session before its configured expiry boundary', () => {
+test('sessionPrincipalOf accepts a session before its stored expiry boundary', () => {
   const db = seed();
-  db.prepare('UPDATE Session SET createdAt = ? WHERE token = ?').run(1000, 'alice-token');
-  const principalOf = sessionPrincipalOf(db, { durationMs: 7000, now: () => 7999 });
+  db.prepare('UPDATE Session SET expiresAt = ? WHERE token = ?').run(8000, 'alice-token');
+  const principalOf = sessionPrincipalOf(db, { now: () => 7999 });
   assert.equal(principalOf({ headers: { cookie: `${SESSION_COOKIE}=alice-token` } }).id, 'alice');
   db.close();
 });
 
-test('sessionPrincipalOf accepts canonical timestamp encodings and fails closed for malformed or future timestamps', () => {
+test('sessionPrincipalOf ignores createdAt: only the stored expiresAt decides', () => {
   const db = seed();
-  const principalOf = sessionPrincipalOf(db, { durationMs: 7000, now: () => 8000 });
-  db.prepare('UPDATE Session SET createdAt = ? WHERE token = ?').run(new Date(1001).toISOString(), 'alice-token');
+  db.prepare('UPDATE Session SET createdAt = ?, expiresAt = ? WHERE token = ?').run(1000, 9000, 'alice-token');
+  const principalOf = sessionPrincipalOf(db, { now: () => 8000 });
   assert.equal(principalOf({ headers: { cookie: `${SESSION_COOKIE}=alice-token` } }).id, 'alice');
-  db.prepare('UPDATE Session SET createdAt = ? WHERE token = ?').run('1001.0', 'alice-token');
-  assert.equal(principalOf({ headers: { cookie: `${SESSION_COOKIE}=alice-token` } }).id, 'alice');
-  db.prepare('UPDATE Session SET createdAt = ? WHERE token = ?').run('not-a-timestamp', 'alice-token');
-  assert.equal(principalOf({ headers: { cookie: `${SESSION_COOKIE}=alice-token` } }), anonymous);
-  db.prepare('UPDATE Session SET createdAt = ? WHERE token = ?').run('2026-02-30T00:00:00.000Z', 'alice-token');
-  assert.equal(principalOf({ headers: { cookie: `${SESSION_COOKIE}=alice-token` } }), anonymous);
-  db.prepare('UPDATE Session SET createdAt = ? WHERE token = ?').run(8001, 'alice-token');
-  assert.equal(principalOf({ headers: { cookie: `${SESSION_COOKIE}=alice-token` } }), anonymous);
   db.close();
 });
 
-test('sessionPrincipalOf fails closed for invalid clock or duration configuration', () => {
+test('sessionPrincipalOf accepts canonical timestamp encodings and fails closed for malformed expiries', () => {
+  const db = seed();
+  const principalOf = sessionPrincipalOf(db, { now: () => 8000 });
+  const req = { headers: { cookie: `${SESSION_COOKIE}=alice-token` } };
+  db.prepare('UPDATE Session SET expiresAt = ? WHERE token = ?').run(new Date(9001).toISOString(), 'alice-token');
+  assert.equal(principalOf(req).id, 'alice');
+  db.prepare('UPDATE Session SET expiresAt = ? WHERE token = ?').run('9001.0', 'alice-token');
+  assert.equal(principalOf(req).id, 'alice');
+  db.prepare('UPDATE Session SET expiresAt = ? WHERE token = ?').run('not-a-timestamp', 'alice-token');
+  assert.equal(principalOf(req), anonymous);
+  db.prepare('UPDATE Session SET expiresAt = ? WHERE token = ?').run('2026-02-30T00:00:00.000Z', 'alice-token');
+  assert.equal(principalOf(req), anonymous);
+  db.prepare('UPDATE Session SET expiresAt = NULL WHERE token = ?').run('alice-token');
+  assert.equal(principalOf(req), anonymous, 'a row with no expiry is never admitted');
+  db.close();
+});
+
+test('sessionPrincipalOf fails closed for an invalid clock', () => {
   const db = seed();
   const req = { headers: { cookie: `${SESSION_COOKIE}=alice-token` } };
-  for (const durationMs of [0, -1, NaN, Infinity, '7000']) {
-    assert.equal(sessionPrincipalOf(db, { durationMs, now: () => Date.now() })(req), anonymous);
-  }
-  assert.equal(sessionPrincipalOf(db, { durationMs: 7000, now: () => NaN })(req), anonymous);
+  assert.equal(sessionPrincipalOf(db, { now: () => NaN })(req), anonymous);
   db.close();
 });
 
@@ -212,7 +218,7 @@ test('a forged token → anonymous → 401 (fail closed end-to-end)', async (t) 
 
 test('an expired session row is denied over HTTP before scheduled cleanup', async (t) => {
   const db = seed();
-  db.prepare('UPDATE Session SET createdAt = ? WHERE token = ?').run(Date.now() - 7 * 86_400_000, 'alice-token');
+  db.prepare('UPDATE Session SET expiresAt = ? WHERE token = ?').run(Date.now() - 1000, 'alice-token');
   const { origin } = await serve(t, db);
   const res = await fetch(`${origin}/notes`, {
     headers: { cookie: `${SESSION_COOKIE}=alice-token` },
@@ -220,10 +226,10 @@ test('an expired session row is denied over HTTP before scheduled cleanup', asyn
   assert.equal(res.status, 401);
 });
 
-test('the HTTP resolver uses the app-specific session duration', async (t) => {
+test('the HTTP resolver honours the stored expiry, not a longer app session duration', async (t) => {
   const db = seed();
-  db.prepare('UPDATE Session SET createdAt = ? WHERE token = ?').run(Date.now() - 1000, 'alice-token');
-  const app = workbench({ db, session: { durationMs: 1000 } });
+  db.prepare('UPDATE Session SET expiresAt = ? WHERE token = ?').run(Date.now() - 1000, 'alice-token');
+  const app = workbench({ db, session: { durationMs: 86_400_000 } });
   app.mount('/notes', ownedNote());
   app.listen(0);
   await new Promise((resolve) => app.httpServer.once('listening', resolve));

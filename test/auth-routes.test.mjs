@@ -467,7 +467,7 @@ test('/auth/me denies an expired session row before scheduled cleanup', async (t
     body: JSON.stringify({ username: 'alice', password: 'hunter22' }),
   });
   const cookie = `sid=${sidFromSetCookie(loginRes.headers.get('set-cookie'))}`;
-  app.db.prepare('UPDATE Session SET createdAt = ? WHERE token = ?').run(Date.now() - 7 * 86_400_000, hashSessionToken(cookie.slice('sid='.length)));
+  app.db.prepare('UPDATE Session SET expiresAt = ? WHERE token = ?').run(Date.now() - 1000, hashSessionToken(cookie.slice('sid='.length)));
 
   const res = await fetch(`${origin}/auth/me`, { headers: { cookie } });
   assert.equal(res.status, 401);

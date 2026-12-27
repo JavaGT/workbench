@@ -71,10 +71,10 @@ test('#218: sessionTokenOf rejects duplicate sid cookies', () => {
 test('#218: duplicate sid cookies resolve to anonymous at the auth boundary', (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  db.exec('CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt TEXT)');
+  db.exec('CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt TEXT, expiresAt INTEGER)');
   const token = 'valid-session-token';
-  db.prepare('INSERT INTO Session (id, token, principalType, principalId, createdAt) VALUES (?, ?, ?, ?, ?)')
-    .run('s1', hashSessionToken(token), 'user', 'u1', new Date().toISOString());
+  db.prepare('INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)')
+    .run('s1', hashSessionToken(token), 'user', 'u1', new Date().toISOString(), Date.now() + 60_000);
   const principalOf = sessionPrincipalOf(db);
 
   assert.equal(principalOf({ headers: { cookie: `sid=${token}` } }).type, 'user', 'single sid resolves');

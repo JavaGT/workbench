@@ -209,8 +209,8 @@ test('session-row resolution has one authority shared by routes and principal hy
   // auth/routes.ts resolves sessions through the same authority, including its
   // legacy raw-token fallback (the /sessions "current" flag uses the lookup).
   app.db.prepare(
-    'INSERT INTO Session (id, token, principalType, principalId, createdAt) '
-      + 'SELECT ?, ?, principalType, principalId, createdAt FROM Session WHERE token = ?',
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) '
+      + 'SELECT ?, ?, principalType, principalId, createdAt, expiresAt FROM Session WHERE token = ?',
   ).run('w3-legacy-session', 'w3-legacy-raw-token', hashSessionToken(plainToken));
   assert.equal(resolve('w3-legacy-raw-token')?.id, 'w3-legacy-session');
 

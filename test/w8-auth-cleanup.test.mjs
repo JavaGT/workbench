@@ -26,7 +26,7 @@ import { principal } from '../build/principal.mjs';
 import { createInvitationApi } from '../build/auth/invitation.mjs';
 import {
   sha256hex,
-  sessionCreatedAtMs,
+  sessionTimestampMs,
   hashSessionToken,
   SESSION_COOKIE,
 } from '../build/auth/session.mjs';
@@ -152,18 +152,18 @@ test('one admin-authority gate: scoped API keys and invitation creation agree on
 
   assert.equal(app.db.prepare('SELECT count(*) AS n FROM Invitation').get().n, 1);
 
-  // routes.ts imports the shared timestamp parser for /sessions. A corrupt ISO
-  // creation time on a second session must be filtered out by that same parser,
+  // routes.ts filters /sessions on the shared timestamp parser over expiresAt. A
+  // corrupt ISO expiry on a second session must be filtered out by that same parser,
   // while the caller's own valid session still lists normally.
   const listed = await register(origin, 'w8-listed');
   app.db.prepare(
-    "INSERT INTO Session (id, token, principalType, principalId, createdAt) VALUES (?, ?, 'user', ?, ?)",
-  ).run('w8-corrupt-session', 'w8-corrupt-token', listed.user.id, '2021-02-30T00:00:00.000Z');
+    "INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, 'user', ?, ?, ?)",
+  ).run('w8-corrupt-session', 'w8-corrupt-token', listed.user.id, Date.now(), '2021-02-30T00:00:00.000Z');
   const sessions = await fetch(`${origin}/auth/sessions`, { headers: { cookie: listed.cookie } });
   assert.equal(sessions.status, 200);
   const active = await sessions.json();
   assert.equal(active.length, 1);
-  assert.equal(active[0].createdAt !== '2021-02-30T00:00:00.000Z', true);
+  assert.equal(active[0].id !== 'w8-corrupt-session', true);
 });
 
 test('shared auth helpers are identical across their consumer modules', () => {
@@ -189,12 +189,12 @@ test('shared auth helpers are identical across their consumer modules', () => {
   const now = Date.now();
   const iso = new Date(now).toISOString();
   for (const value of [now, new Date(now), String(now), iso]) {
-    assert.equal(sessionCreatedAtMs(value), now, `accepted ${JSON.stringify(value)}`);
+    assert.equal(sessionTimestampMs(value), now, `accepted ${JSON.stringify(value)}`);
   }
-  assert.equal(sessionCreatedAtMs('1.5'), 1.5);
+  assert.equal(sessionTimestampMs('1.5'), 1.5);
   for (const bad of [null, undefined, {}, [], NaN, Infinity, -Infinity, 'not-a-date',
     '2021-02-30T00:00:00.000Z', '', '1e3', true]) {
-    assert.equal(sessionCreatedAtMs(bad), null, `rejected ${JSON.stringify(bad)}`);
+    assert.equal(sessionTimestampMs(bad), null, `rejected ${JSON.stringify(bad)}`);
   }
 
   // Public surface untouched by the cleanup.

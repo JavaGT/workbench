@@ -61,8 +61,8 @@ function postEntity() {
 }
 
 function seedSession(db, token, principalId) {
-  db.prepare('INSERT INTO Session (id, token, principalType, principalId, createdAt) VALUES (?, ?, ?, ?, ?)')
-    .run(`s-${principalId}`, createHash('sha256').update(token).digest('hex'), 'user', principalId, Date.now());
+  db.prepare('INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(`s-${principalId}`, createHash('sha256').update(token).digest('hex'), 'user', principalId, Date.now(), Date.now() + 60_000);
 }
 
 async function bootApp(t, { entities = [postEntity()], actions = [], middleware } = {}) {

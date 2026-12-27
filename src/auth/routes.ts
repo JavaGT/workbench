@@ -28,7 +28,7 @@ import {
   sessionRowResolver,
   DEFAULT_SESSION_DURATION_MS,
   SESSION_COOKIE,
-  sessionCreatedAtMs as parseSessionCreatedAtMs,
+  sessionTimestampMs as parseSessionTimestampMs,
   isValidApiKeyEntityName,
   isReservedApiKeyEntityName,
   isValidApiKeyRole,
@@ -553,7 +553,7 @@ export function authRoutes({
 
   function createSessionResponse(user: { id: string; username: string }, res: AuthResponse) {
     ensureAuthIndexes();
-    const session = Session.create({ userId: user.id });
+    const session = Session.create({ userId: user.id, expiresAt: Date.now() + sessionDurationMs });
     res.setHeader('set-cookie', sessionCookie(session.token, { secure, ttlMs: sessionDurationMs }));
     res.status(201).json({ user: { id: user.id, username: user.username } });
   }
@@ -658,13 +658,13 @@ export function authRoutes({
     const currentToken = sessionTokenOf(req);
     const currentRow = currentToken ? findSessionRowByToken(currentToken) : null;
     const rows = db.prepare(
-      "SELECT id, createdAt FROM Session WHERE principalType = 'user' AND principalId = ? ORDER BY createdAt DESC",
-    ).all(String(req.principal.id)) as Array<{ id: string; createdAt: unknown }>;
+      "SELECT id, createdAt, expiresAt FROM Session WHERE principalType = 'user' AND principalId = ? ORDER BY createdAt DESC",
+    ).all(String(req.principal.id)) as Array<{ id: string; createdAt: unknown; expiresAt: unknown }>;
     const now = Date.now();
     const active = rows
       .filter((row) => {
-        const createdAt = parseSessionCreatedAtMs(row.createdAt);
-        return createdAt !== null && createdAt <= now && now - createdAt < sessionDurationMs;
+        const expiresAt = parseSessionTimestampMs(row.expiresAt);
+        return expiresAt !== null && expiresAt > now;
       })
       .map((row) => ({
         id: row.id,
@@ -1000,7 +1000,7 @@ export function authRoutes({
     db.prepare('UPDATE User SET failedLoginAttempts = 0, lockedUntil = NULL WHERE id = ?').run(user.id);
     db.prepare('UPDATE Credential SET signCount = ? WHERE id = ?').run(result.signCount, storedCredential.id);
 
-    const session = Session.create({ userId: user.id });
+    const session = Session.create({ userId: user.id, expiresAt: Date.now() + sessionDurationMs });
     res.setHeader('set-cookie', sessionCookie(session.token, { secure, ttlMs: sessionDurationMs }));
     res.status(201).json({ user: { id: user.id, username: user.username } });
   });
@@ -1462,7 +1462,7 @@ export function authRoutes({
           } else {
             // 5. Valid factor: fence reset + one-time code removal / replay step
             // already wrote inside this transaction; mint the Session in it too.
-            const session = Session.create({ userId });
+            const session = Session.create({ userId, expiresAt: Date.now() + sessionDurationMs });
             const user = User.getOrFail(userId);
             outcome = {
               kind: 'ok',

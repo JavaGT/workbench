@@ -21,16 +21,17 @@ const NOW = Date.now();
 function seedWithStatus() {
   const db = new DatabaseSync(':memory:');
   db.exec(
-    'CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt INTEGER, status TEXT)',
+    'CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt INTEGER, expiresAt INTEGER, status TEXT)',
   );
   const insert = db.prepare(
-    'INSERT INTO Session (id, token, principalType, principalId, createdAt, status) VALUES (?, ?, ?, ?, ?, ?)',
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
   );
-  insert.run('s-revoked', 'revoked-token', 'user', 'alice', NOW, 'revoked');
-  insert.run('s-disabled', 'disabled-token', 'user', 'bob', NOW, 'disabled');
-  insert.run('s-expired', 'expired-token', 'user', 'carol', NOW, 'expired');
-  insert.run('s-active', 'active-token', 'user', 'dave', NOW, 'active');
-  insert.run('s-null', 'null-status-token', 'user', 'erin', NOW, null);
+  const LATER = NOW + 86_400_000;
+  insert.run('s-revoked', 'revoked-token', 'user', 'alice', NOW, LATER, 'revoked');
+  insert.run('s-disabled', 'disabled-token', 'user', 'bob', NOW, LATER, 'disabled');
+  insert.run('s-expired', 'expired-token', 'user', 'carol', NOW, LATER, 'expired');
+  insert.run('s-active', 'active-token', 'user', 'dave', NOW, LATER, 'active');
+  insert.run('s-null', 'null-status-token', 'user', 'erin', NOW, LATER, null);
   return db;
 }
 
@@ -38,11 +39,11 @@ function seedWithStatus() {
 function seedWithoutStatus() {
   const db = new DatabaseSync(':memory:');
   db.exec(
-    'CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt INTEGER)',
+    'CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt INTEGER, expiresAt INTEGER)',
   );
   db.prepare(
-    'INSERT INTO Session (id, token, principalType, principalId, createdAt) VALUES (?, ?, ?, ?, ?)',
-  ).run('s-alice', 'alice-token', 'user', 'alice', NOW);
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('s-alice', 'alice-token', 'user', 'alice', NOW, NOW + 86_400_000);
   return db;
 }
 
@@ -115,10 +116,10 @@ test('a corrupt stored status fails closed to anonymous', () => {
   db.close();
 });
 
-test('timestamp expiry still yields anonymous for a status-column table', () => {
+test('stored expiry still yields anonymous for a status-column table', () => {
   const db = seedWithStatus();
-  db.prepare('UPDATE Session SET createdAt = ? WHERE token = ?').run(1000, 'active-token');
-  const principalOf = sessionPrincipalOf(db, { durationMs: 7000, now: () => 8000 });
+  db.prepare('UPDATE Session SET expiresAt = ? WHERE token = ?').run(8000, 'active-token');
+  const principalOf = sessionPrincipalOf(db, { now: () => 8000 });
   assert.equal(principalOf({ headers: { cookie: `${SESSION_COOKIE}=active-token` } }), anonymous);
   db.close();
 });

@@ -381,18 +381,18 @@ test('e2e: while-fails — row with mismatched status stays unchanged (DENIED)',
 });
 
 // ============================================================
-// Session expiry: schedule.after(createdAt, delay) → remove
+// Session expiry: schedule.at(expiresAt) → remove
 // ============================================================
 test('Session: startClockTriggers fires remove for expired sessions', () => {
   const db = frameworkDb();
-  db.exec('CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt TEXT)');
+  db.exec('CREATE TABLE Session (id TEXT PRIMARY KEY, token TEXT, principalType TEXT, principalId TEXT, createdAt TEXT, expiresAt INTEGER)');
   const now = Date.now();
   db.prepare(
-    'INSERT INTO Session (id, token, principalType, principalId, createdAt) VALUES (?, ?, ?, ?, ?)',
-  ).run('s1', 'tok1', 'user', 'alice', now - 8 * 86_400_000);
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('s1', 'tok1', 'user', 'alice', now - 8 * 86_400_000, now - 1000);
   db.prepare(
-    'INSERT INTO Session (id, token, principalType, principalId, createdAt) VALUES (?, ?, ?, ?, ?)',
-  ).run('s2', 'tok2', 'user', 'bob', now);
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('s2', 'tok2', 'user', 'bob', now, now + 86_400_000);
 
   const calls = [];
   const clock = startClockTriggers({
@@ -412,11 +412,11 @@ test('e2e: expired session is deleted by clock-dispatch', async (t) => {
   const boundSession = app.entity(Session);
   const now = Date.now();
   db.prepare(
-    'INSERT INTO Session (id, token, principalType, principalId, createdAt) VALUES (?, ?, ?, ?, ?)',
-  ).run('s1', 'tok-expired', 'user', 'alice', now - 8 * 86_400_000);
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('s1', 'tok-expired', 'user', 'alice', now - 8 * 86_400_000, now - 1000);
   db.prepare(
-    'INSERT INTO Session (id, token, principalType, principalId, createdAt) VALUES (?, ?, ?, ?, ?)',
-  ).run('s2', 'tok-fresh', 'user', 'bob', now);
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('s2', 'tok-fresh', 'user', 'bob', now, now + 86_400_000);
 
   const entities = new Map();
   entities.set(boundSession.name, boundSession);
@@ -462,11 +462,11 @@ test('Session expiry scheduler allowance remains bound to its declared source an
   const boundSession = app.entity(Session);
   const now = Date.now();
   db.prepare(
-    'INSERT INTO Session (id, token, principalType, principalId, createdAt) VALUES (?, ?, ?, ?, ?)',
-  ).run('expired', 'tok-expired', 'user', 'alice', now - 8 * 86_400_000);
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('expired', 'tok-expired', 'user', 'alice', now - 8 * 86_400_000, now - 1000);
   db.prepare(
-    'INSERT INTO Session (id, token, principalType, principalId, createdAt) VALUES (?, ?, ?, ?, ?)',
-  ).run('fresh', 'tok-fresh', 'user', 'bob', now);
+    'INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('fresh', 'tok-fresh', 'user', 'bob', now, now + 86_400_000);
 
   const entities = new Map([[boundSession.name, boundSession]]);
   const server = createServer({

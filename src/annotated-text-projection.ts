@@ -1,9 +1,17 @@
 // Annotated-text projection handlers (extracted from src/entity/projection.ts): annotatedText owns
-// initialization, imported-range seeding, operated-event reducers, retirement, and removal cleanup.
+// initialization, operated-event reducers, retirement, and removal cleanup. Writing an imported
+// document's measurements and ranges is owned by annotated-text-seed.ts.
 
 import { serializeField, resolveStrategy } from './field-strategy.ts';
+import {
+  assertImportedBlocks,
+  insertImportedMeasurements,
+  seedImportedAnnotationRanges,
+  seedImportedAnnotationRangesAsync,
+  type ImportedAnnotatedText,
+} from './annotated-text-seed.ts';
 import * as eventHandle from './event-handle.ts';
-import { assertWellFormedText, canonicalTextOp, sameFrontier } from './annotated-text.ts';
+import { canonicalTextOp, sameFrontier } from './annotated-text.ts';
 import {
   applyTextOperation as applyContinuousTextOperation,
   compactTextFamilyCheckpoint,
@@ -13,7 +21,7 @@ import {
   restoreTextFamilySerialized,
   serializeCompactTextFamilyCheckpoint,
 } from './annotated-text-continuous.ts';
-import { getAnnotatedTextCompiledMetadata, resolveDeclarationMeasurementExtension } from './annotated-text-field.ts';
+import { getAnnotatedTextCompiledMetadata } from './annotated-text-field.ts';
 import { annotationRangeRows, attachAnnotationRange, canonicalEndpointJSON, loadAnnotationImages } from './annotated-text-storage.ts';
 import { normalizeOperatedEvent, type CanonicalOperatedEvent, type CanonicalRegionEdit } from './annotated-text-operated-event.ts';
 import {
@@ -28,7 +36,6 @@ import {
 } from './annotated-text-region-reducer.ts';
 import { assertStructuralEndpoint } from './annotated-text-family.ts';
 import { invalidateAnnotatedTextSnapshotCache } from './annotated-text-snapshot.ts';
-import { frozenJsonSnapshot } from './frozen-json.ts';
 import type { DbHandle } from './driver.ts';
 import { rawRow } from './entity/query.ts';
 import { declarationFingerprintMatches, regionDeclarationsFor } from './entity/annotated-text-region-declarations.ts';
@@ -108,14 +115,6 @@ interface OperatedEnvelope {
   [key: string]: unknown;
 }
 
-interface ImportedAnnotatedText {
-  version?: unknown;
-  actor?: unknown;
-  blocks?: Array<Record<string, unknown>>;
-  ranges?: Array<Record<string, unknown>>;
-  initialBlockId?: unknown;
-}
-
 function isTextRevision(value: unknown): value is TextRevision {
   const record = value as Record<string, unknown>;
   return !!value && typeof value === 'object' && !Array.isArray(value) &&
@@ -131,6 +130,7 @@ export function annotatedTextProjectionEventTypes(name: string, fields: Fields):
     .flatMap(([fieldName]) => [
       eventHandle.native(name, fieldName, 'operated').type,
       eventHandle.native(name, fieldName, 'retired').type,
+      eventHandle.native(name, fieldName, 'replaced').type,
     ]);
 }
 
@@ -177,18 +177,7 @@ export function initializeAnnotatedText({ name, fields, event, db, row, asyncSee
       throw new Error(`${name}.${fieldName} created event is missing initial block metadata`);
     }
     const prefix = `${name}_${fieldName}`;
-    for (const [blockIndex, importedBlock] of imported.blocks.entries()) {
-      if (!importedBlock || typeof importedBlock !== 'object' || Array.isArray(importedBlock) ||
-          (Object.keys(importedBlock).length < 3 || Object.keys(importedBlock).length > 6) ||
-          typeof importedBlock.id !== 'string' || importedBlock.id.length === 0 || typeof importedBlock.text !== 'string' ||
-          (importedBlock.fields !== null && (!importedBlock.fields || typeof importedBlock.fields !== 'object' || Array.isArray(importedBlock.fields)))) {
-        throw new Error(`${name}.${fieldName} created event has invalid imported block ${blockIndex}`);
-      }
-      for (const key of Object.keys(importedBlock)) if (!['id', 'text', 'fields', 'measurements'].includes(key)) throw new Error(`${name}.${fieldName} created event has unknown imported block key '${key}'`);
-      assertWellFormedText(importedBlock.text);
-      if (importedBlock.text.length === 0 && imported.blocks.some((candidate) => candidate.fields !== null)) throw new Error(`${name}.${fieldName} created event has an empty imported block`);
-    }
-    const fullText = imported.blocks.map((importedBlock) => importedBlock.text).join('\n');
+    const fullText = assertImportedBlocks(name, fieldName, imported, 'created');
     const family = importTextToFamily(row.id as string, imported.actor, fullText);
     const checkpoint = serializeCompactTextFamilyCheckpoint(family);
     const state = db.prepare(`SELECT * FROM ${prefix}_state WHERE document_id = ?`).get(row.id);
@@ -205,135 +194,19 @@ export function initializeAnnotatedText({ name, fields, event, db, row, asyncSee
     }
     db.prepare(`INSERT INTO ${prefix}_state (document_id, structure_version, family_checkpoint) VALUES (?, 1, ?)`)
       .run(row.id, checkpoint);
-    const measurementByFamily = new Map();
-    for (const importedBlock of imported.blocks) {
-      const importedMeasurements = importedBlock.measurements ?? [];
-      if (!Array.isArray(importedMeasurements)) throw new Error(`${name}.${fieldName} created event imported measurements are invalid`);
-      for (const measurement of importedMeasurements) {
-        if (!measurement || typeof measurement !== 'object' || Object.keys(measurement).length !== 4 || typeof measurement.id !== 'string' || typeof measurement.family !== 'string' || !Number.isSafeInteger(measurement.formatVersion) || !Object.hasOwn(measurement, 'payload')) throw new Error(`${name}.${fieldName} created event imported measurement is invalid`);
-        if (measurementByFamily.has(measurement.family)) throw new Error(`${name}.${fieldName} created event has duplicate measurement family`);
-        measurementByFamily.set(measurement.family, measurement);
-      }
-    }
-    for (const [measurementFamily, measurement] of measurementByFamily) {
-      const config = descriptor.measurements!.find((entry) => entry.measurementName === measurementFamily);
-      const extension = config && resolveDeclarationMeasurementExtension(config);
-      if (!config || measurement.formatVersion !== config.formatVersion || !extension) throw new Error(`${name}.${fieldName} created event measurement declaration mismatch`);
-      let payload;
-      try { payload = frozenJsonSnapshot(measurement.payload); } catch { throw new Error(`${name}.${fieldName} created event measurement payload is not JSON`); }
-      try { if (extension.validate({ version: 1, formatVersion: config.formatVersion, blockText: fullText, payload }) !== undefined) throw new Error('returned a value'); } catch { throw new Error(`${name}.${fieldName} created event measurement validation failed`); }
-      db.prepare(`INSERT INTO ${prefix}_measurement (id, document_id, family, format_version, payload) VALUES (?, ?, ?, ?, ?)`).run(measurement.id, row.id, measurementFamily, config.formatVersion, JSON.stringify(payload));
-    }
+    insertImportedMeasurements({ name, fieldName, prefix, descriptor, db, row, imported, fullText, eventKind: 'created' });
     if (imported.ranges !== undefined) {
       const ranges = imported.ranges;
       if (asyncSeed) {
         return Promise.resolve(
-          seedImportedAnnotationRangesAsync({ name, fieldName, prefix, descriptor, db, row, family, fullText, ranges }),
+          seedImportedAnnotationRangesAsync({ name, fieldName, prefix, descriptor, db, row, family, fullText, ranges, eventKind: 'created' }),
         ).then(() => {
           invalidateAnnotatedTextSnapshotCache(db, prefix, row.id as string);
         });
       }
-      seedImportedAnnotationRanges({ name, fieldName, prefix, descriptor, db, row, family, fullText, ranges });
+      seedImportedAnnotationRanges({ name, fieldName, prefix, descriptor, db, row, family, fullText, ranges, eventKind: 'created' });
     }
     invalidateAnnotatedTextSnapshotCache(db, prefix, row.id as string);
-  }
-}
-
-const ANNOTATED_SEED_YIELD_EVERY = 250;
-function yieldToEventLoop(): Promise<void> {
-  return new Promise((resolve) => setImmediate(resolve));
-}
-
-type ImportedRangeProjectionArgs = {
-  name: string;
-  fieldName: string;
-  prefix: string;
-  descriptor: AnnotatedTextFieldDescriptor;
-  db: Db;
-  row: Row;
-  family: ReturnType<typeof importTextToFamily>;
-  fullText: string;
-};
-
-function projectImportedRange(args: ImportedRangeProjectionArgs, index: number, range: Record<string, unknown>): void {
-  const { name, fieldName, prefix, descriptor, db, row, family, fullText } = args;
-  const frontier = family.checkpoint.frontier;
-  if (!range || typeof range !== 'object' || Array.isArray(range)) {
-    throw new Error(`${name}.${fieldName} created event imported range ${index} is invalid`);
-  }
-  const allowedRange = new Set(['annotationId', 'family', 'start', 'end', 'fields']);
-  for (const key of Object.keys(range)) {
-    if (!allowedRange.has(key)) throw new Error(`${name}.${fieldName} created event imported range ${index} has unknown key '${key}'`);
-  }
-  const { annotationId, family: rangeFamily, start, end } = range;
-  if (typeof annotationId !== 'string' || annotationId.length === 0) {
-    throw new Error(`${name}.${fieldName} created event imported range ${index} annotationId must be a non-empty string`);
-  }
-  if (typeof rangeFamily !== 'string' || rangeFamily.length === 0) {
-    throw new Error(`${name}.${fieldName} created event imported range ${index} family must be a non-empty string`);
-  }
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || (start as number) < 0 || (end as number) <= (start as number) || (end as number) > fullText.length) {
-    throw new Error(`${name}.${fieldName} created event imported range ${index} offsets are invalid`);
-  }
-  const declared = descriptor.annotations?.find((entry) => entry.annotationName === rangeFamily);
-  if (!declared) throw new Error(`${name}.${fieldName} created event imported range ${index} family '${rangeFamily}' is not declared`);
-  const fieldEntries = Object.entries(declared.fields);
-  const supplied = (range.fields ?? {}) as Record<string, unknown>;
-  if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied)) {
-    throw new Error(`${name}.${fieldName} created event imported range ${index} fields must be a non-array object`);
-  }
-  const suppliedNames = Object.keys(supplied).sort();
-  const unknownFields = suppliedNames.filter((key) => !fieldEntries.some(([fName]) => fName === key));
-  if (unknownFields.length > 0) {
-    throw new Error(`${name}.${fieldName} created event imported range ${index} fields has unknown field(s) '${unknownFields.join("', '")}'`);
-  }
-  const missingRequired = fieldEntries
-    .filter(([fName, field]) => !field.optional && field.nullable !== true && !Object.hasOwn(supplied, fName))
-    .map(([fName]) => fName);
-  if (missingRequired.length > 0) {
-    throw new Error(`${name}.${fieldName} created event imported range ${index} fields is missing required field(s) '${missingRequired.join("', '")}'`);
-  }
-  const storedFields = fieldEntries.map(([declaredName, field]) => {
-    if (!Object.hasOwn(supplied, declaredName)) return null;
-    const value = supplied[declaredName];
-    if (value === null && field.nullable === true) return null;
-    const strategy = resolveStrategy(field.kind);
-    const validation = strategy.validate(value, field);
-    if (validation !== true || (typeof field.validate === 'function' && field.validate(value) !== true)) {
-      throw new Error(`${name}.${fieldName} created event imported range ${index} field '${declaredName}' failed validation`);
-    }
-    return serializeField(field, value);
-  });
-  let startEndpoint;
-  let endEndpoint;
-  try {
-    startEndpoint = resolveOffsetToEndpoint(family, start as number, frontier, 'right');
-    endEndpoint = resolveOffsetToEndpoint(family, end as number, frontier, 'right');
-  } catch (error) {
-    throw new Error(`${name}.${fieldName} created event imported range ${index} offsets cannot be resolved: ${(error as Error).message}`);
-  }
-  db.prepare(`INSERT INTO ${prefix}_annotation (id, document_id, project_id, owner_id, family) VALUES (?, ?, ?, ?, ?)`)
-    .run(annotationId, row.id, row[descriptor.project!], row[descriptor.owner!], rangeFamily);
-  if (fieldEntries.length) {
-    const names = fieldEntries.map(([declaredName]) => declaredName);
-    db.prepare(`INSERT INTO ${prefix}_annotation_${rangeFamily} (annotation_id, ${names.join(', ')}) VALUES (?, ${names.map(() => '?').join(', ')})`)
-      .run(annotationId, ...storedFields);
-  }
-  attachAnnotationRange(db, prefix, row.id as string, annotationId as string, startEndpoint, endEndpoint, 0);
-}
-
-function seedImportedAnnotationRanges(args: ImportedRangeProjectionArgs & { ranges: Array<Record<string, unknown>> }): void {
-  for (const [index, range] of args.ranges.entries()) {
-    projectImportedRange(args, index, range);
-  }
-}
-
-async function seedImportedAnnotationRangesAsync(args: ImportedRangeProjectionArgs & { ranges: Array<Record<string, unknown>> }): Promise<void> {
-  for (const [index, range] of args.ranges.entries()) {
-    projectImportedRange(args, index, range);
-    if (index % ANNOTATED_SEED_YIELD_EVERY === ANNOTATED_SEED_YIELD_EVERY - 1) {
-      await yieldToEventLoop();
-    }
   }
 }
 

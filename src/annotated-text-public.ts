@@ -18,6 +18,7 @@ export {
   annotatedTextAction,
   annotatedTextPosition,
   annotatedTextCreateAction,
+  annotatedTextReplaceAction,
   annotatedTextRetireAction,
 } from './annotated-text-action.ts';
 export { parseRegionEditDescriptor, isRegionEditDescriptor } from './annotated-text-region-descriptor.ts';

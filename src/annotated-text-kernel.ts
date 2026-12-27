@@ -291,6 +291,9 @@ export function createAnnotatedTextKernelSeam(entities: Map<string, any>): Annot
     if ((field as any).kind !== 'annotatedText') continue;
     annotatedActionDetails.set(`${entity.name}.${fieldName}.operation`, { entity, fieldName, field });
     annotatedActionDetails.set(`${entity.name}.${fieldName}.compensate`, { entity, fieldName, field, compensation: true });
+    // Replacement is authorized like an edit (row write). It has no undo inverse, so
+    // it is left out of historyActions and classifies as a barrier (see nativeInsertPolicies).
+    annotatedActionDetails.set(`${entity.name}.${fieldName}.replace`, { entity, fieldName, field, replacement: true });
   }
 
   // Compile-produced native-insert contribution policies (scope#992 Finding 6):
@@ -312,7 +315,7 @@ export function createAnnotatedTextKernelSeam(entities: Map<string, any>): Annot
   // public action and is admitted only through the trusted history capability.
   const historyActions: Record<string, any> = {};
   for (const [type, detail] of annotatedActionDetails) {
-    if (detail?.compensation) continue;
+    if (detail?.compensation || detail?.replacement) continue;
     historyActions[type] = {
       inverse: ({ origin, target, targetFact }: any) => ({ type: `${type.replace(/\.operation$/, '')}.compensate`, payload: { version: 1, id: origin.payload.id, history: { version: 1, rootActionId: origin.actionId, targetActionId: target.actionId, direction: 'undo' } }, input: { kind: ANNOTATED_COMPENSATION_INPUT, targetFact } }),
       redo: ({ origin, target, targetFact }: any) => ({ type: `${type.replace(/\.operation$/, '')}.compensate`, payload: { version: 1, id: origin.payload.id, history: { version: 1, rootActionId: origin.actionId, targetActionId: target.actionId, direction: 'redo' } }, input: { kind: ANNOTATED_COMPENSATION_INPUT, targetFact } }),

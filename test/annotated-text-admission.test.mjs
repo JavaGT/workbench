@@ -422,7 +422,7 @@ test('annotated action census names every action type that reaches the hook', as
   const { annotatedTextActionCensus } = await import('../build/annotated-text-admission.mjs');
   assert.deepEqual(
     annotatedTextActionCensus({ entities: app.entities, actions: app.actions }),
-    ['AdmissionDoc.body.compensate', 'AdmissionDoc.body.notes.relabel', 'AdmissionDoc.body.operation'],
+    ['AdmissionDoc.body.compensate', 'AdmissionDoc.body.notes.relabel', 'AdmissionDoc.body.operation', 'AdmissionDoc.body.replace'],
   );
   await app.shutdown();
   db.close();

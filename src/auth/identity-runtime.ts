@@ -1,13 +1,13 @@
 import { hashPasswordAsync, verifyHashAsync } from '../field-strategy.ts';
 import { txn } from '../driver.ts';
 import { writeQueueForDatabase } from '../pipeline.ts';
-import { sessionRowResolver, sessionTimestampMs } from './session.ts';
-import { principal, type Principal } from '../principal.ts';
+import { sessionPrincipalFromRow, sessionRowResolver, sessionStatusColumnAvailable, sessionTimestampMs, type SessionLookupRow } from './session.ts';
+import type { Principal } from '../principal.ts';
 
 type Statement = { get(...args: unknown[]): any; all(...args: unknown[]): any[]; run(...args: unknown[]): { changes: number | bigint } };
 type Database = { prepare(sql: string): Statement; writeCoordinator?: { run<T>(fn: () => T | Promise<T>): Promise<T> } };
 type Account = { id: string; username: string; email: string | null; displayName: string | null; name: string | null; image: string | null; phone: string | null; bio: string | null; profile: string | null };
-type Session = { id: string; principalType: string; principalId: string; createdAt: unknown; expiresAt: unknown };
+type Session = SessionLookupRow;
 
 export type SessionResolution =
   | { status: 'unknown' }
@@ -29,6 +29,7 @@ const PROFILE_COLUMNS = ['email', 'displayName', 'name', 'image', 'phone', 'bio'
 
 export function createAuthIdentityApi(db: Database): AuthIdentityApi {
   const resolver = sessionRowResolver(db);
+  const hasStatusColumn = sessionStatusColumnAvailable(db);
   const transact = <T>(fn: () => T | Promise<T>): Promise<T> => {
     const coordinator = db.writeCoordinator ?? writeQueueForDatabase(db as never);
     const operation = () => txn(db as never, fn) as Promise<T>;
@@ -78,16 +79,19 @@ export function createAuthIdentityApi(db: Database): AuthIdentityApi {
       if (!row) return { status: 'unknown' };
       const expiresAt = sessionTimestampMs(row.expiresAt);
       if (expiresAt === null || !Number.isFinite(now) || now >= expiresAt) return { status: 'expired', sessionId: row.id };
-      try {
-        return { status: 'active', sessionId: row.id, principal: principal({ type: row.principalType as never, id: row.principalId, attributes: row.principalType === 'link' ? { token: row.principalId } : {} }) };
-      } catch {
-        return { status: 'unknown' };
-      }
+      const resolvedPrincipal = sessionPrincipalFromRow(row);
+      if (resolvedPrincipal.type === 'anonymous' || resolvedPrincipal.status !== 'active') return { status: 'unknown' };
+      return { status: 'active', sessionId: row.id, principal: resolvedPrincipal };
     },
     listSessions(userId, now = Date.now()) {
       if (!userId || !Number.isFinite(now)) return [];
-      const rows = db.prepare("SELECT id, createdAt, expiresAt FROM Session WHERE principalType = 'user' AND principalId = ? ORDER BY createdAt DESC").all(userId) as Session[];
-      return rows.filter((row) => { const expiresAt = sessionTimestampMs(row.expiresAt); return expiresAt !== null && expiresAt > now; });
+      const statusSelection = hasStatusColumn ? ', status' : '';
+      const rows = db.prepare(`SELECT id, principalType, principalId, createdAt, expiresAt${statusSelection} FROM Session WHERE principalType = 'user' AND principalId = ? ORDER BY createdAt DESC`).all(userId) as Session[];
+      return rows.filter((row) => {
+        const expiresAt = sessionTimestampMs(row.expiresAt);
+        const resolvedPrincipal = sessionPrincipalFromRow(row);
+        return expiresAt !== null && expiresAt > now && resolvedPrincipal.type === 'user' && resolvedPrincipal.status === 'active';
+      });
     },
     revokeSession(userId, sessionId) {
       if (!userId || !sessionId) return Promise.resolve(false);

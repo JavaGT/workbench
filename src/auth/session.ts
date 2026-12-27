@@ -57,13 +57,7 @@ export type SessionRowResolver = (plainToken: string) => SessionLookupRow | null
 // so session lookup has one authority — one hash/legacy rule and one fail-closed
 // behavior — instead of two copies that can drift apart.
 export function sessionRowResolver(db: SqlDb): SessionRowResolver {
-  let hasStatusColumn = false;
-  try {
-    db.prepare('SELECT status FROM Session LIMIT 0');
-    hasStatusColumn = true;
-  } catch {
-    hasStatusColumn = false;
-  }
+  const hasStatusColumn = sessionStatusColumnAvailable(db);
   const select = hasStatusColumn
     ? 'SELECT id, principalType, principalId, createdAt, expiresAt, status FROM Session WHERE token = ?'
     : 'SELECT id, principalType, principalId, createdAt, expiresAt FROM Session WHERE token = ?';
@@ -86,6 +80,17 @@ export function sessionRowResolver(db: SqlDb): SessionRowResolver {
       return null;
     }
   };
+}
+
+// Older Session tables have no status column. Keep the compatibility probe in
+// one place so readers can select the right shape without weakening row checks.
+export function sessionStatusColumnAvailable(db: SqlDb): boolean {
+  try {
+    db.prepare('SELECT status FROM Session LIMIT 0');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // The ONE string→SHA-256-hex helper for the auth coat. entities.ts (API key
@@ -296,34 +301,33 @@ export function sessionPrincipalOf(
       if (!Number.isFinite(checkedAt) || expiresAt === null || checkedAt >= expiresAt) {
         return anonymous;
       }
-      // A link session's principalId IS the share token (auth-entities.mjs). The
-      // linkHolder check reads `principal.attributes.token`, so a link principal
-      // must carry it here — otherwise scope binds the token param to NULL and
-      // the link principal reads nothing (fail-closed by accident, not by the
-      // token match the session was minted to grant).
-      const attributes = row.principalType === 'link' ? { token: row.principalId } : {};
-      // Thread the stored status when present; principal() defaults to 'active'.
-      // The DB cell is an `unknown` — narrow it through the closed-union guard
-      // (never a bare assertion). SQL NULL / absent cell → no status → the
-      // 'active' default applies; a present-but-corrupt status fails closed
-      // (→ anonymous), exactly as principal()'s own closed-union check did.
-      let storedStatus: PrincipalStatus | undefined;
-      if (row.status != null) {
-        if (!isPrincipalStatus(row.status)) return anonymous;
-        storedStatus = row.status;
-      }
-      // principal() re-validates the closed type union, so a corrupt stored type
-      // throws here and is caught below → anonymous (fail closed).
-      return principal({
-        type: row.principalType as PrincipalType,
-        id: row.principalId,
-        attributes,
-        status: storedStatus,
-      });
+      return sessionPrincipalFromRow(row);
     } catch {
       return anonymous;
     }
   };
+}
+
+// Resolve only the stored identity and status. Expiry remains the caller's
+// responsibility because trusted APIs may need to distinguish expired rows.
+export function sessionPrincipalFromRow(row: SessionLookupRow): Principal {
+  try {
+    // A link session's principalId IS the share token (auth-entities.mjs).
+    const attributes = row.principalType === 'link' ? { token: row.principalId } : {};
+    let storedStatus: PrincipalStatus | undefined;
+    if (row.status != null) {
+      if (!isPrincipalStatus(row.status)) return anonymous;
+      storedStatus = row.status;
+    }
+    return principal({
+      type: row.principalType as PrincipalType,
+      id: row.principalId,
+      attributes,
+      status: storedStatus,
+    });
+  } catch {
+    return anonymous;
+  }
 }
 
 // Entity/role identifier patterns for ApiKey scope attributes. Kept strict so

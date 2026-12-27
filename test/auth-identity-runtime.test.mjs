@@ -22,6 +22,19 @@ function database() {
   return db;
 }
 
+function databaseWithStatus() {
+  const db = database();
+  db.exec('ALTER TABLE Session ADD COLUMN status TEXT');
+  db.prepare('UPDATE Session SET status = ? WHERE id = ?').run('revoked', 's1');
+  db.prepare('UPDATE Session SET status = ? WHERE id = ?').run('revoked', 's2');
+  db.prepare('UPDATE Session SET status = ? WHERE id = ?').run('disabled', 's3');
+  db.prepare('INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt, status) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('s4', hashSessionToken('active'), 'user', 'u1', 'later', 5000, 'active');
+  db.prepare('INSERT INTO Session (id, token, principalType, principalId, createdAt, expiresAt, status) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('s5', hashSessionToken('null-status'), 'user', 'u1', 'latest', 5000, null);
+  return db;
+}
+
 test('trusted identity API hides secrets and distinguishes session expiry from unknown tokens', async () => {
   const db = database();
   db.prepare('UPDATE User SET password = ? WHERE id = ?').run(await hashPasswordAsync('current-password'), 'u1');
@@ -35,6 +48,7 @@ test('trusted identity API hides secrets and distinguishes session expiry from u
   assert.equal(await api.revokeSession('u2', 's1'), false);
   assert.equal(await api.revokeSession('u1', 's1'), true);
   assert.equal(api.resolveSession('live', 2000).status, 'unknown');
+  assert.equal(api.resolveSession('old', 2000).status, 'expired');
   assert.equal(await api.changePassword('u1', 'wrong-password', 'replacement-password'), false);
   assert.equal(await api.changePassword('u1', 'current-password', 'replacement-password'), true);
   assert.equal(api.listSessions('u1', 2000).length, 0);
@@ -45,6 +59,24 @@ test('trusted identity API hides secrets and distinguishes session expiry from u
   assert.equal(await api.updateProfile('u2', { password: 'leak' }).then(() => false, () => true), true);
   assert.equal(await api.deleteAccount('u2'), true);
   assert.equal(api.findAccount('u2'), null);
+  db.close();
+});
+
+test('status-bearing sessions fail closed while null status stays compatible', () => {
+  const db = databaseWithStatus();
+  const api = createAuthIdentityApi(db);
+  assert.equal(api.resolveSession('live', 2000).status, 'unknown');
+  assert.equal(api.resolveSession('other', 2000).status, 'unknown');
+  assert.equal(api.resolveSession('active', 2000).status, 'active');
+  assert.equal(api.resolveSession('null-status', 2000).status, 'active');
+  assert.deepEqual(api.listSessions('u1', 2000).map((session) => session.id), ['s5', 's4']);
+
+  db.prepare('UPDATE Session SET status = ? WHERE id = ?').run('corrupt', 's4');
+  assert.equal(api.resolveSession('active', 2000).status, 'unknown');
+  assert.deepEqual(api.listSessions('u1', 2000).map((session) => session.id), ['s5']);
+
+  db.prepare('UPDATE Session SET status = ?, principalType = ? WHERE id = ?').run('active', 'corrupt', 's4');
+  assert.equal(api.resolveSession('active', 2000).status, 'unknown');
   db.close();
 });
 

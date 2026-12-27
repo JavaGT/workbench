@@ -2739,6 +2739,23 @@ export interface WorkbenchApp extends RouteBuilder {
     minimumPasswordLength?: number;
     /** Allow sign-up without an invitation code. Defaults to false (invite-only). */
     openRegistration?: boolean;
+    /** Session cookie name. Defaults to `sid`. Must be a non-empty HTTP cookie token (letters, digits and !#$%&'*+-.^_`|~); anything else throws at setup. */
+    cookieName?: string;
+    /** Also return the session token as `token` in the login and register JSON, next to the HttpOnly cookie. Defaults to false. */
+    includeTokenInResponse?: boolean;
+    /**
+     * Registration policy hook. Runs before the User row is written, so a refusal
+     * creates no User, no Session, and does not redeem an invitation. Throw to
+     * refuse: a numeric `status` from 400 to 599 is sent, otherwise 403. The error
+     * `message` is sent to the client.
+     */
+    onBeforeRegister?: (input: {
+      username: string;
+      /** Trimmed, lower-cased email as it would be stored, or null. */
+      email?: string | null;
+      /** The invitation code the caller sent, or undefined. */
+      invitation?: unknown;
+    }) => void | Promise<void>;
     /** Attempt limits for sign-in, sign-up and reset requests. Windows are per client address, per identity and per account. */
     rateLimit?: {
       windowMs?: number;

@@ -8,7 +8,7 @@
 import { registerAuthPlugin } from '../auth-seam.ts';
 import { User, Session, Inbox, Credential, Invitation, ApiKey, TwoFactor } from './entities.ts';
 import { authRoutes } from './routes.ts';
-import { sessionPrincipalOf, apiKeyPrincipalOf, sessionTokenOf } from './session.ts';
+import { sessionPrincipalOf, apiKeyPrincipalOf, sessionTokenOf, sessionCookieNameOf } from './session.ts';
 import { compileMembershipAuthz } from './membership.ts';
 import { admitInvitationAcceptance, admitsInvitationRemoval } from './invitation-acceptance-authority.ts';
 import { admitInvitationCreation, isInvitationCreationAuthority } from './invitation.ts';
@@ -19,6 +19,10 @@ registerAuthPlugin({
   sessionEntityName: Session.name,
 
   engageAuth(app: any, options: any) {
+    // Validate the cookie name before anything is mounted (fail closed at setup).
+    // The stored name is what the session resolver and rate limiter read later.
+    const cookieName = sessionCookieNameOf(options.cookieName);
+    app._authSessionCookieName = cookieName;
     const authEntities = Object.fromEntries(
       [User, Session, Credential, Invitation, ApiKey, TwoFactor]
         .map((declaration) => [declaration.name, app.entity(declaration)]),
@@ -30,21 +34,24 @@ registerAuthPlugin({
       openRegistration: options.openRegistration === true,
       rateLimit: options.rateLimit,
       sessionDurationMs: app.config.sessionDurationMs,
+      cookieName,
+      includeTokenInResponse: options.includeTokenInResponse === true,
+      onBeforeRegister: options.onBeforeRegister,
       entities: authEntities,
       db: app.db,
     } as any));
   },
 
   createSessionPrincipalResolver(app: any) {
-    return sessionPrincipalOf(app.db);
+    return sessionPrincipalOf(app.db, { cookieName: app._authSessionCookieName });
   },
 
   createApiKeyPrincipalResolver(app: any) {
     return apiKeyPrincipalOf(app.db);
   },
 
-  sessionTokenOf(req: any) {
-    return sessionTokenOf(req);
+  sessionTokenOf(req: any, cookieName?: string) {
+    return sessionTokenOf(req, cookieName);
   },
 
   compileMembershipAuthz(entityName: string, fields: Record<string, any>, membershipConfig: any) {

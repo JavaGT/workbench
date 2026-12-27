@@ -24,6 +24,22 @@ export interface RegistrationBody {
   inviteCode?: unknown;
 }
 
+/** What a registration policy hook sees before any row is written. */
+export interface RegistrationAttempt {
+  username: string;
+  /** Trimmed, lower-cased email as it would be stored, or null when none was sent. */
+  email: string | null;
+  /** The invitation code the caller sent, or undefined when none was sent. */
+  invitation?: unknown;
+}
+
+/**
+ * Registration policy hook (`app.auth({ onBeforeRegister })`). Throw to refuse.
+ * The thrown `status` is used when it is an HTTP error code (400-599); anything
+ * else becomes 403. The thrown `message` is sent to the client.
+ */
+export type BeforeRegisterHook = (attempt: RegistrationAttempt) => void | Promise<void>;
+
 export interface RegistrationDeps {
   db: { prepare(sql: string): { run(...params: unknown[]): unknown } };
   // The User column that holds the login identity (the first `identifyBy` field).
@@ -35,6 +51,16 @@ export interface RegistrationDeps {
   checkPassword(password: unknown): { status: number; message: string } | null;
   invitations: { acceptInvitation(ref: string, user: Principal): Promise<unknown> };
   loadUser(id: string): { id: string; username: string };
+  onBeforeRegister?: BeforeRegisterHook;
+}
+
+// Turn anything a policy hook threw into the HTTP error we send. Only the status
+// and message are kept, never the stack.
+function refusalOf(error: unknown): Error & { status: number } {
+  const { status, message } = (error ?? {}) as { status?: unknown; message?: unknown };
+  const httpStatus = typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 403;
+  const text = typeof message === 'string' && message.length > 0 ? message : 'registration refused';
+  return httpError(httpStatus, text);
 }
 
 export async function registerAccount(deps: RegistrationDeps, body: RegistrationBody): Promise<{ id: string; username: string }> {
@@ -49,11 +75,26 @@ export async function registerAccount(deps: RegistrationDeps, body: Registration
   }
   if (deps.isTaken(String(username))) throw httpError(409, 'account already exists');
 
+  // The policy hook runs before any row is written. A refusal therefore leaves no
+  // User and no Session behind, and the invitation below is never redeemed.
+  const storedEmail = normalizeEmail(email);
+  if (deps.onBeforeRegister) {
+    try {
+      await deps.onBeforeRegister({
+        username: String(username),
+        email: storedEmail,
+        invitation: hasCode ? inviteCode : undefined,
+      });
+    } catch (error) {
+      throw refusalOf(error);
+    }
+  }
+
   const id = randomUUID();
   const hashedPassword = await hashPasswordAsync(password as string);
   deps.db
     .prepare(`INSERT INTO User (id, ${deps.identityField}, password, email) VALUES (?, ?, ?, ?)`)
-    .run(id, String(username), hashedPassword, normalizeEmail(email));
+    .run(id, String(username), hashedPassword, storedEmail);
 
   if (hasCode) {
     try {

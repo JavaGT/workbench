@@ -1082,16 +1082,17 @@ export function parseCookies(header?: string | null): Record<string, string>;
 
 export function sessionCookie(
   token: string,
-  options?: { secure?: boolean; env?: string },
+  options?: { secure?: boolean; env?: string; cookieName?: string },
 ): string;
 
+/** Read the session token from the named cookie (default `sid`), or undefined. */
 export function sessionTokenOf(req: {
   headers?: { cookie?: string };
-}): string | undefined;
+}, cookieName?: string): string | undefined;
 
 export function sessionPrincipalOf(
   db: WorkbenchDatabase,
-  options?: { now?: () => number },
+  options?: { now?: () => number; cookieName?: string },
 ): (req: { headers?: { cookie?: string } }) => Principal;
 
 export function apiKeyPrincipalOf(

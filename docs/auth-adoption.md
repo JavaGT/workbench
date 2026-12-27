@@ -59,6 +59,15 @@ Sign-up needs an invitation code by default. An app opts out with
   that account. If the code is refused (unknown, expired, used up, or email
   mismatch), the account is removed again. No session is made.
 - `email` on sign-up is stored with the account, and an email-bound code checks it.
+- `onBeforeRegister` (optional) is a policy hook. It runs after the name and password
+  checks and before the User row is written. Its input is `{ username, email, invitation }`.
+  `email` is the trimmed, lower-cased value that would be stored (or `null`).
+  `invitation` is the raw code the caller sent (or `undefined`).
+  - Throw to refuse. A numeric `status` from 400 to 599 is sent. Any other error gives 403.
+    The error `message` is sent to the client. Stack traces are never sent.
+  - A refusal writes nothing: no User, no Session, and the invitation is not redeemed.
+  - Use it for an operator-only email block, for example:
+    `app.auth({ onBeforeRegister: ({ email }) => { if (operators.has(email)) throw Object.assign(new Error('use the console'), { status: 403 }); } })`.
 
 ## Invitations
 
@@ -116,6 +125,15 @@ Three windows apply:
 - Each session row stores its own `expiresAt`. Request checks and the reaper both read it.
 - Cookie (`sid`) and `Authorization: Bearer` are checked the same way, against the
   digest of the token.
+- `app.auth({ cookieName })` renames the session cookie. The default is `sid`.
+  Register, login, logout, `/auth/me`, and resume all use the new name. The old `sid`
+  cookie is then ignored. The name must be a plain cookie token: letters, digits, and
+  ``!#$%&'*+-.^_`|~``. An empty name, a space, `;`, `=`, or any other character throws
+  when `app.auth()` is called.
+- `app.auth({ includeTokenInResponse: true })` also returns the raw token in the login
+  and register JSON as `token`, next to the cookie. Use it for clients that send
+  `Authorization: Bearer`. The default is `false`, so the token is only in the cookie.
+  The token is a secret. Store it like a password.
 
 ## Migrations
 

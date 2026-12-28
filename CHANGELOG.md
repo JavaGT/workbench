@@ -32,6 +32,12 @@ and tag are assigned at the next release.
 
 ### Added
 
+- **Access records for your own role map**: `createAuthAccessApi(db, entity, field)`
+  reads and writes the memberships of a `map(ref(...), { role })` field, plus
+  invitations and access requests for that entity. Writes are synchronous and join
+  the caller's transaction, and `keepAtLeast` floors are enforced. Granting a role
+  marks that user's pending request `resolved`.
+
 - **Identity writes that join your transaction**: `createAuthIdentityApi(db).writes`
   has synchronous `createAccount` (keeps the caller's id), `setPasswordHash`,
   `deleteAccount`, `createSession`, `extendSession`, `endSession` and

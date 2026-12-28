@@ -94,6 +94,20 @@ Sign-up needs an invitation code by default. An app opts out with
 - An open link invitation (no `targetUser`) can be accepted by anyone who has the code.
   It can't be rejected.
 
+## Writes that join an app's transaction
+
+`createAuthAccessApi(db, entity, field)` gives an app synchronous memberships,
+invitations and access requests for one role map, the way `createAuthIdentityApi`
+does for accounts. Every write joins the open transaction, so an account, its
+membership and its invitation use commit or roll back together.
+
+- `prepare()` creates the invitation, request and membership tables when missing.
+  Use it when the app needs them before `prepareSchema()`, for example to move
+  its old rows at start.
+- `membership` names the table and columns for the app's own read joins.
+- The app authorizes the actor first. `keepAtLeast` is still enforced; only
+  `removeTarget` and `removeUser` skip it.
+
 ## Roles and the last-holder guard
 
 A map field declares its roles: `map(ref('User'), { role: ['owner', 'member'] })`.

@@ -14,6 +14,7 @@
 		"src/server.d.ts",
 		"README.md",
 		"CHANGELOG.md",
+		"docs/consumer-guide.md",
 		"!build/annotated-*.mjs",
 		"!build/entity/annotated-*.mjs",
 		"!public/workbench-annotated-*.mjs",

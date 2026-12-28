@@ -1,5 +1,6 @@
 import { read, write } from '../grant.ts';
 import { membershipTable, membershipOwnerCol, MEMBER_COLUMN } from '../scope-sql.ts';
+import { assertKeepsFloors } from './map-floors.ts';
 import * as eventHandles from '../event-handle.ts';
 import { scopeOf } from '../scope-handle.ts';
 import { authorizeFieldOp, dispatchFieldMutation, mapMutationAction } from './shared.ts';
@@ -94,11 +95,8 @@ function mapHandle({ record, entityName, fieldName, descriptor, row, principal, 
   };
 }
 
-// Last-holder guard (map(…, { keepAtLeast })). A change that would leave a guarded
-// role below its minimum is refused with 409 before any event is written. Reads
-// the current rows through the dispatch transaction's db. Without that db the
-// guard cannot run, so it fails closed.
-function assertKeepsFloors(
+// Without the dispatch transaction's db the guard cannot run, so it fails closed.
+function guardFloors(
   input: MutateHandlerInput,
   entityName: string,
   mapField: string,
@@ -108,23 +106,7 @@ function assertKeepsFloors(
   nextRole: unknown,
 ): void {
   if (!input.db) throw Object.assign(new Error(`${entityName}.${mapField} guard needs a database`), { status: 500 });
-  const table = membershipTable(entityName, mapField);
-  const ownerCol = membershipOwnerCol(entityName);
-  const current = input.db
-    .prepare(`SELECT role FROM ${table} WHERE ${ownerCol} = ? AND ${MEMBER_COLUMN} = ?`)
-    .get(owner, member) as { role?: unknown } | undefined;
-  for (const [guardRole, floor] of Object.entries(keepAtLeast)) {
-    if (current?.role !== guardRole || nextRole === guardRole) continue;
-    const held = input.db
-      .prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${ownerCol} = ? AND role = ?`)
-      .get(owner, guardRole) as { n: number };
-    if (held.n <= floor) {
-      throw Object.assign(
-        new Error(`${entityName}.${mapField} must keep at least ${floor} member(s) with role '${guardRole}'`),
-        { status: 409 },
-      );
-    }
-  }
+  assertKeepsFloors(input.db, entityName, mapField, keepAtLeast, owner, member, nextRole);
 }
 
 function mapMutateHandlers(entityName: string, fieldEntries: FieldEntries): Record<string, (input: MutateHandlerInput) => unknown> {
@@ -158,7 +140,7 @@ function mapMutateHandlers(entityName: string, fieldEntries: FieldEntries): Reco
       if (!hasRole) {
         throw Object.assign(new Error(`${entityName}.${mapField}.setRole on a role-less map`), { status: 400 });
       }
-      if (floors) assertKeepsFloors(input, entityName, mapField, floors, owner, member, payload?.role ?? null);
+      if (floors) guardFloors(input, entityName, mapField, floors, owner, member, payload?.role ?? null);
       const handle = eventHandles.native(entityName, mapField, 'roleChanged');
       return [{
         handle,
@@ -170,7 +152,7 @@ function mapMutateHandlers(entityName: string, fieldEntries: FieldEntries): Reco
     handlers[`${entityName}.${mapField}.remove`] = (input) => {
       const { payload } = input;
       const { owner, member } = requireOwnerMember(payload);
-      if (floors) assertKeepsFloors(input, entityName, mapField, floors, owner, member, null);
+      if (floors) guardFloors(input, entityName, mapField, floors, owner, member, null);
       const handle = eventHandles.native(entityName, mapField, 'removed');
       return [{
         handle,

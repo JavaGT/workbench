@@ -18,6 +18,7 @@ export {
 } from './auth/invitation.ts';
 export { createAccessRequestApi } from './auth/access-request.ts';
 export { createAuthIdentityApi } from './auth/identity-runtime.ts';
+export { createAuthAccessApi } from './auth/access-runtime.ts';
 export { AccessRequest } from './auth/entities.ts';
 export { adoptAuthData } from './auth/adoption.ts';
 export { emailSeam, noopTransport } from './email-seam.ts';

@@ -1257,6 +1257,46 @@ export interface AuthIdentityApi {
 }
 export function createAuthIdentityApi(db: WorkbenchDatabase): AuthIdentityApi;
 
+export interface AuthAccessInvitation { id: string; tokenHash: string; email: string | null; targetId: string; role: string; maxUses: number | null; useCount: number; expiresAt: number | null; createdBy: string; createdAt: string }
+export type AuthAccessRequestStatus = 'pending' | 'approved' | 'declined' | 'resolved';
+export interface AuthAccessRequest { id: string; targetId: string; userId: string; role: string; status: AuthAccessRequestStatus; createdAt: string; resolvedAt: string | null; resolvedBy: string | null }
+/**
+ * Synchronous writes that join the caller's open transaction, like
+ * `AuthIdentityWrites`. The app authorizes the actor before it writes. The
+ * map's `keepAtLeast` guard still applies.
+ */
+export interface AuthAccessWrites {
+  /** Add the member or change their role. Pending requests for them are resolved. */
+  grant(targetId: string, userId: string, role: string): void;
+  revoke(targetId: string, userId: string): boolean;
+  createInvitation(invitation: { id: string; tokenHash: string; targetId: string; role: string; createdBy: string; createdAt: string; email?: string | null; maxUses?: number | null; useCount?: number; expiresAt?: number | null }): void;
+  /** Take one use. False when the invitation is gone, spent or expired. */
+  useInvitation(id: string, now: number): boolean;
+  removeInvitation(id: string): boolean;
+  /** A second pending request for the same user and target returns the first. */
+  createRequest(request: { id?: string; targetId: string; userId: string; role: string; createdAt: string; status?: AuthAccessRequestStatus; resolvedAt?: string | null; resolvedBy?: string | null }): AuthAccessRequest;
+  /** Decide a pending request. False when it is not pending. */
+  settleRequest(id: string, decision: { status: 'approved' | 'declined' | 'resolved'; resolvedBy?: string | null; resolvedAt?: string | null }): boolean;
+  removeTarget(targetId: string): void;
+  removeUser(userId: string): void;
+}
+export interface AuthAccessApi {
+  /** The membership table, for the app's own scoping joins. Read only. */
+  membership: { table: string; targetColumn: string; userColumn: string; roleColumn: 'role' };
+  /** Create the invitation, request and membership tables when missing. */
+  prepare(): void;
+  roleOf(targetId: string, userId: string): string | null;
+  members(targetId: string): Array<{ userId: string; role: string }>;
+  targetsOf(userId: string): Array<{ targetId: string; role: string }>;
+  findInvitation(tokenHash: string): AuthAccessInvitation | null;
+  invitations(targetId: string): AuthAccessInvitation[];
+  findRequest(id: string): AuthAccessRequest | null;
+  requests(targetId: string): AuthAccessRequest[];
+  writes: AuthAccessWrites;
+}
+export function createAuthAccessApi(db: WorkbenchDatabase, entity: object, field: string): AuthAccessApi;
+
+
 // ---------------------------------------------------------------------------
 // Auth adoption: move an app's existing accounts, sessions, invitations and
 // memberships into Workbench. Each record keeps its stored value. Password

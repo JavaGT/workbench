@@ -54,6 +54,7 @@ schedule/tick, email).
 | --- | --- |
 | **[docs/quickstart.md](docs/quickstart.md)** | **Start here** — prereqs, minimal app, chat sample |
 | **[docs/AGENT-QUICKSTART.md](docs/AGENT-QUICKSTART.md)** | **Start here for agents** — entrypoints, invariants, checks, RPI/lane/P0-P1 workflow |
+| **[docs/consumer-guide.md](docs/consumer-guide.md)** | **Installed-package guide** — entry points, entities and grants, mount, live client, optimistic rollback, pitfalls |
 | **[docs/functionality.md](docs/functionality.md)** | **Public API reference** — intended library functionality for apps |
 | **[AGENTS.md](AGENTS.md)** | Binding design values (naming, architecture, auth, live) |
 | **[CONTEXT.md](CONTEXT.md)** | Domain glossary (Entity, Grant, Scope handle, Kernel, …) |

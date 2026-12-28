@@ -37,8 +37,8 @@ const Note = entity('Note', {
 - `scope(predicate)` picks the rows. `.can(fn)` returns the rights for them.
 - Return `grant(...)` to allow, or `deny('reason')` to refuse.
 - `everyone()` matches all rows. Pair it with a `.can` that limits writes.
-- An entity with no `grant` logs a warning and denies all access. It does not
-  fail at load time.
+- Always declare a grant. The current code only logs a warning at compile time
+  rather than rejecting the entity.
 
 ## 2. Mount and serve
 
@@ -127,14 +127,14 @@ if (!result.ok) {
 - A `remove` ends the feed for that row. The subscriber gets `Note.removed` and
   nothing more for that id.
 - A later create of the same id is not delivered to a subscriber that held the
-  removed row. This is a known gap, and the law test
-  `test/live-change-stream-laws.test.mjs` fails on it. Do not rely on live
-  delivery for a row that comes back.
+  removed row. Do not reuse a removed id. Use a new id instead.
+- A live per-row store cannot learn about rows it did not subscribe to. Create
+  the row, read it over HTTP, then subscribe to it.
 - To learn the state of a row that came back, read it again over HTTP.
 
 ## 7. Common pitfalls
 
-- **Missing grant.** The entity logs a warning and denies every request.
+- **Missing grant.** Always declare a grant. The current code only logs a warning at compile time rather than rejecting the entity.
 - **Unscoped reads in handlers.** `findAll()` returns every row. Use `findAllFor`.
 - **Wrong import path.** Server helpers come from `workbench/server`. The browser
   SDK comes from `@workbench/client`.
